@@ -26,13 +26,14 @@ type ProfileService interface {
 }
 
 type ProfileScreen struct {
-	NodeID       string          `json:"nodeId"`
-	MediaID      string          `json:"mediaId,omitempty"`
-	PlaylistID   string          `json:"playlistId,omitempty"`
-	DeliveryMode string          `json:"deliveryMode,omitempty"`
-	RemoteInput  bool            `json:"remoteInput"`
-	ShowQR       bool            `json:"showQr"`
-	Settings     json.RawMessage `json:"settings,omitempty"`
+	NodeID        string          `json:"nodeId"`
+	MediaID       string          `json:"mediaId,omitempty"`
+	PlaylistID    string          `json:"playlistId,omitempty"`
+	CompositionID string          `json:"compositionId,omitempty"`
+	DeliveryMode  string          `json:"deliveryMode,omitempty"`
+	RemoteInput   bool            `json:"remoteInput"`
+	ShowQR        bool            `json:"showQr"`
+	Settings      json.RawMessage `json:"settings,omitempty"`
 }
 
 type ProfileInput struct {
@@ -241,7 +242,7 @@ func parseProfileVersion(header string) (int64, error) {
 func profileInput(in ProfileInput) profile.Input {
 	screens := make([]profile.Screen, 0, len(in.Screens))
 	for _, s := range in.Screens {
-		screens = append(screens, profile.Screen{NodeID: s.NodeID, MediaID: s.MediaID, PlaylistID: s.PlaylistID, DeliveryMode: s.DeliveryMode, RemoteInput: s.RemoteInput, ShowQR: s.ShowQR, Settings: s.Settings})
+		screens = append(screens, profile.Screen{NodeID: s.NodeID, MediaID: s.MediaID, PlaylistID: s.PlaylistID, CompositionID: s.CompositionID, DeliveryMode: s.DeliveryMode, RemoteInput: s.RemoteInput, ShowQR: s.ShowQR, Settings: s.Settings})
 	}
 	return profile.Input{Name: in.Name, Description: in.Description, Screens: screens}
 }
@@ -249,7 +250,7 @@ func profileInput(in ProfileInput) profile.Input {
 func profileJSON(v profile.Profile) Profile {
 	screens := make([]ProfileScreen, 0, len(v.Screens))
 	for _, s := range v.Screens {
-		screens = append(screens, ProfileScreen{NodeID: s.NodeID, MediaID: s.MediaID, PlaylistID: s.PlaylistID, DeliveryMode: s.DeliveryMode, RemoteInput: s.RemoteInput, ShowQR: s.ShowQR, Settings: s.Settings})
+		screens = append(screens, ProfileScreen{NodeID: s.NodeID, MediaID: s.MediaID, PlaylistID: s.PlaylistID, CompositionID: s.CompositionID, DeliveryMode: s.DeliveryMode, RemoteInput: s.RemoteInput, ShowQR: s.ShowQR, Settings: s.Settings})
 	}
 	return Profile{ID: v.ID, Name: v.Name, Description: v.Description, Version: v.Version, Screens: screens, CreatedBy: v.CreatedBy, UpdatedBy: v.UpdatedBy, CreatedAt: v.CreatedAt, UpdatedAt: v.UpdatedAt, LastActivatedAt: v.LastActivatedAt, Active: v.Active}
 }

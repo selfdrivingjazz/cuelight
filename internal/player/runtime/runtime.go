@@ -40,6 +40,12 @@ type Reconciler struct {
 	activeDelivery string
 	recovered      bool
 	screenshot     *screenshot.Executor
+
+	// lkgAssignment is the assignment the LKG candidate was committed for;
+	// placements is the composition placement feed bound to it.
+	lkgAssignment        string
+	placements           *placementFeed
+	placementDiagnostics placementDiagnostics
 }
 
 type systemClock struct{}
@@ -136,6 +142,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	if err := r.Recover(ctx); err != nil {
 		return err
 	}
+	defer r.stopPlacements()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
 	for {
@@ -219,6 +226,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.event(external.Type, 0, external.Data)
 			}
 		}
+		for _, external := range r.placementDiagnostics.drain() {
+			r.event(external.Type, r.snapshot.ObservedGeneration, external.Data)
+		}
 		if err := r.flush(ctx); err != nil {
 			r.controllerLost(err)
 			capabilitiesSent = false
@@ -274,13 +284,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 				if candidate.ReleaseDigest != status.ReleaseDigest {
 					candidate = renderer.Candidate{ReleaseDigest: status.ReleaseDigest, Source: status.Path, Fit: "fit"}
 				}
-				r.restoreHealthy(generation, candidate)
+				r.restoreHealthy(generation, candidate, assignment.ID)
 				r.activeDelivery = assignment.DeliveryMode
 				return nil
 			}
 		}
 	}
 
+	// The placement feed belongs to the committed candidate; a new attempt
+	// replaces it, and rollback or commit restarts it for the result.
+	r.stopPlacements()
 	if err := r.transition(generation, StateFetching, "fetch exact release", ""); err != nil {
 		return err
 	}
@@ -367,7 +380,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	if previousRevoke != nil {
 		previousRevoke()
 	}
-	r.restoreHealthy(generation, candidate)
+	r.restoreHealthy(generation, candidate, assignment.ID)
 	r.snapshot.CurrentContent = status.Current
 	r.condition("PlaybackHealthy", true, "CandidateCommitted", "")
 	r.event("release_healthy", generation, map[string]any{"releaseDigest": candidate.ReleaseDigest})
@@ -399,7 +412,7 @@ func (r *Reconciler) checkProfile(envelope release.EnvelopeV1, mode string) erro
 			return fmt.Errorf("%w: required feature %q", ErrIncompatibleRelease, feature)
 		}
 	}
-	if envelope.Payload.PresentationMode() == release.PresentationMedia || envelope.Payload.PresentationMode() == release.PresentationMediaSchedule {
+	if kind := envelope.Payload.PresentationMode(); kind == release.PresentationMedia || kind == release.PresentationMediaSchedule || kind == release.PresentationComposition {
 		for _, artifact := range envelope.Payload.Artifacts {
 			if len(r.config.AcceptedMediaTypes) > 0 && !slices.Contains(r.config.AcceptedMediaTypes, artifact.MediaType) {
 				return fmt.Errorf("%w: media type %q", ErrIncompatibleRelease, artifact.MediaType)
@@ -514,6 +527,14 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 			keepRevokes = true
 			return candidate, revokeAll, nil
 		}
+	} else if kind == release.PresentationComposition {
+		// Composition media is always cached, whatever the delivery mode, so
+		// layers keep playing without renewing stream grants.
+		composition, ok := envelope.Payload.CompositionPlayback()
+		if !ok {
+			return candidate, nil, ErrIncompatibleRelease
+		}
+		candidate.Composition = &composition
 	} else {
 		return candidate, nil, ErrIncompatibleRelease
 	}
@@ -594,6 +615,16 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 		candidate.WindowEnd, _ = time.Parse(time.RFC3339Nano, schedule.Window.EndsAt)
 		return candidate, nil, nil
 	}
+	if kind == release.PresentationComposition {
+		candidate.CompositionMedia = make(map[string]string, len(objects))
+		for digest, object := range objects {
+			if object.Path == "" {
+				return candidate, nil, errors.New("CAS committed object has no renderer path")
+			}
+			candidate.CompositionMedia[digest] = object.Path
+		}
+		return candidate, nil, nil
+	}
 	artifact := envelope.Payload.Artifacts[0]
 	candidate.Source = objects[artifact.Digest].Path
 	if candidate.Source == "" {
@@ -667,7 +698,7 @@ func (r *Reconciler) fail(ctx context.Context, generation uint64, operation stri
 }
 
 func (r *Reconciler) rollback(ctx context.Context, generation uint64, outcome string) bool {
-	if r.lkg.ReleaseDigest == "" || (r.lkg.Source == "" && len(r.lkg.Schedule) == 0 && r.lkg.Kind != release.PresentationWeb) {
+	if r.lkg.ReleaseDigest == "" || (r.lkg.Source == "" && len(r.lkg.Schedule) == 0 && r.lkg.Kind != release.PresentationWeb && r.lkg.Kind != release.PresentationComposition) {
 		return false
 	}
 	if err := r.deps.Renderer.Prepare(ctx, r.lkg); err != nil {
@@ -694,10 +725,11 @@ func (r *Reconciler) rollback(ctx context.Context, generation uint64, outcome st
 	r.condition("SafeMode", false, "LastKnownGoodRestored", "")
 	r.condition("PlaybackHealthy", true, "RolledBackToLastKnownGood", "")
 	r.event("release_rolled_back", generation, map[string]any{"releaseDigest": r.lkg.ReleaseDigest})
+	r.syncPlacements(r.lkgAssignment, r.lkg)
 	return true
 }
 
-func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candidate) {
+func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candidate, assignmentID string) {
 	r.snapshot.ObservedGeneration = generation
 	r.snapshot.PresentationKind = candidate.Kind
 	r.snapshot.RenderingDigest = candidate.ReleaseDigest
@@ -707,6 +739,8 @@ func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candid
 	r.snapshot.Safe = false
 	r.condition("SafeMode", false, "HealthyReleaseActive", "")
 	r.lkg = candidate
+	r.lkgAssignment = assignmentID
+	r.syncPlacements(assignmentID, candidate)
 }
 
 func (r *Reconciler) renewActive(ctx context.Context) error {
@@ -730,6 +764,7 @@ func (r *Reconciler) renewActive(ctx context.Context) error {
 }
 
 func (r *Reconciler) stopActive(ctx context.Context) {
+	r.stopPlacements()
 	_ = r.deps.Renderer.Stop(ctx)
 	if r.activeRevoke != nil {
 		r.activeRevoke()

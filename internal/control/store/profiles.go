@@ -197,7 +197,7 @@ func (r ProfileRepository) get(ctx context.Context, q queryer, id string) (profi
 // screens loads screens for one profile, or for every profile when id is empty.
 func (r ProfileRepository) screens(ctx context.Context, q queryer, id string) (map[string][]profile.Screen, error) {
 	rows, err := q.QueryContext(ctx, `
-		SELECT s.profile_id::text, s.node_id::text, COALESCE(s.media_id::text, ''), COALESCE(s.playlist_id::text, ''),
+		SELECT s.profile_id::text, s.node_id::text, COALESCE(s.media_id::text, ''), COALESCE(s.playlist_id::text, ''), COALESCE(s.composition_id::text, ''),
 		       COALESCE(s.delivery_mode, ''), s.remote_input, s.show_qr, s.settings
 		FROM profile_screens s JOIN nodes n ON n.id = s.node_id
 		WHERE $1 = '' OR s.profile_id::text = $1
@@ -211,7 +211,7 @@ func (r ProfileRepository) screens(ctx context.Context, q queryer, id string) (m
 		var profileID string
 		var screen profile.Screen
 		var settings []byte
-		if err := rows.Scan(&profileID, &screen.NodeID, &screen.MediaID, &screen.PlaylistID, &screen.DeliveryMode, &screen.RemoteInput, &screen.ShowQR, &settings); err != nil {
+		if err := rows.Scan(&profileID, &screen.NodeID, &screen.MediaID, &screen.PlaylistID, &screen.CompositionID, &screen.DeliveryMode, &screen.RemoteInput, &screen.ShowQR, &settings); err != nil {
 			return nil, wrap("scan profile screen", err)
 		}
 		screen.Settings = settings
@@ -223,13 +223,13 @@ func (r ProfileRepository) screens(ctx context.Context, q queryer, id string) (m
 func insertScreens(ctx context.Context, tx *sql.Tx, profileID string, screens []profile.Screen) error {
 	for _, screen := range screens {
 		_, err := tx.ExecContext(ctx, `
-			INSERT INTO profile_screens (profile_id, node_id, media_id, playlist_id, delivery_mode, remote_input, show_qr, settings)
-			VALUES ($1, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, ''), $6, $7, $8)`,
-			profileID, screen.NodeID, screen.MediaID, screen.PlaylistID, screen.DeliveryMode, screen.RemoteInput, screen.ShowQR, []byte(screen.Settings))
+			INSERT INTO profile_screens (profile_id, node_id, media_id, playlist_id, composition_id, delivery_mode, remote_input, show_qr, settings)
+			VALUES ($1, $2::uuid, NULLIF($3, '')::uuid, NULLIF($4, '')::uuid, NULLIF($5, '')::uuid, NULLIF($6, ''), $7, $8, $9)`,
+			profileID, screen.NodeID, screen.MediaID, screen.PlaylistID, screen.CompositionID, screen.DeliveryMode, screen.RemoteInput, screen.ShowQR, []byte(screen.Settings))
 		switch postgresCode(err) {
 		case "":
 		case "23503", "22P02":
-			return errors.Join(profile.ErrInvalid, errors.New("screen "+screen.NodeID+" references an unknown node, media, or playlist"))
+			return errors.Join(profile.ErrInvalid, errors.New("screen "+screen.NodeID+" references an unknown node, media, playlist, or composition"))
 		default:
 			return wrap("insert profile screen", err)
 		}

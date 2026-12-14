@@ -30,7 +30,7 @@ import java.util.concurrent.Executors
 /**
  * Full-screen kiosk WebView hosting the browser node served by the control server.
  *
- * JS bridge `window.CuelightAndroid`:
+ * JS bridge `window.CuelightAndroid` is a node-page wrapper around a capability-gated native interface:
  *  - `isAvailable()` → true
  *  - `injectInput(json)` → accepts `{events:[…]}` or `[…]` in the Cuelight remote
  *    event shape and dispatches real MotionEvent/KeyEvent input into this WebView,
@@ -45,6 +45,7 @@ class MainActivity : Activity() {
     private var downTime = 0L
     private var loadedUrl: String? = null
     private var config: NodeConfig? = null
+    @Volatile private var bridgeGrant = NodeBridgeGrant()
     private val updateListener: (JSONObject) -> Unit = ::dispatchUpdateEvent
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -66,15 +67,26 @@ class MainActivity : Activity() {
                 override fun getDefaultVideoPoster(): Bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
             }
             webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                    val expected = config?.nodeUrl() ?: return request.isForMainFrame
+                    // Websites live inside zones. A zone must never navigate the kiosk's main page.
+                    return request.isForMainFrame && !bridgeGrant.isNodePage(request.url.toString(), expected)
+                }
+
+                override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                    val expected = config?.nodeUrl()
+                    if (expected == null) bridgeGrant.deactivate() else bridgeGrant.activate(url, expected)
+                }
+
                 override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                     // Retry the node page itself; subresource errors are the page's business.
-                    if (request.isForMainFrame) view.postDelayed({ loadedUrl?.let { view.loadUrl(it) } }, 5000)
+                    if (request.isForMainFrame) view.postDelayed({ loadNode() }, 5000)
                 }
 
                 @SuppressLint("WebViewClientOnReceivedSslError") // proceeds only for a chain verified against the CA pin
                 override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) = handleSslError(handler, error)
             }
-            addJavascriptInterface(Bridge(), "CuelightAndroid")
+            addJavascriptInterface(Bridge(), "CuelightAndroidNative")
         }
         input = RemoteInput(1, 1)
         web.addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ -> input.resize(v.width, v.height) }
@@ -89,16 +101,22 @@ class MainActivity : Activity() {
         web.onResume()
         val config = Prefs.load(this)
         if (config == null) { startActivity(Intent(this, SetupActivity::class.java)); return }
-        if (config != this.config) { this.config = config; web.clearSslPreferences(); loadedUrl = null } // CA pin may have changed: reload
+        if (config != this.config) { this.config = config; bridgeGrant = NodeBridgeGrant(); web.clearSslPreferences(); loadedUrl = null } // CA pin may have changed: reload
         UpdateInstaller.onResume(this)
         val url = config.nodeUrl()
-        if (url != loadedUrl) { loadedUrl = url; web.loadUrl(url) }
+        if (url != loadedUrl) { loadedUrl = url; loadNode() }
         web.requestFocus()
+    }
+
+    private fun loadNode() {
+        val url = loadedUrl ?: return
+        web.loadUrl(bridgeGrant.pageUrl(url))
     }
 
     override fun onPause() { web.onPause(); super.onPause() }
 
     override fun onDestroy() {
+        bridgeGrant.deactivate()
         if (UpdateInstaller.listener == updateListener) UpdateInstaller.listener = null
         web.destroy(); super.onDestroy()
     }
@@ -180,27 +198,30 @@ class MainActivity : Activity() {
     }
 
     inner class Bridge {
-        @JavascriptInterface fun isAvailable(): Boolean = true
+        @JavascriptInterface fun isAvailable(key: String): Boolean = bridgeGrant.accepts(key)
 
         /** Returns the number of events accepted, or -1 for an invalid body. */
-        @JavascriptInterface fun injectInput(json: String): Int {
+        @JavascriptInterface fun injectInput(key: String, json: String): Int {
+            if (!bridgeGrant.accepts(key)) return -1
             val events = input.parse(json) ?: return -1
-            web.post { events.forEach { e -> input.map(e).forEach(::dispatch) } }
+            web.post { if (bridgeGrant.accepts(key)) events.forEach { e -> input.map(e).forEach(::dispatch) } }
             return events.size
         }
 
-        @JavascriptInterface fun openSetup() {
-            web.post { startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
+        @JavascriptInterface fun openSetup(key: String) {
+            if (!bridgeGrant.accepts(key)) return
+            web.post { if (bridgeGrant.accepts(key)) startActivity(Intent(this@MainActivity, SetupActivity::class.java)) }
         }
 
         /** The shell's versionName; the browser node reports it as `softwareVersion`. */
-        @JavascriptInterface fun appVersion(): String = BuildConfig.VERSION_NAME
+        @JavascriptInterface fun appVersion(key: String): String = if (bridgeGrant.accepts(key)) BuildConfig.VERSION_NAME else ""
 
         /**
          * `{version, apkUrl, apkSha256}` → downloads, verifies and installs the APK. Returns true if
          * an install started; progress/outcome arrive as `cuelight-android-update` window events.
          */
-        @JavascriptInterface fun installUpdate(json: String): Boolean = UpdateInstaller.request(this@MainActivity, json)
+        @JavascriptInterface fun installUpdate(key: String, json: String): Boolean =
+            bridgeGrant.accepts(key) && UpdateInstaller.request(this@MainActivity, json)
     }
 
     private fun dispatchUpdateEvent(detail: JSONObject) {

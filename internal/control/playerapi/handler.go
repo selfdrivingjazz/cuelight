@@ -27,7 +27,51 @@ func NewHandler(service *Service) http.Handler {
 	mux.HandleFunc("POST /player/events:append", service.appendEvents)
 	mux.HandleFunc("HEAD /player/artifacts/{digest}/content", service.headArtifact)
 	mux.HandleFunc("GET /player/artifacts/{digest}/content", service.getArtifact)
+	mux.HandleFunc("GET /player/placements", service.getPlacements)
 	return mux
+}
+
+// getPlacements is the node's placement long poll. An empty after returns
+// the current snapshot at once; otherwise the response waits up to
+// waitSeconds for the revision to change and may repeat the same snapshot.
+func (s *Service) getPlacements(w http.ResponseWriter, r *http.Request) {
+	nodeID, err := s.nodeID(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if s.Placements == nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	query := r.URL.Query()
+	after := query.Get("after")
+	if after != "" {
+		if revision, parseErr := strconv.ParseInt(after, 10, 64); parseErr != nil || revision < 0 {
+			writeError(w, fmt.Errorf("%w: after must be a placement revision", ErrInvalidRequest))
+			return
+		}
+	}
+	wait := time.Duration(0)
+	if raw := query.Get("waitSeconds"); raw != "" {
+		seconds, parseErr := strconv.Atoi(raw)
+		if parseErr != nil || seconds < 0 {
+			writeError(w, fmt.Errorf("%w: waitSeconds must be a non-negative integer", ErrInvalidRequest))
+			return
+		}
+		wait = time.Duration(seconds) * time.Second
+	}
+	if wait > s.Limits.normalized().MaxWait {
+		writeError(w, ErrWaitTooLong)
+		return
+	}
+	snapshot, err := s.Placements.Feed(r.Context(), nodeID, after, wait)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, snapshot)
 }
 
 func (s *Service) putCapabilities(w http.ResponseWriter, r *http.Request) {

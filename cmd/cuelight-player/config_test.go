@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 )
 
 func TestLoadConfigValidatesRequiredAndLoopbackInputs(t *testing.T) {
@@ -62,6 +64,28 @@ func TestLoadConfigRejectsUnsafeTiming(t *testing.T) {
 	var configErr *configError
 	if !errors.As(err, &configErr) || configErr.Field != "timing" {
 		t.Fatalf("timing error = %v", err)
+	}
+}
+
+func TestLoadConfigErrorReportingIsOptIn(t *testing.T) {
+	config, err := loadConfig(mapLookup(validEnvironment()))
+	if err != nil || config.ErrorReporting.Enabled {
+		t.Fatalf("default error reporting = %+v, %v; want off", config.ErrorReporting, err)
+	}
+	values := validEnvironment()
+	values["CUELIGHT_PLAYER_ERROR_REPORTING"] = "on"
+	_, err = loadConfig(mapLookup(values))
+	var policyErr *errorreport.ConfigError
+	if !errors.As(err, &policyErr) || policyErr.Field != "CUELIGHT_PLAYER_ERROR_REPORTING_ENDPOINT" {
+		t.Fatalf("on without endpoint = %v; want a configuration error", err)
+	}
+	values["CUELIGHT_PLAYER_ERROR_REPORTING_ENDPOINT"] = "https://collector.lan:4318"
+	if config, err = loadConfig(mapLookup(values)); err != nil || !config.ErrorReporting.Enabled {
+		t.Fatalf("opt-in = %+v, %v", config.ErrorReporting, err)
+	}
+	values["DO_NOT_TRACK"] = "1"
+	if config, err = loadConfig(mapLookup(values)); err != nil || config.ErrorReporting.Enabled {
+		t.Fatalf("DO_NOT_TRACK did not override opt-in: %+v, %v", config.ErrorReporting, err)
 	}
 }
 

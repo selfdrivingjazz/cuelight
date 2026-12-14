@@ -185,10 +185,54 @@ func (c *Client) GetAssignment(ctx context.Context, etag string, wait time.Durat
 	// A node without content but with a software target receives an
 	// assignment whose release fields are empty.
 	contentless := assignment.ReleaseID == "" && assignment.PresentationKind == "" && assignment.Software != nil
-	if !contentless && assignment.PresentationKind != release.PresentationMedia && assignment.PresentationKind != release.PresentationMediaSchedule && assignment.PresentationKind != release.PresentationWeb {
+	if !contentless && assignment.PresentationKind != release.PresentationMedia && assignment.PresentationKind != release.PresentationMediaSchedule && assignment.PresentationKind != release.PresentationWeb && assignment.PresentationKind != release.PresentationComposition {
 		return AssignmentResult{}, &ProtocolError{Method: http.MethodGet, Path: "/player/assignment", Reason: "invalid presentation kind"}
 	}
 	return AssignmentResult{Assignment: assignment, ETag: responseETag}, nil
+}
+
+// GetPlacements long-polls the zone placement feed. An empty after returns the
+// current snapshot immediately; otherwise control answers on change or when
+// wait elapses, possibly with the same revision.
+func (c *Client) GetPlacements(ctx context.Context, after string, wait time.Duration) (PlacementSnapshot, error) {
+	if wait < 0 || wait > 30*time.Second || wait%time.Second != 0 {
+		return PlacementSnapshot{}, errors.New("placement wait must be a whole number of seconds between 0 and 30")
+	}
+	const path = "/player/placements"
+	query := make(url.Values)
+	if after != "" {
+		if !decimalRevision(after) {
+			return PlacementSnapshot{}, errors.New("placement revision must be a decimal string")
+		}
+		query.Set("after", after)
+	}
+	query.Set("waitSeconds", strconv.Itoa(int(wait/time.Second)))
+	var snapshot PlacementSnapshot
+	if err := c.jsonOperation(ctx, http.MethodGet, path, query, nil, "", []int{http.StatusOK}, &snapshot, wait); err != nil {
+		return PlacementSnapshot{}, err
+	}
+	if !decimalRevision(snapshot.Revision) {
+		return PlacementSnapshot{}, &ProtocolError{Method: http.MethodGet, Path: path, Reason: "invalid placement revision"}
+	}
+	if _, err := time.Parse(time.RFC3339Nano, snapshot.ServerTime); err != nil {
+		return PlacementSnapshot{}, &ProtocolError{Method: http.MethodGet, Path: path, Reason: "invalid placement server time"}
+	}
+	if snapshot.Placements == nil {
+		snapshot.Placements = []Placement{}
+	}
+	return snapshot, nil
+}
+
+func decimalRevision(value string) bool {
+	if value == "" || len(value) > 20 {
+		return false
+	}
+	for _, r := range value {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Next discovers at most one queued screenshot job for this authenticated

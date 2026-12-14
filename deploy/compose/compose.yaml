@@ -17,8 +17,14 @@ x-control: &control
     - control:/var/lib/cuelight-control
   environment:
     CUELIGHT_CONTROL_DATABASE_URL: postgres://cuelight:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/cuelight?sslmode=disable
-  # Load the paths `init` wrote, keeping the database URL from this file.
-  entrypoint: ["/bin/sh", "-c", "set -a && . /var/lib/cuelight-control/cuelight-control.env && set +a && exec cuelight-control \"$$@\"", "cuelight-control"]
+    # Error reporting is chosen in .env (default off); see README "Error reporting".
+    CUELIGHT_ERROR_REPORTING: ${CUELIGHT_ERROR_REPORTING:-off}
+    CUELIGHT_ERROR_REPORTING_ENDPOINT: ${CUELIGHT_ERROR_REPORTING_ENDPOINT:-}
+    CUELIGHT_ERROR_REPORTING_HEADERS: ${CUELIGHT_ERROR_REPORTING_HEADERS:-}
+  # Load the paths `init` wrote, keeping the database URL from this file. The
+  # .env error-reporting choice replaces the env file's (written off by init),
+  # so editing .env and `docker compose up -d` turns it on or off.
+  entrypoint: ["/bin/sh", "-c", "set -a && . /var/lib/cuelight-control/cuelight-control.env && CUELIGHT_CONTROL_ERROR_REPORTING=$$CUELIGHT_ERROR_REPORTING && CUELIGHT_CONTROL_ERROR_REPORTING_ENDPOINT=$$CUELIGHT_ERROR_REPORTING_ENDPOINT && CUELIGHT_CONTROL_ERROR_REPORTING_HEADERS=$$CUELIGHT_ERROR_REPORTING_HEADERS && set +a && exec cuelight-control \"$$@\"", "cuelight-control"]
 
 services:
   postgres:

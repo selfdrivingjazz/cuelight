@@ -31,6 +31,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
@@ -42,6 +43,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/webitem"
 	"github.com/selfdrivingjazz/cuelight/internal/control/webnode"
 	"github.com/selfdrivingjazz/cuelight/internal/control/webui"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
@@ -121,20 +123,22 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	releaseService := releaseAdapter{service: controlrelease.Service{Releases: repository, Artifacts: repository, Profiles: staticProfile{minimum: config.ProtocolVersion}, Signer: signer}, repository: repository}
 	targetPublisher := controlrelease.TargetPublisher{
 		Media:   controlrelease.Service{Releases: repository, Artifacts: repository, Profiles: staticProfile{minimum: config.ProtocolVersion}, Signer: signer},
-		Catalog: repository, Releases: repository, Signer: signer,
+		Catalog: repository, Compositions: repository, Releases: repository, Signer: signer,
 		MinimumProtocolVersion: config.ProtocolVersion,
 	}
-	assignmentService := assignment.Service{Assignments: repository, Releases: targetPublisher}
+	assignmentService := assignment.Service{Assignments: repository, Releases: targetPublisher, Features: repository}
+	placementService := placement.Service{Repository: repository, Issue: authService.Create}
 	playerService, err := playerapi.NewService(repository, repository, store.NewLocalCASReader(cas), playerapi.Limits{MaxBodyBytes: config.MaxBodyBytes, MaxEvents: config.MaxEvents, MaxWait: config.MaxWait})
 	if err != nil {
 		return nil, fmt.Errorf("construct player service: %w", err)
 	}
+	playerService.Placements = placementService
 	softwareService := &software.Service{
 		Repository: repository, Blobs: cas, PublicURL: config.PublicURL, ControlVersion: buildinfo.Version,
 		Feed: software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
 	}
 	playerService.Software = softwareService
-	go softwareService.RunFeed(context.Background())
+	runtime.Reporter.Go(errorreport.ComponentUpdates, errorreport.OperationRun, func() { softwareService.RunFeed(context.Background()) })
 
 	remoteService := &remote.Service{Policies: repository, PublicURL: config.PublicURL, TTL: 12 * time.Hour}
 	operatorRepository := store.NewOperatorAdapter(repository)
@@ -146,13 +150,13 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	if browser := webitem.FindChromium(config.WebCaptureBrowser); browser != "" {
 		webCapture.Capturer = webitem.ChromiumCapturer{Binary: browser}
 	}
-	go webCapture.Run(context.Background(), time.Minute)
+	runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationWebCapture, func() { webCapture.Run(context.Background(), time.Minute) })
 	mediaScopeAuthorizer := operatorapi.ScopeAuthorizer{Scopes: map[string]string{
 		operatorapi.ScopeMediaRead:  operatorapi.ScopeMediaRead,
 		operatorapi.ScopeMediaWrite: operatorapi.ScopeMediaWrite,
 	}}
 	mediaThumbnails := &media.ThumbnailService{Repository: repository, CAS: cas, Content: media.NewLocalCASContent(cas)}
-	go mediaThumbnails.Backfill(context.Background(), slog.Default())
+	runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { mediaThumbnails.Backfill(context.Background(), slog.Default()) })
 	authoredMediaHandler := media.NewOperatorHandler(media.OperatorDependencies{
 		Service:    authoredMediaService,
 		Content:    media.NewLocalCASContent(cas),
@@ -202,6 +206,8 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		Assets:          repository,
 		Releases:        releaseService,
 		Playlists:       repository,
+		Compositions:    repository,
+		Placements:      placementService,
 		ReleasePages:    repository,
 		MaxJSONBytes:    config.MaxBodyBytes,
 		MaxChunkBytes:   config.MaxChunkBytes,

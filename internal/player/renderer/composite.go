@@ -27,7 +27,10 @@ func (c *Composite) adapter(candidate Candidate) (Adapter, error) {
 	switch candidate.Kind {
 	case "", release.PresentationMedia, release.PresentationMediaSchedule:
 		return c.Media, nil
-	case release.PresentationWeb:
+	case release.PresentationWeb, release.PresentationComposition:
+		if c.Web == nil {
+			return nil, errors.New("web and composition presentations require a browser renderer")
+		}
 		return c.Web, nil
 	default:
 		return nil, errors.New("unsupported presentation kind")
@@ -88,6 +91,16 @@ func (c *Composite) Current(ctx context.Context) (Status, error) {
 		return c.Media.Current(ctx)
 	}
 	return Status{}, nil
+}
+
+// ApplyPlacements forwards zone placements to the browser renderer, the only
+// adapter that renders compositions.
+func (c *Composite) ApplyPlacements(ctx context.Context, releaseDigest string, placements []Placement) error {
+	target, ok := c.Web.(PlacementRenderer)
+	if !ok {
+		return errors.New("renderer does not support composition placements")
+	}
+	return target.ApplyPlacements(ctx, releaseDigest, placements)
 }
 
 func (c *Composite) Capture(ctx context.Context) ([]byte, error) {

@@ -8,12 +8,14 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
 	"github.com/selfdrivingjazz/cuelight/internal/control/app"
 	"github.com/selfdrivingjazz/cuelight/internal/control/composition"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 )
 
 func main() {
@@ -43,8 +45,10 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 		return runAdminToken(ctx, args[3:], lookup, stdout, stderr)
 	case args[0] == "updates":
 		return runUpdates(ctx, args[1:], lookup, stdout, stderr)
+	case args[0] == "error-reporting":
+		return errorreport.Command(ctx, args[1:], lookup, "CUELIGHT_CONTROL_", "cuelight-control", stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "cuelight-control: usage: cuelight-control serve | init --dir DIR | admin token create | updates import DIR\n")
+		fmt.Fprintf(stderr, "cuelight-control: usage: cuelight-control serve | init --dir DIR | admin token create | updates import DIR | error-reporting status|test\n")
 		return 2
 	}
 }
@@ -59,8 +63,13 @@ func runServe(ctx context.Context, args []string, lookup func(string) (string, b
 		fmt.Fprintf(stderr, "cuelight-control: %v\n", err)
 		return 2
 	}
-	if err := app.Run(ctx, config, app.Options{Handler: composition.HandlerFactory, ConfigureTLS: composition.ConfigureTLS(config)}); err != nil {
+	// The hourly report budget lives beside the CAS in the installation directory.
+	reporter := errorreport.New(config.ErrorReporting, "cuelight-control", filepath.Join(filepath.Dir(config.CASPath), errorreport.RateFileName))
+	defer reporter.Recover(errorreport.ComponentControl, errorreport.OperationServe)
+	if err := app.Run(ctx, config, app.Options{Handler: composition.HandlerFactory, ConfigureTLS: composition.ConfigureTLS(config), Reporter: reporter}); err != nil {
 		fmt.Fprintf(stderr, "cuelight-control: %v\n", err)
+		reporter.Error(errorreport.ComponentControl, errorreport.OperationServe, err)
+		reporter.Flush()
 		return 1
 	}
 	return 0

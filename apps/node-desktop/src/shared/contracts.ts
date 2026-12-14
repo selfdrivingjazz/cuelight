@@ -21,7 +21,7 @@ export const preferencesSchema = z.object({
   /** Open the app at login; it then starts every enabled network. */
   launchAtLogin: z.boolean().default(false),
   fullScreen: z.boolean().default(true),
-  presentationMode: z.enum(["automatic", "media", "media-schedule", "web"]).default("automatic"),
+  presentationMode: z.enum(["automatic", "media", "media-schedule", "web", "composition"]).default("automatic"),
 });
 export type DesktopPreferences = z.infer<typeof preferencesSchema>;
 

@@ -28,17 +28,18 @@ const (
 	DriftNodeMissing       = "node_missing"
 )
 
-// Screen is one node's saved assignment. Exactly one of MediaID and
-// PlaylistID is set. Settings is reserved for per-screen settings that are
-// not assignment options; it is always a JSON object.
+// Screen is one node's saved assignment. Exactly one of MediaID, PlaylistID
+// and CompositionID is set. Settings is reserved for per-screen settings that
+// are not assignment options; it is always a JSON object.
 type Screen struct {
-	NodeID       string
-	MediaID      string
-	PlaylistID   string
-	DeliveryMode string
-	RemoteInput  bool
-	ShowQR       bool
-	Settings     json.RawMessage
+	NodeID        string
+	MediaID       string
+	PlaylistID    string
+	CompositionID string
+	DeliveryMode  string
+	RemoteInput   bool
+	ShowQR        bool
+	Settings      json.RawMessage
 }
 
 type Profile struct {
@@ -164,11 +165,12 @@ func (s Service) Activate(ctx context.Context, actorID, idempotencyKey, id strin
 			assignment.Mutation{ActorID: actorID, IdempotencyKey: idempotencyKey + ":" + profile.ID + ":" + screen.NodeID},
 			screen.NodeID,
 			assignment.Target{
-				MediaID:      screen.MediaID,
-				PlaylistID:   screen.PlaylistID,
-				DeliveryMode: screen.DeliveryMode,
-				RemoteInput:  &screen.RemoteInput,
-				ShowQR:       &screen.ShowQR,
+				MediaID:       screen.MediaID,
+				PlaylistID:    screen.PlaylistID,
+				CompositionID: screen.CompositionID,
+				DeliveryMode:  screen.DeliveryMode,
+				RemoteInput:   &screen.RemoteInput,
+				ShowQR:        &screen.ShowQR,
 			})
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
@@ -251,6 +253,7 @@ func (s Service) screenDrift(ctx context.Context, screen Screen) (string, error)
 func Matches(screen Screen, current assignment.Assignment) bool {
 	return current.MediaID == screen.MediaID &&
 		current.PlaylistID == screen.PlaylistID &&
+		current.CompositionID == screen.CompositionID &&
 		(screen.DeliveryMode == "" || current.DeliveryMode == screen.DeliveryMode) &&
 		current.RemoteInput == screen.RemoteInput &&
 		current.ShowQR == screen.ShowQR
@@ -276,8 +279,14 @@ func normalize(input Input) (Input, error) {
 			return Input{}, fmt.Errorf("%w: node %s appears more than once", ErrInvalid, screen.NodeID)
 		}
 		nodes[screen.NodeID] = true
-		if (screen.MediaID == "") == (screen.PlaylistID == "") {
-			return Input{}, fmt.Errorf("%w: screen %s needs exactly one of mediaId and playlistId", ErrInvalid, screen.NodeID)
+		targets := 0
+		for _, id := range []string{screen.MediaID, screen.PlaylistID, screen.CompositionID} {
+			if id != "" {
+				targets++
+			}
+		}
+		if targets != 1 {
+			return Input{}, fmt.Errorf("%w: screen %s needs exactly one of mediaId, playlistId, and compositionId", ErrInvalid, screen.NodeID)
 		}
 		switch screen.DeliveryMode {
 		case "", assignment.DeliveryStream, assignment.DeliveryCacheThenPlay:

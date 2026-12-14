@@ -13,9 +13,11 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/compositions"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/page"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playlist"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
@@ -45,6 +47,15 @@ var OperationScopes = map[string]string{
 	"getActiveProfile": ScopeAssignmentRead,
 	"listPlaylists":    ScopeMediaRead, "createPlaylist": ScopeMediaWrite,
 	"getPlaylist": ScopeMediaRead, "updatePlaylist": ScopeMediaWrite,
+	"listCompositions": ScopeMediaRead, "createComposition": ScopeMediaWrite,
+	"getComposition": ScopeMediaRead, "updateComposition": ScopeMediaWrite,
+	"deleteComposition": ScopeMediaWrite,
+	// Placement routes also accept a placement token limited by its grant.
+	"getNodePlacements": ScopeAssignmentRead, "createNodePlacement": ScopeAssignmentWrite,
+	"deleteNodePlacement": ScopeAssignmentWrite, "clearNodePlacements": ScopeAssignmentWrite,
+	// createPlacementToken accepts security_admin as an alternative.
+	"createPlacementToken": ScopeAssignmentWrite, "listPlacementTokens": ScopeAssignmentRead,
+	"revokePlacementToken": ScopeAssignmentWrite,
 }
 
 type Handler struct{ deps Dependencies }
@@ -93,6 +104,20 @@ func NewHandler(deps Dependencies) http.Handler {
 	mux.Handle("POST /playlists", h.authorized(ScopeMediaWrite, h.createPlaylist))
 	mux.Handle("GET /playlists/{playlistId}", h.authorized(ScopeMediaRead, h.getPlaylist))
 	mux.Handle("PATCH /playlists/{playlistId}", h.authorized(ScopeMediaWrite, h.updatePlaylist))
+
+	mux.Handle("GET /compositions", h.authorized(ScopeMediaRead, h.listCompositions))
+	mux.Handle("POST /compositions", h.authorized(ScopeMediaWrite, h.createComposition))
+	mux.Handle("GET /compositions/{compositionId}", h.authorized(ScopeMediaRead, h.getComposition))
+	mux.Handle("PATCH /compositions/{compositionId}", h.authorized(ScopeMediaWrite, h.updateComposition))
+	mux.Handle("DELETE /compositions/{compositionId}", h.authorized(ScopeMediaWrite, h.deleteComposition))
+
+	mux.Handle("GET /nodes/{nodeId}/placements", h.placementRoute(ScopeAssignmentRead, h.getPlacements))
+	mux.Handle("DELETE /nodes/{nodeId}/placements", h.authorized(ScopeAssignmentWrite, h.clearPlacements))
+	mux.Handle("POST /nodes/{nodeId}/zones/{zoneId}/placements", h.placementRoute(ScopeAssignmentWrite, h.postPlacement))
+	mux.Handle("DELETE /nodes/{nodeId}/placements/{placementId}", h.placementRoute(ScopeAssignmentWrite, h.deletePlacement))
+	mux.Handle("POST /nodes/{nodeId}/placement-tokens", http.HandlerFunc(h.createPlacementToken))
+	mux.Handle("GET /nodes/{nodeId}/placement-tokens", h.authorized(ScopeAssignmentRead, h.listPlacementTokens))
+	mux.Handle("DELETE /nodes/{nodeId}/placement-tokens/{tokenId}", h.authorized(ScopeAssignmentWrite, h.revokePlacementToken))
 	return mux
 }
 
@@ -126,23 +151,28 @@ func (h *Handler) authorized(scope string, fn http.HandlerFunc) http.Handler {
 		if action == "" {
 			action = "operator_read"
 		}
-		authorizer := h.deps.Authorizer
-		if authorizer == nil {
-			authorizer = ScopeAuthorizer{Scopes: map[string]string{
-				ScopeNodeEnroll: ScopeNodeEnroll, ScopeSecurityAdmin: ScopeSecurityAdmin,
-				ScopeNodeRead: ScopeNodeRead, ScopeNodeWrite: ScopeNodeWrite,
-				ScopeAssignmentRead: ScopeAssignmentRead, ScopeAssignmentWrite: ScopeAssignmentWrite,
-				ScopeMediaRead: ScopeMediaRead, ScopeMediaWrite: ScopeMediaWrite,
-				ScopeLocalMediaRead: ScopeLocalMediaRead, ScopeReleaseRead: ScopeReleaseRead,
-				ScopeReleaseWrite: ScopeReleaseWrite, "operator_read": "",
-			}}
-		}
-		if err := authorizer.Authorize(actor, action, resourceType(r), resourceID(r)); err != nil {
+		if err := h.authorize(actor, action, r); err != nil {
 			writeError(w, err)
 			return
 		}
 		fn(w, r.WithContext(auth.WithActor(r.Context(), actor)))
 	})
+}
+
+// authorize applies the configured authorizer, or the token-scope default.
+func (h *Handler) authorize(actor auth.Actor, action string, r *http.Request) error {
+	authorizer := h.deps.Authorizer
+	if authorizer == nil {
+		authorizer = ScopeAuthorizer{Scopes: map[string]string{
+			ScopeNodeEnroll: ScopeNodeEnroll, ScopeSecurityAdmin: ScopeSecurityAdmin,
+			ScopeNodeRead: ScopeNodeRead, ScopeNodeWrite: ScopeNodeWrite,
+			ScopeAssignmentRead: ScopeAssignmentRead, ScopeAssignmentWrite: ScopeAssignmentWrite,
+			ScopeMediaRead: ScopeMediaRead, ScopeMediaWrite: ScopeMediaWrite,
+			ScopeLocalMediaRead: ScopeLocalMediaRead, ScopeReleaseRead: ScopeReleaseRead,
+			ScopeReleaseWrite: ScopeReleaseWrite, "operator_read": "",
+		}}
+	}
+	return authorizer.Authorize(actor, action, resourceType(r), resourceID(r))
 }
 func resourceType(r *http.Request) string {
 	switch {
@@ -156,6 +186,8 @@ func resourceType(r *http.Request) string {
 		return "release"
 	case r.PathValue("playlistId") != "" || strings.HasPrefix(r.URL.Path, "/playlists"):
 		return "playlist"
+	case r.PathValue("compositionId") != "" || strings.HasPrefix(r.URL.Path, "/compositions"):
+		return "composition"
 	case strings.HasPrefix(r.URL.Path, "/assignments"):
 		return "assignment"
 	case strings.HasPrefix(r.URL.Path, "/profiles"):
@@ -171,7 +203,7 @@ func resourceType(r *http.Request) string {
 	}
 }
 func resourceID(r *http.Request) string {
-	for _, key := range []string{"nodeId", "uploadId", "assetId", "releaseId", "deploymentId", "channelId", "programId", "tokenId", "profileId"} {
+	for _, key := range []string{"nodeId", "uploadId", "assetId", "releaseId", "deploymentId", "channelId", "programId", "tokenId", "profileId", "compositionId"} {
 		if value := r.PathValue(key); value != "" {
 			return value
 		}
@@ -181,8 +213,22 @@ func resourceID(r *http.Request) string {
 
 // authenticate resolves the operator for r. A present Authorization header is
 // always authoritative, so a scoped token is never upgraded by network trust;
-// only requests without one fall back to the TCP peer's network.
+// only requests without one fall back to the TCP peer's network. Placement
+// token credentials are refused: they are valid only on placement routes.
 func (d Dependencies) authenticate(r *http.Request, scope string) (auth.Actor, error) {
+	actor, err := d.authenticateCredential(r, scope)
+	if err != nil {
+		return auth.Actor{}, err
+	}
+	if placementAgent(actor) {
+		return auth.Actor{}, fmt.Errorf("%w: placement tokens may only post and remove placements", ErrForbidden)
+	}
+	return actor, nil
+}
+
+// authenticateCredential resolves any valid credential, including placement
+// tokens; only placement routes use it directly.
+func (d Dependencies) authenticateCredential(r *http.Request, scope string) (auth.Actor, error) {
 	if d.Auth == nil {
 		return auth.Actor{}, fmt.Errorf("operator auth dependency is not configured")
 	}
@@ -499,7 +545,7 @@ func (h *Handler) putNodeAssignment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err := h.deps.Assigner.AssignTarget(r.Context(), assignment.Mutation{ActorID: actor.ID, IdempotencyKey: key}, r.PathValue("nodeId"), assignment.Target{
-		MediaID: in.MediaID, PlaylistID: in.PlaylistID, DeliveryMode: in.DeliveryMode,
+		MediaID: in.MediaID, PlaylistID: in.PlaylistID, CompositionID: in.CompositionID, DeliveryMode: in.DeliveryMode,
 		RemoteInput: in.RemoteInput, ShowQR: in.ShowQR, ExpectedGeneration: &in.ExpectedGeneration,
 	})
 	if err != nil {
@@ -890,28 +936,39 @@ func writeError(w http.ResponseWriter, err error) {
 }
 func statusFor(err error) int {
 	switch {
-	case errors.Is(err, ErrUnauthorized), errors.Is(err, auth.ErrInvalidCredential), errors.Is(err, auth.ErrTokenRevoked):
+	case errors.Is(err, ErrUnauthorized), errors.Is(err, auth.ErrInvalidCredential), errors.Is(err, auth.ErrTokenRevoked),
+		errors.Is(err, placement.ErrTokenExpired):
 		return http.StatusUnauthorized
-	case errors.Is(err, ErrForbidden), errors.Is(err, ErrCrossSite), errors.Is(err, auth.ErrInsufficientScope):
+	case errors.Is(err, ErrForbidden), errors.Is(err, ErrCrossSite), errors.Is(err, auth.ErrInsufficientScope),
+		errors.Is(err, placement.ErrForbidden):
 		return http.StatusForbidden
 	case errors.Is(err, ErrBodyTooLarge), errors.Is(err, ErrChunkTooLarge), errors.Is(err, media.ErrChunkTooLarge):
 		return http.StatusRequestEntityTooLarge
-	case errors.Is(err, ErrPrecondition), errors.Is(err, assignment.ErrGenerationConflict), errors.Is(err, playlist.ErrConflict), errors.Is(err, profile.ErrVersionConflict):
+	case errors.Is(err, ErrPrecondition), errors.Is(err, assignment.ErrGenerationConflict), errors.Is(err, playlist.ErrConflict), errors.Is(err, profile.ErrVersionConflict),
+		errors.Is(err, compositions.ErrVersionConflict):
 		return http.StatusPreconditionFailed
 	case errors.Is(err, media.ErrOffsetMismatch), errors.Is(err, ErrOffsetMismatch),
 		errors.Is(err, playlist.ErrNameConflict),
 		errors.Is(err, release.ErrArtifactMissing), errors.Is(err, release.ErrArtifactQuarantined),
 		errors.Is(err, release.ErrArtifactIncompatible),
-		errors.Is(err, remote.ErrDisabled):
+		errors.Is(err, remote.ErrDisabled),
+		errors.Is(err, compositions.ErrNameConflict), errors.Is(err, compositions.ErrInUse),
+		errors.Is(err, compositions.ErrIdempotencyConflict), errors.Is(err, placement.ErrIdempotencyConflict),
+		errors.Is(err, placement.ErrNotComposition), errors.Is(err, assignment.ErrUnsupportedTarget),
+		errors.Is(err, placement.ErrUnsupportedContent):
 		return http.StatusConflict
 	case errors.Is(err, auth.ErrNotFound), errors.Is(err, pki.ErrNodeNotFound), errors.Is(err, pki.ErrTokenNotFound), errors.Is(err, media.ErrNotFound), errors.Is(err, assignment.ErrTargetNotFound), errors.Is(err, playlist.ErrNotFound), errors.Is(err, profile.ErrNotFound),
-		errors.Is(err, remote.ErrSessionMissing):
+		errors.Is(err, remote.ErrSessionMissing),
+		errors.Is(err, compositions.ErrNotFound), errors.Is(err, placement.ErrNotFound), errors.Is(err, placement.ErrZoneNotFound),
+		errors.Is(err, placement.ErrTokenNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, ErrInvalidRequest), errors.Is(err, ErrCursorInvalid), errors.Is(err, ErrWaitInvalid), errors.Is(err, profile.ErrInvalid),
 		errors.Is(err, page.ErrCursorInvalid), errors.Is(err, page.ErrCursorTampered), errors.Is(err, page.ErrLimitInvalid),
 		errors.Is(err, page.ErrSortInvalid), errors.Is(err, page.ErrOrderInvalid),
 		errors.Is(err, media.ErrInvalidArgument), errors.Is(err, assignment.ErrInvalidAssignment), errors.Is(err, release.ErrInvalidMutation),
-		errors.Is(err, playlist.ErrInvalidArgument), errors.Is(err, remote.ErrInvalid):
+		errors.Is(err, playlist.ErrInvalidArgument), errors.Is(err, remote.ErrInvalid),
+		errors.Is(err, compositions.ErrInvalid), errors.Is(err, compositions.ErrMediaUnavailable),
+		errors.Is(err, placement.ErrInvalid), errors.Is(err, placement.ErrRejected):
 		return http.StatusBadRequest
 	case errors.Is(err, assignment.ErrIdempotencyConflict), errors.Is(err, release.ErrIdempotencyConflict), errors.Is(err, pki.ErrIdempotencyConflict), errors.Is(err, profile.ErrNameConflict):
 		return http.StatusConflict
@@ -926,7 +983,7 @@ func setNodeETag(w http.ResponseWriter, n Node) {
 }
 func assignmentETag(generation int64) string { return fmt.Sprintf("\"generation:%d\"", generation) }
 func assignmentJSON(v assignment.Assignment) Assignment {
-	return Assignment{ID: v.ID, NodeID: v.NodeID, MediaID: v.MediaID, PlaylistID: v.PlaylistID, ReleaseID: v.ReleaseID, ReleaseDigest: v.ReleaseDigest, DeliveryMode: v.DeliveryMode, ExpectedGeneration: v.ExpectedGeneration, DesiredGeneration: v.DesiredGeneration, RemoteInput: v.RemoteInput, ShowQR: v.ShowQR}
+	return Assignment{ID: v.ID, NodeID: v.NodeID, MediaID: v.MediaID, PlaylistID: v.PlaylistID, CompositionID: v.CompositionID, ReleaseID: v.ReleaseID, ReleaseDigest: v.ReleaseDigest, DeliveryMode: v.DeliveryMode, ExpectedGeneration: v.ExpectedGeneration, DesiredGeneration: v.DesiredGeneration, RemoteInput: v.RemoteInput, ShowQR: v.ShowQR}
 }
 func uploadJSON(v media.Upload) Upload {
 	return Upload{ID: v.ID, Name: v.Name, Length: v.DeclaredLength, Offset: v.ReceivedLength, MediaType: v.MediaType, State: string(v.State), ArtifactDigest: v.ArtifactDigest}

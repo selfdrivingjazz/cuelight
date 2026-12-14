@@ -132,6 +132,10 @@ func dispatch(ctx context.Context, remaining []string, options globalOptions, st
 		return runMedia(ctx, remaining[1:], options, streams)
 	case "playlist":
 		return runPlaylist(ctx, remaining[1:], options, streams)
+	case "composition":
+		return runComposition(ctx, remaining[1:], options, streams)
+	case "placement":
+		return runPlacement(ctx, remaining[1:], options, streams)
 	case "release":
 		return runRelease(ctx, remaining[1:], options, streams)
 	case "assignment":
@@ -847,6 +851,7 @@ func runAssignment(ctx context.Context, args []string, options globalOptions, st
 	flags := commandFlags("assignment set")
 	mediaID := flags.String("media-id", "", "media item to show")
 	playlistID := flags.String("playlist-id", "", "playlist to loop")
+	compositionID := flags.String("composition-id", "", "composition to show")
 	mode := flags.String("delivery-mode", "", "stream or cache_then_play (defaults from the release)")
 	remote := addRemoteFlags(flags)
 	generation := flags.Int64("expected-generation", -1, "expected assignment generation")
@@ -855,8 +860,14 @@ func runAssignment(ctx context.Context, args []string, options globalOptions, st
 	if code := parseCommand(flags, args[1:], streams); code != exitOK {
 		return code
 	}
-	if flags.NArg() != 1 || (*mediaID == "") == (*playlistID == "") || *generation < 0 || *ifMatch == "" || (*mode != "" && *mode != "stream" && *mode != "cache_then_play") {
-		return usageError(streams.stderr, "usage: cuelight assignment set (--media-id ID|--playlist-id ID) --expected-generation N --if-match ETAG [flags] NODE_ID")
+	targets := 0
+	for _, value := range []string{*mediaID, *playlistID, *compositionID} {
+		if value != "" {
+			targets++
+		}
+	}
+	if flags.NArg() != 1 || targets != 1 || *generation < 0 || *ifMatch == "" || (*mode != "" && *mode != "stream" && *mode != "cache_then_play") {
+		return usageError(streams.stderr, "usage: cuelight assignment set (--media-id ID|--playlist-id ID|--composition-id ID) --expected-generation N --if-match ETAG [flags] NODE_ID")
 	}
 	remoteInput, showQR, err := remote.values()
 	if err != nil {
@@ -873,6 +884,7 @@ func runAssignment(ctx context.Context, args []string, options globalOptions, st
 	assignment, err := api.PutAssignment(ctx, flags.Arg(0), *ifMatch, resolvedKey, operator.AssignmentInput{
 		MediaID:            *mediaID,
 		PlaylistID:         *playlistID,
+		CompositionID:      *compositionID,
 		DeliveryMode:       *mode,
 		ExpectedGeneration: *generation,
 		RemoteInput:        remoteInput,
@@ -951,12 +963,13 @@ func runEvents(ctx context.Context, args []string, options globalOptions, stream
 }
 
 func runPlay(ctx context.Context, args []string, options globalOptions, streams commandIO) int {
-	const usage = "usage: cuelight play [--file FILE|--asset ASSET_ID|--media MEDIA_ID|--url URL] [--remote-input|--show-qr|--no-remote] NODE_ID"
+	const usage = "usage: cuelight play [--file FILE|--asset ASSET_ID|--media MEDIA_ID|--url URL|--composition ID] [--remote-input|--show-qr|--no-remote] NODE_ID"
 	flags := commandFlags("play")
 	filePath := flags.String("file", "", "media file to upload")
 	assetID := flags.String("asset", "", "existing asset ID")
 	mediaID := flags.String("media", "", "existing media ID")
 	webURL := flags.String("url", "", "web page URL to add to the library and show")
+	compositionID := flags.String("composition", "", "existing composition ID")
 	name := flags.String("name", "", "asset name")
 	mediaType := flags.String("media-type", "", "media type")
 	mode := flags.String("delivery-mode", "", "stream or cache_then_play (defaults from the release)")
@@ -969,7 +982,7 @@ func runPlay(ctx context.Context, args []string, options globalOptions, streams 
 		return code
 	}
 	sources := 0
-	for _, source := range []string{*filePath, *assetID, *mediaID, *webURL} {
+	for _, source := range []string{*filePath, *assetID, *mediaID, *webURL, *compositionID} {
 		if source != "" {
 			sources++
 		}
@@ -993,6 +1006,9 @@ func runPlay(ctx context.Context, args []string, options globalOptions, streams 
 		return code
 	}
 	nodeID := flags.Arg(0)
+	if *compositionID != "" {
+		return convergePlay(ctx, api, options, streams, nodeID, operator.AssignmentInput{CompositionID: *compositionID, DeliveryMode: *mode, RemoteInput: remoteInput, ShowQR: showQR}, resolvedKey, *timeout, *interval, *noWait)
+	}
 	target := *mediaID
 	switch {
 	case *webURL != "":
@@ -1525,7 +1541,7 @@ func usageError(stderr io.Writer, message string) int {
 func writeUsage(output io.Writer) {
 	fmt.Fprintln(output, "usage: cuelight [global flags] <command>")
 	fmt.Fprintln(output, "global flags: --output human|json|jsonl, --json, --config PATH, --server URL, --token TOKEN, --ca PATH, --allow-insecure-loopback")
-	fmt.Fprintln(output, "commands: login, config, token, enrollment-token, recovery-token, node, media, playlist, release, assignment, status, events, play, wait, fixture")
+	fmt.Fprintln(output, "commands: login, config, token, enrollment-token, recovery-token, node, media, playlist, composition, placement, release, assignment, status, events, play, wait, fixture")
 	fmt.Fprintln(output, "help: cuelight <command> --help lists subcommands; cuelight <command> <subcommand> --help lists its flags")
 	fmt.Fprintln(output, "exit codes: 0 success, 2 usage, 3 config, 4 auth, 5 not found, 6 conflict, 7 API, 8 I/O, 9 timeout")
 }
@@ -1549,11 +1565,26 @@ var commandUsage = map[string][]string{
 		"cuelight playlist show PLAYLIST_ID",
 		"cuelight playlist create --name NAME --item MEDIA_ID:SECONDS [--item ...] [--description TEXT] [--idempotency-key KEY]",
 	},
+	"composition": {
+		"cuelight composition list [--limit N]",
+		"cuelight composition show COMPOSITION_ID",
+		"cuelight composition create [--file FILE] [--idempotency-key KEY]",
+		"cuelight composition update --if-match ETAG [--file FILE] [--idempotency-key KEY] COMPOSITION_ID",
+		"cuelight composition delete [--if-match ETAG] [--idempotency-key KEY] COMPOSITION_ID",
+	},
+	"placement": {
+		"cuelight placement list NODE_ID",
+		"cuelight placement post --zone ID --ttl SECONDS (--text TEXT|--url URL|--media-id ID) [--idempotency-key KEY] NODE_ID",
+		"cuelight placement clear [--all|--id ID] [--idempotency-key KEY] NODE_ID",
+		"cuelight placement token --zones IDS --kinds KINDS --max-ttl SECONDS --expires-in SECONDS [--name NAME] NODE_ID",
+		"cuelight placement tokens NODE_ID",
+		"cuelight placement revoke-token --id TOKEN_ID [--idempotency-key KEY] NODE_ID",
+	},
 	"release":    {"cuelight release publish [--file FILE] [--idempotency-key KEY]"},
-	"assignment": {"cuelight assignment set (--media-id ID|--playlist-id ID) --expected-generation N --if-match ETAG [flags] NODE_ID"},
+	"assignment": {"cuelight assignment set (--media-id ID|--playlist-id ID|--composition-id ID) --expected-generation N --if-match ETAG [flags] NODE_ID"},
 	"status":     {"cuelight status NODE_ID"},
 	"events":     {"cuelight events [--cursor CURSOR] NODE_ID"},
-	"play":       {"cuelight play [--file FILE|--asset ASSET_ID|--media MEDIA_ID|--url URL] [--remote-input|--show-qr|--no-remote] [--timeout DURATION] NODE_ID"},
+	"play":       {"cuelight play [--file FILE|--asset ASSET_ID|--media MEDIA_ID|--url URL|--composition ID] [--remote-input|--show-qr|--no-remote] [--timeout DURATION] NODE_ID"},
 	"wait":       {"cuelight wait [--generation N|--condition CONDITION] [--timeout DURATION] NODE_ID"},
 	"fixture":    {"cuelight fixture [--root DIR] <list|path NAME>"},
 }

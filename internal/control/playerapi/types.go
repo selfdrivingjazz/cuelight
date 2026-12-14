@@ -9,6 +9,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -64,6 +65,13 @@ type CASReader interface {
 
 type Identity func(*http.Request) (string, error)
 
+// PlacementFeed serves a node's placement long poll; placement.Service
+// satisfies it. Feed returns at once for an empty after, otherwise once the
+// revision differs from after or wait elapses.
+type PlacementFeed interface {
+	Feed(ctx context.Context, nodeID, after string, wait time.Duration) (protocol.PlacementSnapshot, error)
+}
+
 // RevocationChecker is used by the default identity resolver. A custom
 // Identity may be supplied for tests or a server that already verified mTLS.
 type RevocationChecker interface {
@@ -94,7 +102,9 @@ type Service struct {
 	ReleaseLoader ReleaseLoader
 	CASReader     CASReader
 	// Software is optional; without it assignments never carry software.
-	Software          SoftwareResolver
+	Software SoftwareResolver
+	// Placements is optional; without it the placement feed is not found.
+	Placements        PlacementFeed
 	Identity          Identity
 	RevocationChecker RevocationChecker
 	Limits            Limits

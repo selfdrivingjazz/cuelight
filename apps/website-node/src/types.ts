@@ -22,7 +22,7 @@ export type ClaimStatus =
   | { status: "pending"; expiresAt?: string }
   | { status: "claimed"; credential: BrowserCredential };
 
-export type PresentationKind = "media" | "media-schedule" | "web";
+export type PresentationKind = "media" | "media-schedule" | "web" | "composition";
 
 export type Assignment = {
   id: string;
@@ -68,6 +68,40 @@ export type MediaScheduleItem = PlaybackPayload & {
 
 export type ReleaseArtifact = { digest: string; size: number; mediaType: string };
 
+export type CompositionContentKind = "text" | "web" | "media";
+
+/** Plain text, an http(s) page, or a media artifact; published media carries its artifact digest and type. */
+export type CompositionContent = {
+  kind: CompositionContentKind;
+  text?: string;
+  url?: string;
+  mediaId?: string;
+  artifactDigest?: string;
+  mediaType?: string;
+  fit?: "fit" | "fill";
+  color?: string;
+  background?: string;
+  fontSize?: number;
+  muted?: boolean;
+};
+
+/** A zone in logical canvas pixels; `content` is its default, placements may temporarily cover it. */
+export type CompositionLayer = {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  zIndex: number;
+  content?: CompositionContent;
+  allowPlacements: boolean;
+  allowedKinds: CompositionContentKind[];
+  maxTtlSeconds: number;
+};
+
+export type CompositionPresentation = { id: string; width: number; height: number; layers: CompositionLayer[] };
+
 export type ReleaseEnvelope = {
   id: string;
   digest: string;
@@ -77,10 +111,29 @@ export type ReleaseEnvelope = {
       media?: { playback: PlaybackPayload };
       mediaSchedule?: { timezone: string; items: MediaScheduleItem[] };
       web?: { url: string; appAccess?: boolean; mediaId?: string };
+      composition?: CompositionPresentation;
     };
     artifacts: ReleaseArtifact[];
   };
 };
+
+/** Temporary content in one composition zone until `expiresAt`. */
+export type Placement = {
+  id: string;
+  nodeId: string;
+  assignmentId: string;
+  zoneId: string;
+  content: CompositionContent;
+  createdBy: string;
+  createdAt: string;
+  expiresAt: string;
+};
+
+/**
+ * Full set of active placements for `assignmentId` (empty when the node has no
+ * assignment); `revision` is a monotonic decimal string sent back verbatim as `after`.
+ */
+export type PlacementSnapshot = { revision: string; assignmentId: string; serverTime: string; placements: Placement[] };
 
 export type AppToken = { token: string; expiresAt: string; apiUrl: string };
 

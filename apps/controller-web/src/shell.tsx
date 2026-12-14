@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowUpCircle, FolderArchive, Image, LayoutDashboard, Layers, ListVideo, MonitorPlay, PackageCheck, Search, Settings } from "lucide-react";
+import { Activity, ArrowUpCircle, FolderArchive, Image, LayoutDashboard, LayoutTemplate, Layers, ListVideo, MonitorPlay, PackageCheck, Search, Settings } from "lucide-react";
 import { Breadcrumbs, CommandPalette, MobileNav, MobileSidebar, Sidebar, type CommandItem, type Crumb, type NavigationItem } from "@cuelight/controller-ui";
 import "@cuelight/controller-ui/styles.css";
 import { api, readApiResult } from "./api";
@@ -16,6 +16,7 @@ export const navigation: readonly NavigationItem[] = [
   { label: "Activity", href: "/activity", section: "Operate", icon: Activity },
   { label: "Media", href: "/library/media", section: "Library", icon: Image },
   { label: "Playlists", href: "/library/playlists", section: "Library", icon: ListVideo },
+  { label: "Compositions", href: "/library/compositions", section: "Library", icon: LayoutTemplate },
   { label: "Files", href: "/library/assets", section: "Library", icon: FolderArchive, match: ["/library/uploads"] },
   { label: "Releases", href: "/releases", section: "Delivery", icon: PackageCheck },
   { label: "Software", href: "/software", section: "Delivery", icon: ArrowUpCircle },
@@ -27,12 +28,14 @@ const crumbLabels: Record<string, { label: string; href?: string }> = {
   "/screens/assign": { label: "Assign content" },
   "/pair": { label: "Pair a screen" },
   "/screens/:id/assignment": { label: "Assignment" },
+  "/screens/:id/zones": { label: "Zones" },
   "/screens/:id/remote": { label: "Remote" },
   "/screens/:id/events": { label: "Events" },
   "/screens/:id/system": { label: "System" },
   "/library": { label: "Library" },
   "/library/media": { label: "Media", href: "/library/media" },
   "/library/playlists": { label: "Playlists", href: "/library/playlists" },
+  "/library/compositions": { label: "Compositions", href: "/library/compositions" },
   "/library/assets": { label: "Files", href: "/library/assets" },
   "/library/uploads": { label: "Uploads", href: "/library/uploads" },
   "/profiles": { label: "Profiles", href: "/profiles" },
@@ -42,18 +45,19 @@ const crumbLabels: Record<string, { label: string; href?: string }> = {
   "/software": { label: "Software" },
 };
 
-type EntityKind = "screens" | "media" | "playlists" | "assets" | "profiles" | "releases";
-const entityCollections: Record<string, EntityKind> = { screens: "screens", media: "media", playlists: "playlists", assets: "assets", profiles: "profiles", releases: "releases" };
+type EntityKind = "screens" | "media" | "playlists" | "compositions" | "assets" | "profiles" | "releases";
+const entityCollections: Record<string, EntityKind> = { screens: "screens", media: "media", playlists: "playlists", compositions: "compositions", assets: "assets", profiles: "profiles", releases: "releases" };
 
 /** Entity label plus any parent crumbs that its URL does not already contain. */
 interface EntityTrail { name: string; parents: Crumb[] }
 
 async function entityTrail(kind: EntityKind, id: string): Promise<EntityTrail> {
-  const path = { params: { path: { nodeId: id, mediaId: id, playlistId: id, assetId: id, profileId: id, releaseId: id } } };
+  const path = { params: { path: { nodeId: id, mediaId: id, playlistId: id, compositionId: id, assetId: id, profileId: id, releaseId: id } } };
   switch (kind) {
     case "screens": return { name: readApiResult(await api.GET("/nodes/{nodeId}", path)).name, parents: [] };
     case "media": return { name: readApiResult(await api.GET("/media/{mediaId}", path)).title, parents: [] };
     case "playlists": return { name: readApiResult(await api.GET("/playlists/{playlistId}", path)).name, parents: [] };
+    case "compositions": return { name: readApiResult(await api.GET("/compositions/{compositionId}", path)).name, parents: [] };
     case "assets": return { name: readApiResult(await api.GET("/assets/{assetId}", path)).name, parents: [] };
     case "profiles": return { name: readApiResult(await api.GET("/profiles/{profileId}", path)).name, parents: [] };
     case "releases": return { name: shortId(id), parents: [] };
@@ -113,16 +117,18 @@ function usePaletteItems(open: boolean): { items: CommandItem[]; loading: boolea
     enabled: open,
     staleTime: 30_000,
     queryFn: async () => {
-      const [nodes, media, playlists, profiles] = await Promise.allSettled([
+      const [nodes, media, playlists, compositions, profiles] = await Promise.allSettled([
         api.GET("/nodes", { params: { query: { limit: 100 } } }).then(readApiResult),
         api.GET("/media", { params: { query: { limit: 100 } } }).then(readApiResult),
         api.GET("/playlists", { params: { query: { limit: 100 } } }).then(readApiResult),
+        api.GET("/compositions", { params: { query: { limit: 100 } } }).then(readApiResult),
         api.GET("/profiles").then(readApiResult),
       ]);
       const items: CommandItem[] = [];
       if (nodes.status === "fulfilled") items.push(...nodes.value.items.map((node) => ({ id: `screen-${node.id}`, label: node.name, group: "Screens", href: `/screens/${node.id}`, hint: node.nodeClass === "browser" ? "browser" : "desktop" })));
       if (media.status === "fulfilled") items.push(...media.value.items.map((item) => ({ id: `media-${item.id}`, label: item.title, group: "Media", href: `/library/media/${item.id}`, hint: item.kind === "web" ? (item.appAccess ? "Cuelight app" : "Web page") : item.artifact?.mediaType })));
       if (playlists.status === "fulfilled") items.push(...playlists.value.items.map((item) => ({ id: `playlist-${item.id}`, label: item.name, group: "Playlists", href: `/library/playlists/${item.id}` })));
+      if (compositions.status === "fulfilled") items.push(...compositions.value.items.map((item) => ({ id: `composition-${item.id}`, label: item.name, group: "Compositions", href: `/library/compositions/${item.id}`, hint: `${item.width}×${item.height}` })));
       if (profiles.status === "fulfilled") items.push(...profiles.value.items.map((item) => ({ id: `profile-${item.id}`, label: item.name, group: "Profiles", href: `/profiles/${item.id}`, hint: item.active ? "active" : undefined })));
       return items;
     },

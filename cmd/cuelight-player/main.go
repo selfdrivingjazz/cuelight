@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/player/renderer"
@@ -52,8 +53,11 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) >= 2 && os.Args[1] == "error-reporting" {
+		os.Exit(errorreport.Command(ctx, os.Args[2:], os.LookupEnv, "CUELIGHT_PLAYER_", "cuelight-player", os.Stdout, os.Stderr))
+	}
 	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: cuelight-player [--version] | cuelight-player provision [flags] | cuelight-player update apply [flags]")
+		fmt.Fprintln(os.Stderr, "usage: cuelight-player [--version] | cuelight-player provision [flags] | cuelight-player update apply [flags] | cuelight-player error-reporting status|test")
 		os.Exit(2)
 	}
 	if err := run(ctx, os.LookupEnv); err != nil {
@@ -67,6 +71,20 @@ func run(ctx context.Context, lookup func(string) (string, bool)) error {
 	if err != nil {
 		return err
 	}
+	if config.ErrorReporting.Enabled {
+		log.Printf("error reporting %s", config.ErrorReporting.Describe())
+	}
+	// The hourly report budget lives beside the player state.
+	reporter := errorreport.New(config.ErrorReporting, "cuelight-player", filepath.Join(filepath.Dir(config.StatePath), errorreport.RateFileName))
+	defer reporter.Recover(errorreport.ComponentPlayer, errorreport.OperationRun)
+	err = runNode(ctx, config, reporter)
+	reporter.Error(errorreport.ComponentPlayer, errorreport.OperationRun, err)
+	reporter.Flush()
+	return err
+}
+
+func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Reporter) error {
+	var err error
 	var serverCA []byte
 	if config.ServerCAPath != "" {
 		if serverCA, err = os.ReadFile(config.ServerCAPath); err != nil {
@@ -101,7 +119,7 @@ func run(ctx context.Context, lookup func(string) (string, bool)) error {
 		return fmt.Errorf("listen for loopback stream proxy: %w", err)
 	}
 	streamer := &loopbackStreamer{proxy: proxy, base: (&url.URL{Scheme: "http", Host: listener.Addr().String()}).String()}
-	proxyServer := &http.Server{Handler: proxy, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
+	proxyServer := &http.Server{Handler: reporter.Middleware(errorreport.ComponentStreamProxy, proxy), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
 
 	if err := os.MkdirAll(filepath.Dir(config.StatePath), 0o700); err != nil {
 		listener.Close()
@@ -200,13 +218,13 @@ func run(ctx context.Context, lookup func(string) (string, bool)) error {
 		serveErrors <- err
 	}()
 	if hooks.updates != nil {
-		go func() { _ = hooks.updates.Run(runCtx) }()
+		reporter.Go(errorreport.ComponentUpdates, errorreport.OperationRun, func() { _ = hooks.updates.Run(runCtx) })
 	}
 	if desktop != nil {
-		go watchOutput(runCtx, desktop, nodeController)
+		reporter.Go(errorreport.ComponentDesktop, errorreport.OperationWatchOutput, func() { watchOutput(runCtx, desktop, nodeController) })
 	}
 	runtimeErrors := make(chan error, 1)
-	go func() { runtimeErrors <- reconciler.Run(runCtx) }()
+	reporter.Go(errorreport.ComponentRuntime, errorreport.OperationReconcile, func() { runtimeErrors <- reconciler.Run(runCtx) })
 
 	var result error
 	select {

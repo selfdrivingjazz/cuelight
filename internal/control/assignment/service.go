@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
@@ -32,8 +33,10 @@ var (
 	ErrGenerationConflict  = errors.New("expected generation does not match current generation")
 	ErrGenerationExhausted = errors.New("desired generation is exhausted")
 	ErrIdempotencyConflict = errors.New("idempotency key was already used with a different request")
-	// ErrTargetNotFound reports an unknown media item or playlist.
+	// ErrTargetNotFound reports an unknown media item, playlist, or composition.
 	ErrTargetNotFound = errors.New("assignment target not found")
+	// ErrUnsupportedTarget reports a release the node's renderer cannot show.
+	ErrUnsupportedTarget = errors.New("screen does not support this target")
 )
 
 type Mutation struct {
@@ -41,15 +44,18 @@ type Mutation struct {
 	IdempotencyKey string
 }
 
-// Target is what an operator assigns: exactly one media item or playlist.
-// An empty DeliveryMode selects cache_then_play when the published release
-// allows it and stream otherwise. A nil ExpectedGeneration assigns over
-// whatever generation is current. A nil RemoteInput or ShowQR keeps the
-// node's current assignment value (false without one); turning remote input
-// off also turns off an inherited QR code.
+// Target is what an operator assigns: exactly one media item, playlist, or
+// composition. An empty DeliveryMode selects cache_then_play when the
+// published release allows it and stream otherwise. A nil ExpectedGeneration
+// assigns over whatever generation is current. A nil RemoteInput or ShowQR
+// keeps the node's current assignment value (false without one); turning
+// remote input off also turns off an inherited QR code.
 type Target struct {
-	MediaID            string
-	PlaylistID         string
+	MediaID    string
+	PlaylistID string
+	// CompositionID is omitted from RequestDigest when empty so digests of
+	// media and playlist requests recorded before compositions stay stable.
+	CompositionID      string `json:",omitempty"`
 	DeliveryMode       string
 	RemoteInput        *bool
 	ShowQR             *bool
@@ -57,10 +63,10 @@ type Target struct {
 }
 
 // Publisher publishes, or reuses by digest, the signed release presenting a
-// target. Exactly one of mediaID and playlistID is set. The idempotency key
-// scopes replay of the publication itself.
+// target. Exactly one of mediaID, playlistID, and compositionID is set. The
+// idempotency key scopes replay of the publication itself.
 type Publisher interface {
-	PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID string) (canonical.EnvelopeV1, error)
+	PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string) (canonical.EnvelopeV1, error)
 }
 
 type Assignment struct {
@@ -68,6 +74,7 @@ type Assignment struct {
 	NodeID             string
 	MediaID            string
 	PlaylistID         string
+	CompositionID      string
 	ReleaseID          string
 	ReleaseDigest      string
 	DeliveryMode       string
@@ -128,9 +135,19 @@ type Transaction interface {
 	PutIdempotency(actorID, key string, record IdempotencyRecord) error
 }
 
+// FeatureReader reports the renderer features a node last advertised; found
+// is false before the node's first capability report.
+type FeatureReader interface {
+	NodeFeatures(ctx context.Context, nodeID string) (features []string, found bool, err error)
+}
+
 type Service struct {
 	Assignments Repository
 	Releases    Publisher
+	// Features, when set, refuses composition releases for nodes whose
+	// capability report omits the composition feature (appliance and
+	// minimal renderers). Nodes that have not reported yet are not refused.
+	Features FeatureReader
 }
 
 // AssignTarget publishes or reuses the release for target and makes it the
@@ -149,8 +166,11 @@ func (s Service) AssignTarget(ctx context.Context, mutation Mutation, nodeID str
 	if err != nil {
 		return PutResult{}, err
 	}
-	envelope, err := s.Releases.PublishTarget(ctx, mutation.ActorID, "assignment:"+nodeID+":"+mutation.IdempotencyKey, target.MediaID, target.PlaylistID)
+	envelope, err := s.Releases.PublishTarget(ctx, mutation.ActorID, "assignment:"+nodeID+":"+mutation.IdempotencyKey, target.MediaID, target.PlaylistID, target.CompositionID)
 	if err != nil {
+		return PutResult{}, err
+	}
+	if err := s.supports(ctx, nodeID, envelope); err != nil {
 		return PutResult{}, err
 	}
 	mode := target.DeliveryMode
@@ -220,6 +240,7 @@ func (s Service) AssignTarget(ctx context.Context, mutation Mutation, nodeID str
 			NodeID:             nodeID,
 			MediaID:            target.MediaID,
 			PlaylistID:         target.PlaylistID,
+			CompositionID:      target.CompositionID,
 			ReleaseID:          envelope.ID,
 			ReleaseDigest:      envelope.Digest,
 			DeliveryMode:       mode,
@@ -272,6 +293,22 @@ func (s Service) RecomputeAuthorizations(ctx context.Context, nodeID string) err
 	})
 }
 
+// supports refuses composition releases for nodes that reported
+// capabilities without the composition feature.
+func (s Service) supports(ctx context.Context, nodeID string, envelope canonical.EnvelopeV1) error {
+	if s.Features == nil || envelope.Payload.PresentationMode() != canonical.PresentationComposition {
+		return nil
+	}
+	features, found, err := s.Features.NodeFeatures(ctx, nodeID)
+	if err != nil || !found {
+		return err
+	}
+	if !slices.Contains(features, canonical.FeatureComposition) {
+		return fmt.Errorf("%w: the screen's renderer does not advertise %q", ErrUnsupportedTarget, canonical.FeatureComposition)
+	}
+	return nil
+}
+
 func RequestDigest(nodeID string, target Target) (string, error) {
 	body, err := json.Marshal(struct {
 		NodeID string
@@ -299,8 +336,14 @@ func validateTarget(nodeID string, target Target) error {
 	if nodeID == "" || (target.ExpectedGeneration != nil && *target.ExpectedGeneration < 0) {
 		return ErrInvalidAssignment
 	}
-	if (target.MediaID == "") == (target.PlaylistID == "") {
-		return fmt.Errorf("%w: exactly one of mediaId and playlistId is required", ErrInvalidAssignment)
+	targets := 0
+	for _, id := range []string{target.MediaID, target.PlaylistID, target.CompositionID} {
+		if id != "" {
+			targets++
+		}
+	}
+	if targets != 1 {
+		return fmt.Errorf("%w: exactly one of mediaId, playlistId, and compositionId is required", ErrInvalidAssignment)
 	}
 	if target.DeliveryMode != "" && target.DeliveryMode != DeliveryStream && target.DeliveryMode != DeliveryCacheThenPlay {
 		return fmt.Errorf("%w: %q", ErrDeliveryMode, target.DeliveryMode)

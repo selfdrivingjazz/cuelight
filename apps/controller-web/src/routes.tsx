@@ -1,6 +1,7 @@
 import { createRootRoute, createRoute, createRouter, useParams } from "@tanstack/react-router";
 import { PlaylistAuthoringDetailPage, PlaylistAuthoringListPage, type AuthoringQuerySeam } from "./authoring-details";
 import { api, readApiResult } from "./api";
+import { CompositionDetailPage, CompositionsPage } from "./compositions";
 import { MediaDetailPage, MediaLibraryPage, normalizeMediaSearch } from "./media-library";
 import { RemoteControlPage } from "./phone-remote";
 import { ActivityPage, AssetDetailPage, AssetsPage, OverviewPage, ReleaseDetailPage, ReleasesPage, SettingsPage, UploadsPage } from "./pages";
@@ -40,6 +41,7 @@ const pairRoute = createRoute({ getParentRoute: () => rootRoute, path: "/pair", 
 const screenRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId", component: () => <ScreenRoute tab="" /> });
 const screenAssignmentRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId/assignment", component: () => <ScreenRoute tab="assignment" /> });
 const screenRemoteRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId/remote", component: () => <ScreenRoute tab="remote" /> });
+const screenZonesRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId/zones", component: () => <ScreenRoute tab="zones" /> });
 const screenEventsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId/events", component: () => <ScreenRoute tab="events" /> });
 const screenSystemRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/$nodeId/system", component: () => <ScreenRoute tab="system" /> });
 const activityRoute = createRoute({ getParentRoute: () => rootRoute, path: "/activity", component: ActivityPage });
@@ -50,6 +52,8 @@ const mediaRoute = createRoute({ getParentRoute: () => rootRoute, path: "/librar
 const mediaDetailRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/media/$mediaId", component: MediaDetailPage });
 const playlistsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/playlists", component: PlaylistAuthoringListPage });
 const playlistDetailRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/playlists/$playlistId", component: () => <PlaylistAuthoringDetailPage playlistId={useParam("playlistId")} querySeam={authoringQuerySeam} /> });
+const compositionsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/compositions", component: CompositionsPage });
+const compositionDetailRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/compositions/$compositionId", component: () => <CompositionDetailPage compositionId={useParam("compositionId")} /> });
 const assetsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/assets", validateSearch: normalizePageSearch, component: AssetsPage });
 const assetDetailRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/assets/$assetId", component: () => <AssetDetailPage assetId={useParam("assetId")} /> });
 const uploadsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/library/uploads", validateSearch: normalizePageSearch, component: UploadsPage });
@@ -61,8 +65,8 @@ const softwareRoute = createRoute({ getParentRoute: () => rootRoute, path: "/sof
 
 const routeTree = rootRoute.addChildren([
   indexRoute, remoteControlRoute,
-  screensRoute, assignRoute, pairRoute, screenRoute, screenAssignmentRoute, screenRemoteRoute, screenEventsRoute, screenSystemRoute, activityRoute, profilesRoute, profileDetailRoute,
-  mediaRoute, mediaDetailRoute, playlistsRoute, playlistDetailRoute, assetsRoute, assetDetailRoute, uploadsRoute,
+  screensRoute, assignRoute, pairRoute, screenRoute, screenAssignmentRoute, screenZonesRoute, screenRemoteRoute, screenEventsRoute, screenSystemRoute, activityRoute, profilesRoute, profileDetailRoute,
+  mediaRoute, mediaDetailRoute, playlistsRoute, playlistDetailRoute, compositionsRoute, compositionDetailRoute, assetsRoute, assetDetailRoute, uploadsRoute,
   releasesRoute, releaseDetailRoute, settingsRoute, softwareRoute,
 ]);
 export const router = createRouter({ routeTree, defaultPreload: "intent" });

@@ -193,11 +193,13 @@ export interface MediaTargetFieldProps {
   value?: string;
   onChange: (media: Media | undefined) => void;
   disabled?: boolean;
+  /** Restrict choosable kinds (default: images, videos, and web pages). */
+  kinds?: MediaPickerProps["kinds"];
   className?: string;
 }
 
 /** Picks one media item of any kind by media id: the single "what to show" control for assignments and profiles. */
-export function MediaTargetField({ label, value, onChange, disabled = false, className }: MediaTargetFieldProps) {
+export function MediaTargetField({ label, value, onChange, disabled = false, kinds, className }: MediaTargetFieldProps) {
   const [open, setOpen] = React.useState(false);
   const [chosen, setChosen] = React.useState<Media | undefined>(undefined);
   const known = chosen?.id === value ? chosen : undefined;
@@ -217,6 +219,6 @@ export function MediaTargetField({ label, value, onChange, disabled = false, cla
         : <span className="text-muted-foreground">Nothing selected</span>}</span>
       <Button type="button" variant="secondary" size="sm" aria-haspopup="dialog" aria-describedby={labelId} disabled={disabled} onClick={() => setOpen(true)}>{value ? "Change" : "Choose"} {label.toLocaleLowerCase()}</Button>
     </div>
-    <MediaPicker open={open} onOpenChange={setOpen} title={`Choose ${label.toLocaleLowerCase()}`} description="Images, videos, and web pages." multiple={false} onConfirm={([media]) => { setChosen(media); onChange(media); }} />
+    <MediaPicker open={open} onOpenChange={setOpen} title={`Choose ${label.toLocaleLowerCase()}`} description={kinds ? undefined : "Images, videos, and web pages."} multiple={false} kinds={kinds} onConfirm={([media]) => { setChosen(media); onChange(media); }} />
   </div>;
 }

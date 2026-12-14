@@ -177,7 +177,8 @@ func (s *Service) Report(ctx context.Context, nodeID string, report client.NodeR
 }
 
 func validPresentationKind(kind canonical.PresentationKind) bool {
-	return kind == canonical.PresentationMedia || kind == canonical.PresentationMediaSchedule || kind == canonical.PresentationWeb
+	return kind == canonical.PresentationMedia || kind == canonical.PresentationMediaSchedule || kind == canonical.PresentationWeb ||
+		kind == canonical.PresentationComposition
 }
 
 func (s *Service) AppendEvents(ctx context.Context, nodeID string, batch client.EventBatch) (client.EventAcknowledgement, error) {

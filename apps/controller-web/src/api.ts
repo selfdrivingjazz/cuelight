@@ -34,6 +34,13 @@ export function readApiResult<T extends { data?: unknown; error?: unknown; respo
   return result.data as NonNullable<T["data"]>;
 }
 
+/** For 204 responses: throws the problem detail (or `fallback`) unless the request succeeded. */
+export function expectApiSuccess(result: { error?: unknown; response: Response }, fallback: string): void {
+  if (result.response.ok && !result.error) return;
+  const problem = result.error as { detail?: string; title?: string } | undefined;
+  throw new ApiRequestError(result.response.status, problem?.detail || problem?.title || fallback);
+}
+
 export function hasCapability(operator: components["schemas"]["OperatorMe"], capability: string, scope: string): boolean {
   return operator.capabilities[capability] === true || operator.scopes.includes(scope) || operator.scopes.includes("admin");
 }

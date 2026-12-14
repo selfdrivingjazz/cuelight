@@ -214,6 +214,105 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{nodeId}/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        /** @description The screen's current placement snapshot. A placement token sees only its granted zones. */
+        get: operations["getNodePlacements"];
+        put?: never;
+        post?: never;
+        /** @description Removes every placement on the screen. Operators only; placement tokens are refused. */
+        delete: operations["clearNodePlacements"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/zones/{zoneId}/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                zoneId: components["parameters"]["ZoneId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Temporarily replaces a zone of the screen's assigned composition. The placement binds to the current assignment and supersedes the zone's previous placement permanently. The zone's policy in the assigned release (allowPlacements, allowedKinds, maxTtlSeconds) and, for placement tokens, the grant's zones, kinds, maxTtlSeconds and expiry are enforced. Replaying an Idempotency-Key returns the original placement. Errors: 400 invalid content or policy refusal (kind, ttl, unknown or unsupported media), 401 expired token, 403 zone or kind outside the token grant, 404 unknown screen or zone, 409 the screen is not showing a composition, the key was reused for a different request, or the content is web and the screen's latest capability report lacks the "web-placements" feature (renderers without it cannot isolate untrusted pages; text and media still work). Token revocation and expiry are re-checked when the mutation takes the screen's lock. */
+        post: operations["createNodePlacement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/placements/{placementId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                placementId: components["parameters"]["PlacementId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Removes exactly this placement; a placement that superseded it is untouched. Unknown, superseded, or expired placements are 404. Placement tokens may delete only within their granted zones (403). */
+        delete: operations["deleteNodePlacement"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/placement-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        get: operations["listPlacementTokens"];
+        put?: never;
+        /** @description Issues a placement token restricted to this screen. Requires assignment_write or security_admin. The secret is returned once and never stored, so the request is not replayable; an Idempotency-Key is accepted but not required. A token allowing web content is refused with 409 while the screen's latest capability report lacks "web-placements". */
+        post: operations["createPlacementToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/placement-tokens/{tokenId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                tokenId: components["parameters"]["TokenId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description Revokes the screen's placement token; repeating it is harmless. Placements it posted stay until they expire. */
+        delete: operations["revokePlacementToken"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{nodeId}/events": {
         parameters: {
             query?: never;
@@ -617,6 +716,43 @@ export interface paths {
         patch: operations["updatePlaylist"];
         trace?: never;
     };
+    "/compositions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listCompositions"];
+        put?: never;
+        /** @description Creates a composition. A retried Idempotency-Key with the same body returns the original composition; with a different body it is refused with 409. */
+        post: operations["createComposition"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/compositions/{compositionId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                compositionId: components["parameters"]["CompositionId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getComposition"];
+        put?: never;
+        post?: never;
+        /** @description Deletes the composition. Refused with 409 while any screen's current assignment or any profile screen references it. An optional If-Match "v<version>" must match (412). */
+        delete: operations["deleteComposition"];
+        options?: never;
+        head?: never;
+        /** @description Replaces the composition's definition. If-Match must carry the current "v<version>" ETag (412 otherwise). Screens keep their signed release until reassigned. */
+        patch: operations["updateComposition"];
+        trace?: never;
+    };
     "/screenshots": {
         parameters: {
             query?: never;
@@ -864,6 +1000,23 @@ export interface paths {
         delete?: never;
         options?: never;
         head: operations["headPlayerArtifact"];
+        patch?: never;
+        trace?: never;
+    };
+    "/player/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The node's placement long poll, independent of the assignment poll and its ETag. Without after the current snapshot returns at once; otherwise the response waits up to waitSeconds for the revision to differ from after and may return the same snapshot when the wait elapses. Expiry does not change the revision: nodes expire placements locally at expiresAt using serverTime to correct clock skew. Media placement artifacts are authorized on /player/artifacts/{digest}/content while the placement is unexpired and bound to the node's current assignment. */
+        get: operations["getPlayerPlacements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -1210,6 +1363,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/browser-node/player/placements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Browser-node equivalent of GET /player/placements. */
+        get: operations["getBrowserNodePlacements"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/software": {
         parameters: {
             query?: never;
@@ -1443,11 +1613,12 @@ export interface components {
         };
         /** Format: uuid */
         Id: string;
-        /** @description One node's saved assignment. Exactly one of mediaId and playlistId is set. */
+        /** @description One node's saved assignment. Exactly one of mediaId, playlistId, and compositionId is set. */
         ProfileScreen: {
             nodeId: components["schemas"]["Id"];
             mediaId?: components["schemas"]["Id"];
             playlistId?: components["schemas"]["Id"];
+            compositionId?: components["schemas"]["Id"];
             /**
              * @description Omitted uses the server default for the media.
              * @enum {string}
@@ -1589,6 +1760,146 @@ export interface components {
         PlaylistPage: {
             items: components["schemas"]["Playlist"][];
             page: components["schemas"]["PageInfo"];
+        };
+        /** @enum {string} */
+        CompositionContentKind: "text" | "web" | "media";
+        /** @description Content of a layer default or a zone placement. text is plain text (never HTML), shown white on a translucent dark background unless color/background are set; web is an explicit http(s) URL without userinfo; media names a file media item by mediaId (image/jpeg, image/png, image/webp or video/mp4). Authored content carries mediaId only; published releases and placement snapshots add the resolved original artifactDigest and mediaType, fetched through the player artifact API. Media is muted unless muted is false. */
+        CompositionContent: {
+            kind: components["schemas"]["CompositionContentKind"];
+            /** @description Required for text; 1-2000 characters, no control characters except newline and tab. */
+            text?: string;
+            /**
+             * Format: uri
+             * @description Required for web.
+             */
+            url?: string;
+            /** @description Required for media. */
+            mediaId?: components["schemas"]["Id"];
+            /** @description Resolved by the server; ignored on input. */
+            artifactDigest?: string;
+            /**
+             * @description Resolved by the server; ignored on input.
+             * @enum {string}
+             */
+            mediaType?: "image/jpeg" | "image/png" | "image/webp" | "video/mp4";
+            /** @enum {string} */
+            fit?: "fit" | "fill";
+            /** @description #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r,g,b), rgba(r,g,b,a) or transparent. */
+            color?: string;
+            /** @description Same syntax as color. */
+            background?: string;
+            /** @description Logical pixels; omitted uses the renderer default. */
+            fontSize?: number;
+            /** @description Omitted means muted; explicitly false enables sound. */
+            muted?: boolean;
+        };
+        /** @description One zone of the logical canvas, in logical pixels relative to the canvas, wholly inside it. A layer without content is transparent. allowPlacements requires at least one allowedKinds entry and a positive maxTtlSeconds. */
+        CompositionLayer: {
+            /** @description Stable zone ID, unique within the composition. */
+            id: string;
+            name: string;
+            x: number;
+            y: number;
+            /** @description Greater than 0; x + width must not exceed the canvas width. */
+            width: number;
+            /** @description Greater than 0; y + height must not exceed the canvas height. */
+            height: number;
+            zIndex: number;
+            content?: components["schemas"]["CompositionContent"];
+            allowPlacements: boolean;
+            allowedKinds: components["schemas"]["CompositionContentKind"][];
+            maxTtlSeconds: number;
+        };
+        CompositionInput: {
+            name: string;
+            description?: string;
+            width: number;
+            height: number;
+            layers: components["schemas"]["CompositionLayer"][];
+        };
+        /** @description A stored composition in authored form (media layers carry mediaId only). */
+        Composition: {
+            id: components["schemas"]["Id"];
+            name: string;
+            description: string;
+            width: number;
+            height: number;
+            layers: components["schemas"]["CompositionLayer"][];
+            /** Format: int64 */
+            version: number;
+            createdBy: components["schemas"]["Id"];
+            updatedBy: components["schemas"]["Id"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            updatedAt: string;
+        };
+        CompositionPage: {
+            items: components["schemas"]["Composition"][];
+            page: components["schemas"]["PageInfo"];
+        };
+        PlacementInput: {
+            content: components["schemas"]["CompositionContent"];
+            /** @description At most the zone's maxTtlSeconds and, for placement tokens, the token's maxTtlSeconds. */
+            ttlSeconds: number;
+        };
+        /** @description A temporary zone replacement bound to the assignment current when it was accepted. expiresAt is absolute (server-computed from ttlSeconds, and never after the posting token's expiry); nodes expire it locally even while offline. */
+        Placement: {
+            id: components["schemas"]["Id"];
+            nodeId: components["schemas"]["Id"];
+            assignmentId: components["schemas"]["Id"];
+            zoneId: string;
+            content: components["schemas"]["CompositionContent"];
+            createdBy: components["schemas"]["Id"];
+            /** Format: date-time */
+            createdAt: string;
+            /** Format: date-time */
+            expiresAt: string;
+        };
+        /** @description Every unexpired placement bound to the screen's current assignment (at most one per zone). revision is a node-local decimal counter advanced by every placement change and every assignment change; it is independent of assignment generations. serverTime lets clients correct clock skew. assignmentId is empty and placements empty when the screen has no assignment. */
+        PlacementSnapshot: {
+            revision: string;
+            assignmentId: string;
+            /** Format: date-time */
+            serverTime: string;
+            placements: components["schemas"]["Placement"][];
+        };
+        PlacementTokenInput: {
+            name: string;
+            zoneIds: string[];
+            allowedKinds: components["schemas"]["CompositionContentKind"][];
+            maxTtlSeconds: number;
+            expiresInSeconds: number;
+        };
+        /** @description A new placement token. token is shown only in this response and is never stored. */
+        PlacementToken: {
+            token: string;
+            id: components["schemas"]["Id"];
+            /** Format: date-time */
+            expiresAt: string;
+            nodeId: components["schemas"]["Id"];
+            zoneIds: string[];
+            allowedKinds: components["schemas"]["CompositionContentKind"][];
+            maxTtlSeconds: number;
+        };
+        PlacementTokenInfo: {
+            id: components["schemas"]["Id"];
+            name: string;
+            nodeId: components["schemas"]["Id"];
+            zoneIds: string[];
+            allowedKinds: components["schemas"]["CompositionContentKind"][];
+            maxTtlSeconds: number;
+            /** Format: date-time */
+            expiresAt: string;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: components["schemas"]["Id"];
+            revoked: boolean;
+            /** Format: date-time */
+            revokedAt?: string;
+        };
+        PlacementTokenList: {
+            items: components["schemas"]["PlacementTokenInfo"][];
         };
         AppTokenRequest: {
             /** @description Web media item with appAccess that the node's current assignment targets. */
@@ -1942,12 +2253,20 @@ export interface components {
             /** @description Web media item the release presents; set when appAccess is true. */
             mediaId?: components["schemas"]["Id"];
         };
+        /** @description Signed composition: the assigned composition's canvas and layers with media layer defaults resolved to original artifacts (artifactDigest and mediaType). Placement policies (allowPlacements, allowedKinds, maxTtlSeconds) are enforced against these assigned layers, not the composition's later edits. Releases require the composition feature and list exactly the layer-default media artifacts. */
+        CompositionPresentation: {
+            id: components["schemas"]["Id"];
+            width: number;
+            height: number;
+            layers: components["schemas"]["CompositionLayer"][];
+        };
         ReleasePresentation: {
             /** @enum {string} */
-            kind: "media" | "media-schedule" | "web";
+            kind: "media" | "media-schedule" | "web" | "composition";
             media?: components["schemas"]["MediaPresentation"];
             mediaSchedule?: components["schemas"]["MediaSchedulePresentation"];
             web?: components["schemas"]["WebPresentation"];
+            composition?: components["schemas"]["CompositionPresentation"];
         } & ({
             /** @constant */
             kind: "media";
@@ -1960,6 +2279,10 @@ export interface components {
             /** @constant */
             kind: "web";
             web: components["schemas"]["WebPresentation"];
+        } | {
+            /** @constant */
+            kind: "composition";
+            composition: components["schemas"]["CompositionPresentation"];
         });
         PublishReleaseInput: {
             playback: components["schemas"]["PlaybackPayload"];
@@ -1970,6 +2293,7 @@ export interface components {
             minimumProtocolVersion: string;
             presentation?: components["schemas"]["ReleasePresentation"];
             playback?: components["schemas"]["PlaybackPayload"];
+            /** @description Media, media-schedule, and composition releases list exactly their artifact closure; web releases and text/web-only compositions list none. */
             artifacts: components["schemas"]["Artifact"][];
             requiredFeatures: string[];
         } & (unknown | unknown);
@@ -1980,10 +2304,11 @@ export interface components {
             signature: string;
             payload: components["schemas"]["ReleasePayload"];
         };
-        /** @description Targets exactly one of mediaId or playlistId. The server publishes or reuses the signed release that presents it (file media → media, web media → web, playlists → media-schedule). */
+        /** @description Targets exactly one of mediaId, playlistId, or compositionId. The server publishes or reuses the signed release that presents it (file media → media, web media → web, playlists → media-schedule, compositions → composition). Composition releases are refused with 409 for a screen whose last capability report omits the composition feature. A new assignment ends every zone placement on the screen. */
         AssignmentInput: {
             mediaId?: components["schemas"]["Id"];
             playlistId?: components["schemas"]["Id"];
+            compositionId?: components["schemas"]["Id"];
             /**
              * @description Defaults to cache_then_play when the release allows it, otherwise stream.
              * @enum {string}
@@ -2002,6 +2327,7 @@ export interface components {
             nodeId: components["schemas"]["Id"];
             mediaId?: components["schemas"]["Id"];
             playlistId?: components["schemas"]["Id"];
+            compositionId?: components["schemas"]["Id"];
             /** @description Read-only audit of the release the server published or reused. */
             releaseId: components["schemas"]["Id"];
             releaseDigest: string;
@@ -2014,7 +2340,7 @@ export interface components {
             remoteInput: boolean;
             showQr: boolean;
             /** @enum {string} */
-            presentationKind?: "media" | "media-schedule" | "web";
+            presentationKind?: "media" | "media-schedule" | "web" | "composition";
             software?: components["schemas"]["SoftwareTarget"];
         };
         /** @description The version control wants the node to run; absent means stay put. Nodes never install a version at or below the one they run. URLs are absolute when CUELIGHT_CONTROL_PUBLIC_URL is set and origin-relative otherwise. */
@@ -2195,7 +2521,7 @@ export interface components {
         CurrentContent: {
             releaseDigest: string;
             /** @enum {string} */
-            presentationKind: "media" | "media-schedule" | "web";
+            presentationKind: "media" | "media-schedule" | "web" | "composition";
             /** @enum {string} */
             state: "playing" | "paused" | "off_air" | "stale";
             itemId?: components["schemas"]["Id"];
@@ -2222,7 +2548,7 @@ export interface components {
             /** Format: int64 */
             observedGeneration: number;
             /** @enum {string|null} */
-            presentationKind: "media" | "media-schedule" | "web" | null;
+            presentationKind: "media" | "media-schedule" | "web" | "composition" | null;
             renderingReleaseDigest?: string | null;
             candidateReleaseDigest?: string | null;
             healthyReleaseDigest?: string | null;
@@ -2278,6 +2604,14 @@ export interface components {
         /** @description App token for media elements that cannot send an Authorization header. */
         AppAccessToken: string;
         ProfileId: components["schemas"]["Id"];
+        CompositionId: components["schemas"]["Id"];
+        ZoneId: string;
+        PlacementId: components["schemas"]["Id"];
+        OptionalIfMatch: string;
+        OptionalIdempotencyKey: string;
+        /** @description The revision of the snapshot the node holds; omitted returns the current snapshot at once. */
+        PlacementAfter: string;
+        PlacementWaitSeconds: number;
         /** @description Opaque, server-issued keyset cursor. */
         PageCursor: string;
         PageLimit: number;
@@ -2701,6 +3035,195 @@ export interface operations {
                     "application/json": components["schemas"]["Assignment"];
                 };
             };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getNodePlacements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full placement snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementSnapshot"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    clearNodePlacements: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description All placements removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createNodePlacement: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                zoneId: components["parameters"]["ZoneId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlacementInput"];
+            };
+        };
+        responses: {
+            /** @description Placement accepted. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Placement"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteNodePlacement: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                placementId: components["parameters"]["PlacementId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Placement removed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    listPlacementTokens: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The screen's placement tokens, newest first, without secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementTokenList"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    createPlacementToken: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: components["parameters"]["OptionalIdempotencyKey"];
+            };
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlacementTokenInput"];
+            };
+        };
+        responses: {
+            /** @description Placement token issued. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementToken"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokePlacementToken: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+                tokenId: components["parameters"]["TokenId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Token revoked. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };
@@ -3668,6 +4191,146 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    listCompositions: {
+        parameters: {
+            query?: {
+                /** @description Opaque, server-issued keyset cursor. */
+                cursor?: components["parameters"]["PageCursor"];
+                limit?: components["parameters"]["PageLimit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Compositions in deterministic keyset order. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CompositionPage"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    createComposition: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompositionInput"];
+            };
+        };
+        responses: {
+            /** @description Composition created. */
+            201: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Composition"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    getComposition: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                compositionId: components["parameters"]["CompositionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Composition; ETag is "v<version>". */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Composition"];
+                };
+            };
+            404: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    deleteComposition: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: components["parameters"]["OptionalIfMatch"];
+                "Idempotency-Key"?: components["parameters"]["OptionalIdempotencyKey"];
+            };
+            path: {
+                compositionId: components["parameters"]["CompositionId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Composition deleted. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateComposition: {
+        parameters: {
+            query?: never;
+            header: {
+                "If-Match": components["parameters"]["IfMatch"];
+                "Idempotency-Key"?: components["parameters"]["OptionalIdempotencyKey"];
+            };
+            path: {
+                compositionId: components["parameters"]["CompositionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompositionInput"];
+            };
+        };
+        responses: {
+            /** @description Composition updated. */
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Composition"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
     createScreenshot: {
         parameters: {
             query?: never;
@@ -4119,6 +4782,31 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getPlayerPlacements: {
+        parameters: {
+            query?: {
+                /** @description The revision of the snapshot the node holds; omitted returns the current snapshot at once. */
+                after?: components["parameters"]["PlacementAfter"];
+                waitSeconds?: components["parameters"]["PlacementWaitSeconds"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full placement snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementSnapshot"];
+                };
             };
             default: components["responses"]["Problem"];
         };
@@ -4689,6 +5377,32 @@ export interface operations {
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    getBrowserNodePlacements: {
+        parameters: {
+            query?: {
+                /** @description The revision of the snapshot the node holds; omitted returns the current snapshot at once. */
+                after?: components["parameters"]["PlacementAfter"];
+                waitSeconds?: components["parameters"]["PlacementWaitSeconds"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Full placement snapshot. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlacementSnapshot"];
+                };
+            };
+            401: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };

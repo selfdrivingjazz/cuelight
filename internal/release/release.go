@@ -104,6 +104,7 @@ type Presentation struct {
 	Media         *MediaPresentation         `json:"media,omitempty"`
 	MediaSchedule *MediaSchedulePresentation `json:"mediaSchedule,omitempty"`
 	Web           *WebPresentation           `json:"web,omitempty"`
+	Composition   *CompositionPresentation   `json:"composition,omitempty"`
 }
 
 type Artifact struct {
@@ -334,6 +335,10 @@ func normalized(payload PayloadV1) PayloadV1 {
 		})
 		payload.Presentation.MediaSchedule = &schedule
 	}
+	if payload.Presentation.Kind == PresentationComposition && payload.Presentation.Composition != nil {
+		composition := normalizedComposition(*payload.Presentation.Composition)
+		payload.Presentation.Composition = &composition
+	}
 	return payload
 }
 func sortedUnique(values []string) []string {
@@ -378,6 +383,9 @@ func validate(payload PayloadV1) error {
 	if presentation.Web != nil {
 		variants++
 	}
+	if presentation.Composition != nil {
+		variants++
+	}
 	if variants != 1 {
 		return errors.New("exactly one release presentation variant is required")
 	}
@@ -416,8 +424,18 @@ func validate(payload PayloadV1) error {
 			return errors.New("web releases must not contain artifacts")
 		}
 		return nil
+	case PresentationComposition:
+		if presentation.Composition == nil {
+			return errors.New("composition presentation is required")
+		}
+		if err := validateCompositionRelease(payload, *presentation.Composition); err != nil {
+			return err
+		}
+		if len(payload.Artifacts) == 0 {
+			return nil
+		}
 	default:
-		return fmt.Errorf("presentation kind must be %q, %q, or %q", PresentationMedia, PresentationMediaSchedule, PresentationWeb)
+		return fmt.Errorf("presentation kind must be %q, %q, %q, or %q", PresentationMedia, PresentationMediaSchedule, PresentationWeb, PresentationComposition)
 	}
 	if len(payload.Artifacts) == 0 {
 		return errors.New("at least one artifact is required")
@@ -639,6 +657,10 @@ func (p PayloadV1) AllowsDeliveryMode(mode string) bool {
 		return p.Presentation.MediaSchedule != nil && slices.Contains(p.Presentation.MediaSchedule.AllowedDeliveryModes, mode)
 	case PresentationWeb:
 		return mode == "stream"
+	case PresentationComposition:
+		// Composition media is always materialized into the node cache, so
+		// either assignment delivery mode is acceptable.
+		return p.Presentation.Composition != nil && (mode == "stream" || mode == "cache_then_play")
 	default:
 		return false
 	}

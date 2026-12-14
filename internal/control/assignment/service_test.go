@@ -108,9 +108,9 @@ type publisherFixture struct {
 	keys    []string
 }
 
-func (p *publisherFixture) PublishTarget(_ context.Context, _, key, mediaID, playlistID string) (canonical.EnvelopeV1, error) {
+func (p *publisherFixture) PublishTarget(_ context.Context, _, key, mediaID, playlistID, compositionID string) (canonical.EnvelopeV1, error) {
 	p.keys = append(p.keys, key)
-	envelope, ok := p.byMedia[mediaID+playlistID]
+	envelope, ok := p.byMedia[mediaID+playlistID+compositionID]
 	if !ok {
 		return canonical.EnvelopeV1{}, ErrTargetNotFound
 	}

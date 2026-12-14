@@ -11,7 +11,7 @@ const apiProxy: ProxyOptions | undefined = controllerProxy ? {
   configure(proxy) {
     if (!controllerToken) return;
     proxy.on("proxyReq", (request) => {
-      if (!request.path.startsWith("/api/v1/remote/") && !request.path.startsWith("/api/v1/browser-node/") && !request.path.startsWith("/api/v1/app/")) request.setHeader("Authorization", `Bearer ${controllerToken}`);
+      if (!request.getHeader("Authorization") && !request.path.startsWith("/api/v1/remote/") && !request.path.startsWith("/api/v1/browser-node/") && !request.path.startsWith("/api/v1/app/")) request.setHeader("Authorization", `Bearer ${controllerToken}`);
     });
   },
 } : undefined;

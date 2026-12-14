@@ -80,6 +80,12 @@ type chromiumState struct {
 	media      map[string]string
 	ready      bool
 
+	// Composition outputs: defaultMedia is the release's media by digest,
+	// session is the output placements are sent to, base the bridge URL.
+	defaultMedia map[string]string
+	session      BrowserSession
+	base         string
+
 	// scheduleItem is the schedule item currently on screen ("" when the
 	// schedule shows its blank page); guarded by Chromium.mu.
 	scheduleItem string
@@ -121,8 +127,10 @@ func (c *Chromium) Prepare(_ context.Context, candidate Candidate) error {
 		return c.prepareSchedule(candidate)
 	case release.PresentationWeb:
 		return c.prepareWeb(candidate)
+	case release.PresentationComposition:
+		return c.prepareComposition(candidate)
 	default:
-		return errors.New("Chromium requires a media, media-schedule, or web candidate")
+		return errors.New("Chromium requires a media, media-schedule, web, or composition candidate")
 	}
 }
 
@@ -357,6 +365,9 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 	base := "http://" + listener.Addr().String()
 	if state.candidate.Kind == release.PresentationMediaSchedule {
 		return c.startSchedule(ctx, state, base)
+	}
+	if state.candidate.Kind == release.PresentationComposition {
+		return c.startComposition(ctx, state, base)
 	}
 	session, err := c.launcher.Launch(ctx, base+"/", state.profile)
 	if err != nil {
@@ -826,7 +837,9 @@ func (c *Chromium) serveMedia(w http.ResponseWriter, r *http.Request, state *chr
 		return
 	}
 	key := strings.TrimPrefix(r.URL.Path, "/bridge/v1/media/")
+	c.mu.Lock()
 	path, ok := state.media[key]
+	c.mu.Unlock()
 	if !ok || strings.Contains(key, "/") {
 		http.NotFound(w, r)
 		return
@@ -881,7 +894,7 @@ func (c *Chromium) Health(ctx context.Context, candidate Candidate) (Status, err
 	listener, session := c.listener, c.session
 	ready := state != nil && state.ready
 	c.mu.Unlock()
-	if state != nil && state.candidate.Kind == release.PresentationWeb {
+	if state != nil && (state.candidate.Kind == release.PresentationWeb || (state.candidate.Kind == release.PresentationComposition && listener != nil)) {
 		return webHealth(ctx, candidate, session, ready)
 	}
 	if state == nil || listener == nil || !ready {

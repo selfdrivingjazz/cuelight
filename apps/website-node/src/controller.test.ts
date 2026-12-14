@@ -5,7 +5,7 @@ import type { ControllerOptions, NodeSnapshot } from "./controller";
 import { isWebItem, nextScheduleChange, scheduledItem, toPresentation } from "./presentation";
 import type { MediaItem } from "./presentation";
 import { MemoryCredentialStorage } from "./storage";
-import type { BrowserCredential, ReleaseEnvelope } from "./types";
+import type { BrowserCredential, CompositionLayer, ReleaseEnvelope } from "./types";
 
 type Route = (init: RequestInit, url: string) => Response | Promise<Response>;
 
@@ -54,6 +54,16 @@ function waitFor(controller: BrowserNodeController, predicate: (snapshot: NodeSn
 
 const credential: BrowserCredential = { nodeId: "node-1", token: "tok-1", expiresAt: "2026-11-01T00:00:00Z", renewAfter: "2026-10-15T00:00:00Z", eventEpoch: "epoch" };
 const claim = { claimId: "claim-1", code: "K7QM4XPD", displayCode: "K7QM-4XPD", pollToken: "poll-1", expiresAt: "2026-10-03T12:10:00Z", pollIntervalSeconds: 1, pairUrl: "https://console/pair?code=K7QM4XPD" };
+
+const compositionLayers: CompositionLayer[] = [
+  { id: "lower", name: "Lower third", x: 0, y: 860, width: 1920, height: 220, zIndex: 10, allowPlacements: true, allowedKinds: ["text", "media"], maxTtlSeconds: 600 },
+  { id: "base", name: "Skylight", x: 0, y: 0, width: 1920, height: 1080, zIndex: 0, content: { kind: "web", url: "https://skylight.example/stream" }, allowPlacements: false, allowedKinds: [], maxTtlSeconds: 0 },
+  { id: "logo", name: "Logo", x: 1700, y: 40, width: 180, height: 180, zIndex: 5, content: { kind: "media", mediaId: "m-1", artifactDigest: DIGEST, mediaType: "image/png" }, allowPlacements: false, allowedKinds: [], maxTtlSeconds: 0 },
+];
+function withLayers(layers: CompositionLayer[]): ReleaseEnvelope {
+  return { ...release, payload: { presentation: { kind: "composition", composition: { id: "comp-1", width: 1920, height: 1080, layers } }, artifacts: [] } };
+}
+const compositionRelease = withLayers(compositionLayers);
 
 describe("BrowserNodeController", () => {
   it("pairs, stores the credential, and presents the assigned media with a tokenized artifact URL", async () => {
@@ -236,9 +246,153 @@ describe("BrowserNodeController", () => {
     expect(calls.some((call) => call.key.startsWith("GET /player/releases"))).toBe(false);
     expect(controller.snapshot.view.phase).toBe("idle");
   });
+
+  it("polls placements for a composition, expires overlays locally while offline, and leaves the presentation untouched", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let monotonic = 5000;
+      let assignmentCalls = 0;
+      let placementCalls = 0;
+      let offline = () => undefined as void;
+      const wentOffline = new Promise<void>((resolve) => { offline = resolve; });
+      const placementSnapshot = { revision: "12", assignmentId: "as-1", serverTime: "2026-10-03T12:00:00Z", placements: [
+        { id: "pl-1", nodeId: "node-1", assignmentId: "as-1", zoneId: "lower", content: { kind: "text", text: "<b>Doors open</b>" }, createdBy: "agent", createdAt: "2026-10-03T11:59:50Z", expiresAt: "2026-10-03T12:00:30Z" },
+      ] };
+      const { controller, storage, calls } = harness({
+        "PUT /player/capabilities": () => json(204),
+        "GET /player/assignment": (init) => (++assignmentCalls === 1 ? json(200, { ...assignment, presentationKind: "composition" }, { etag: "\"c\"" }) : hang(init)),
+        "GET /player/releases/release-1": () => json(200, compositionRelease),
+        "GET /player/placements": () => {
+          if (++placementCalls === 1) return json(200, placementSnapshot);
+          offline();
+          return Promise.reject(new TypeError("network down"));
+        },
+        // The local wall clock is an hour off; only serverTime and the monotonic clock matter.
+      }, () => Date.parse("2026-10-03T13:00:00Z"), (_ms, signal) => new Promise((resolve) => signal.addEventListener("abort", () => resolve())), { monotonicNow: () => monotonic });
+      storage.save(credential);
+      const shown = waitFor(controller, (snapshot) => snapshot.overlays.length === 1);
+      controller.start();
+      await shown;
+      await wentOffline;
+      const view = controller.snapshot.view;
+      expect(controller.snapshot.overlays[0]).toMatchObject({ id: "pl-1", zoneId: "lower", content: { kind: "text", text: "<b>Doors open</b>" } });
+      const polls = calls.filter((call) => call.key === "GET /player/placements");
+      expect(polls.map((call) => call.auth)).toEqual(["Bearer tok-1", "Bearer tok-1"]);
+      expect(polls[0]!.url).not.toContain("after=");
+      expect(polls[1]!.url).toContain("after=12");
+
+      monotonic += 29999;
+      await vi.advanceTimersByTimeAsync(29999);
+      expect(controller.snapshot.overlays).toHaveLength(1);
+      monotonic += 1;
+      await vi.advanceTimersByTimeAsync(1);
+      expect(controller.snapshot.overlays).toEqual([]);
+      // The base layers are never re-presented, so the renderer keeps their frames mounted.
+      expect(controller.snapshot.view).toBe(view);
+      controller.stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it("keeps receiving placements when credential renewal invalidates a concurrent poll", async () => {
+    let now = Date.parse("2026-10-03T12:00:00Z");
+    let assignments = 0;
+    let delivered = false;
+    const renewed = { ...credential, token: "tok-2", renewAfter: "2026-12-01T00:00:00Z" };
+    const { controller, storage } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": (init) => ++assignments === 1 ? json(200, { ...assignment, presentationKind: "composition" }) : hang(init),
+      "GET /player/releases/release-1": () => json(200, compositionRelease),
+      "POST /credentials:renew": () => json(200, renewed),
+      "GET /player/placements": (init) => {
+        const token = (init.headers as Record<string, string>).authorization;
+        if (token !== "Bearer tok-2") {
+          now = Date.parse("2026-10-20T12:00:00Z");
+          return json(401, { detail: "old token rotated" });
+        }
+        if (delivered) return hang(init);
+        delivered = true;
+        return json(200, { revision: "1", assignmentId: "as-1", serverTime: "2026-10-20T12:00:00Z", placements: [
+          { id: "after-renewal", nodeId: "node-1", assignmentId: "as-1", zoneId: "lower", content: { kind: "text", text: "Still receiving" }, createdBy: "agent", createdAt: "2026-10-20T12:00:00Z", expiresAt: "2026-10-20T12:01:00Z" },
+        ] });
+      },
+    }, () => now);
+    storage.save(credential);
+    const shown = waitFor(controller, (snapshot) => snapshot.overlays.some((overlay) => overlay.id === "after-renewal"));
+    controller.start();
+    try {
+      await shown;
+      expect(storage.load()!.token).toBe("tok-2");
+      expect(controller.snapshot.view.phase).toBe("presenting");
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it("refreshes composition media after renewal, including a late response made with the old token", async () => {
+    let now = Date.parse("2026-10-03T12:00:00Z");
+    let assignments = 0;
+    let placements = 0;
+    let continueAssignment!: (response: Response) => void;
+    let latePlacement!: (response: Response) => void;
+    const snapshot = (id: string, revision: string) => ({ revision, assignmentId: "as-1", serverTime: "2026-10-03T12:00:00Z", placements: [
+      { id, nodeId: "node-1", assignmentId: "as-1", zoneId: "lower", content: { kind: "media", mediaId: "m-1", artifactDigest: DIGEST, mediaType: "image/png" }, createdBy: "agent", createdAt: "2026-10-03T12:00:00Z", expiresAt: "2026-10-03T12:02:00Z" },
+    ] });
+    const { controller, storage } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": (init) => {
+        assignments += 1;
+        if (assignments === 1) return json(200, { ...assignment, presentationKind: "composition" });
+        if (assignments === 2) return new Promise<Response>((resolve) => { continueAssignment = resolve; });
+        return hang(init);
+      },
+      "GET /player/releases/release-1": () => json(200, compositionRelease),
+      "POST /credentials:renew": () => json(200, { ...credential, token: "tok-2", renewAfter: "2026-12-01T00:00:00Z" }),
+      "GET /player/placements": (init) => {
+        placements += 1;
+        if (placements === 1) return json(200, snapshot("cached", "1"));
+        if (placements === 2) return new Promise<Response>((resolve) => { latePlacement = resolve; });
+        return hang(init);
+      },
+    }, () => now);
+    storage.save(credential);
+    const first = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.id === "cached"));
+    controller.start();
+    try {
+      await first;
+      const view = controller.snapshot.view;
+      if (view.phase !== "presenting" || view.presentation.kind !== "composition") throw new Error("not presenting");
+      const base = view.presentation.composition.layers.find((layer) => layer.id === "base");
+      const refreshed = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.content.kind === "media" && overlay.content.url.includes("access_token=tok-2")));
+      now = Date.parse("2026-10-20T12:00:00Z");
+      continueAssignment(json(304));
+      await refreshed;
+      const current = controller.snapshot.view;
+      if (current.phase !== "presenting" || current.presentation.kind !== "composition") throw new Error("not presenting");
+      expect(current.presentation.composition.layers.find((layer) => layer.id === "logo")!.content).toMatchObject({ url: expect.stringContaining("access_token=tok-2") });
+      expect(current.presentation.composition.layers.find((layer) => layer.id === "base")).toBe(base);
+      const arrived = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.id === "late"));
+      latePlacement(json(200, snapshot("late", "2")));
+      await arrived;
+      expect(controller.snapshot.overlays[0]!.content).toMatchObject({ url: expect.stringContaining("access_token=tok-2") });
+    } finally {
+      controller.stop();
+    }
+  });
 });
 
 describe("presentation mapping", () => {
+  it("maps a composition bottom to top with the lowest web layer as the only interactive one", () => {
+    const mapped = toPresentation(compositionRelease, (digest) => `/media/${digest}`);
+    if (mapped.kind !== "composition") throw new Error(`not a composition: ${JSON.stringify(mapped)}`);
+    expect(mapped.composition.layers.map((layer) => `${layer.id}:${layer.interactive}:${layer.content ? layer.content.kind : "empty"}`)).toEqual(["base:true:web", "logo:false:media", "lower:false:empty"]);
+    expect(mapped.composition.layers[1]!.content).toMatchObject({ url: `/media/${DIGEST}`, element: "image", muted: true, fit: "fit" });
+    const outside = withLayers([{ ...compositionLayers[0]!, width: 1921 }]);
+    expect(toPresentation(outside, (digest) => digest)).toMatchObject({ kind: "unsupported", presentationKind: "composition" });
+    const userinfo = withLayers([{ ...compositionLayers[0]!, content: { kind: "web", url: "https://user:pass@skylight.example/" } }]);
+    expect(toPresentation(userinfo, (digest) => digest)).toMatchObject({ kind: "unsupported", presentationKind: "composition" });
+  });
+
   it("keeps web URLs and maps schedule web items alongside media items", () => {
     const web = toPresentation({ ...release, payload: { ...release.payload, presentation: { kind: "web", web: { url: "https://example.com/" } } } }, (digest) => digest);
     expect(web).toMatchObject({ kind: "web", url: "https://example.com/", appAccess: false });

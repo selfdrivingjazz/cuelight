@@ -5,7 +5,8 @@ import type { components } from "@cuelight/api-client";
 import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState, PageFrame, PageHeader, StatusBadge, TanStackDataTable, useToast } from "@cuelight/controller-ui";
 import { api, ApiRequestError, readApiResult } from "./api";
 import { useAuth } from "./auth";
-import { DeliveryField, fieldClass, type DeliveryChoice } from "./assignment";
+import { DeliveryField, TargetKindField, fieldClass, type DeliveryChoice, type TargetKind } from "./assignment";
+import { CompositionField } from "./components/CompositionField";
 import { MediaTargetField } from "./components/MediaPicker";
 import { QueryError, RoutePending, formatWhen, hasScope, listNodes } from "./kit";
 
@@ -115,6 +116,7 @@ export function ProfileDetailPage({ profileId }: { profileId: string }) {
   const [description, setDescription] = React.useState("");
   const [rows, setRows] = React.useState<ScreenRow[]>([]);
   const [pickedKinds, setPickedKinds] = React.useState<Record<number, Media["kind"]>>({});
+  const [targetKinds, setTargetKinds] = React.useState<Record<number, TargetKind>>({});
   const [nextKey, setNextKey] = React.useState(0);
   const [lastActivation, setLastActivation] = React.useState<ProfileActivation>();
   const loaded = query.data?.profile;
@@ -125,12 +127,13 @@ export function ProfileDetailPage({ profileId }: { profileId: string }) {
     setRows(rowsFrom(loaded.screens));
     setNextKey(loaded.screens.length);
     setPickedKinds({});
+    setTargetKinds({});
     // Refetches return equal data; only a new version (save, edit elsewhere) replaces the draft.
   }, [loaded?.id, loaded?.version]);
 
   const screens: ProfileScreen[] = rows.map(({ key: _key, ...screen }) => ({ ...screen, showQr: screen.remoteInput && screen.showQr }));
   const dirty = Boolean(loaded) && (name !== loaded!.name || description !== loaded!.description || JSON.stringify(screens) !== JSON.stringify(loaded!.screens));
-  const incomplete = rows.some((row) => !row.nodeId || (!row.mediaId && !row.playlistId));
+  const incomplete = rows.some((row) => !row.nodeId || (!row.mediaId && !row.playlistId && !row.compositionId));
 
   const invalidate = () => {
     void client.invalidateQueries({ queryKey: ["profiles"] });
@@ -211,6 +214,7 @@ export function ProfileDetailPage({ profileId }: { profileId: string }) {
       {rows.length === 0 && <EmptyState title="No screens in this profile" description={canWrite ? "Add a screen and choose what it should show." : "This profile does not assign any screens."} />}
       <ul className="space-y-3" aria-label="Profile screens">{rows.map((row) => {
         const reason = row.nodeId ? drift.get(row.nodeId) : undefined;
+        const targetKind = targetKinds[row.key] ?? (row.compositionId ? "composition" : "media");
         return <li key={row.key} className="space-y-3 rounded-lg border border-border p-3" aria-label={nodeName.get(row.nodeId) ?? "New screen"}>
           <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)]">
             <label className="block text-sm font-medium">Screen<select className={fieldClass} value={row.nodeId} disabled={!canWrite} onChange={(event) => update(row.key, { nodeId: event.currentTarget.value })}>
@@ -219,8 +223,13 @@ export function ProfileDetailPage({ profileId }: { profileId: string }) {
             </select></label>
             {row.playlistId && !row.mediaId
               ? <p className="self-end text-sm text-muted-foreground">Playlist <Link className="text-primary hover:underline" to="/library/playlists/$playlistId" params={{ playlistId: row.playlistId }}>{row.playlistId.slice(0, 8)}</Link></p>
-              : <MediaTargetField label="Content" value={row.mediaId} disabled={!canWrite} onChange={(media) => { update(row.key, { mediaId: media?.id, playlistId: undefined, deliveryMode: media?.kind === "web" ? undefined : row.deliveryMode }); setPickedKinds((current) => ({ ...current, [row.key]: media?.kind ?? "file" })); }} />}
-            <DeliveryField media={pickedKinds[row.key] ? { kind: pickedKinds[row.key]! } : undefined} value={(row.deliveryMode ?? "") as DeliveryChoice} disabled={!canWrite} onChange={(value) => update(row.key, { deliveryMode: value || undefined })} />
+              : <div className="space-y-2">
+                {canWrite && <TargetKindField value={targetKind} onChange={(kind) => { if (kind === targetKind) return; setTargetKinds((current) => ({ ...current, [row.key]: kind })); update(row.key, { mediaId: undefined, playlistId: undefined, compositionId: undefined, deliveryMode: undefined }); }} />}
+                {targetKind === "composition"
+                  ? <CompositionField value={row.compositionId} disabled={!canWrite} onChange={(composition) => update(row.key, { compositionId: composition?.id, mediaId: undefined, playlistId: undefined, deliveryMode: undefined })} />
+                  : <MediaTargetField label="Content" value={row.mediaId} disabled={!canWrite} onChange={(media) => { update(row.key, { mediaId: media?.id, playlistId: undefined, compositionId: undefined, deliveryMode: media?.kind === "web" ? undefined : row.deliveryMode }); setPickedKinds((current) => ({ ...current, [row.key]: media?.kind ?? "file" })); }} />}
+              </div>}
+            {targetKind === "composition" ? <span /> : <DeliveryField media={pickedKinds[row.key] ? { kind: pickedKinds[row.key]! } : undefined} value={(row.deliveryMode ?? "") as DeliveryChoice} disabled={!canWrite} onChange={(value) => update(row.key, { deliveryMode: value || undefined })} />}
           </div>
           <div className="flex flex-wrap items-center gap-4 text-sm">
             <label className="inline-flex items-center gap-2"><input className="h-4 w-4 accent-primary" type="checkbox" disabled={!canWrite} checked={row.remoteInput} onChange={(event) => update(row.key, { remoteInput: event.currentTarget.checked, showQr: event.currentTarget.checked && row.showQr })} />Allow remote control</label>
@@ -233,7 +242,7 @@ export function ProfileDetailPage({ profileId }: { profileId: string }) {
       {canWrite && <div className="flex flex-wrap gap-2 border-t border-border pt-4">
         <Button type="button" variant="secondary" disabled={(nodes.data?.items ?? []).every((node) => usedNodes.has(node.id))} onClick={() => { setRows((current) => [...current, { key: nextKey, nodeId: "", remoteInput: false, showQr: false }]); setNextKey((value) => value + 1); }}>Add screen</Button>
         <Button type="button" disabled={!dirty || incomplete || !name.trim() || save.isPending} onClick={() => save.mutate()}>{save.isPending ? "Saving…" : "Save profile"}</Button>
-        {dirty && <Button type="button" variant="ghost" onClick={() => { setName(profile.name); setDescription(profile.description); setRows(rowsFrom(profile.screens)); setPickedKinds({}); }}>Discard changes</Button>}
+        {dirty && <Button type="button" variant="ghost" onClick={() => { setName(profile.name); setDescription(profile.description); setRows(rowsFrom(profile.screens)); setPickedKinds({}); setTargetKinds({}); }}>Discard changes</Button>}
         <Button type="button" variant="ghost" className="ml-auto" disabled={remove.isPending} onClick={() => { if (window.confirm(`Delete profile “${profile.name}”? Screens keep their current assignments.`)) remove.mutate(); }}>Delete profile</Button>
       </div>}
       {incomplete && <p className="text-xs text-muted-foreground">Every row needs a screen and content before saving.</p>}

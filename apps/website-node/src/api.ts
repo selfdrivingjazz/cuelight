@@ -6,6 +6,7 @@ import type {
   ClaimStarted,
   ClaimStatus,
   NodeReport,
+  PlacementSnapshot,
   ReleaseEnvelope,
   RemoteEventPage,
   RemoteSession,
@@ -72,6 +73,16 @@ export class BrowserNodeApi {
 
   remoteEvents(token: string, sessionId: string, after: number, waitSeconds: number, signal?: AbortSignal): Promise<RemoteEventPage> {
     return this.json<RemoteEventPage>("GET", `/player/remote-sessions/${encodeURIComponent(sessionId)}/events?after=${after}&waitSeconds=${waitSeconds}`, token, undefined, signal);
+  }
+
+  /**
+   * Long-polls the composition placement feed: an empty `after` returns the
+   * current snapshot at once, otherwise the server answers on change or after
+   * `waitSeconds` (possibly with the same revision).
+   */
+  placements(token: string, after: string, waitSeconds: number, signal?: AbortSignal): Promise<PlacementSnapshot> {
+    const query = after ? `after=${encodeURIComponent(after)}&waitSeconds=${waitSeconds}` : `waitSeconds=${waitSeconds}`;
+    return this.json<PlacementSnapshot>("GET", `/player/placements?${query}`, token, undefined, signal);
   }
 
   /** Mints an app token for the appAccess web media item this node is assigned. */

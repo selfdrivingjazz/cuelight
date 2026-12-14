@@ -5,10 +5,12 @@ import { isIP } from "node:net";
 import path from "node:path";
 import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
+import { parseComposition, parsePlacements } from "./composition-model";
+import { CompositionStage } from "./composition-stage";
 import { PointerGlow } from "./pointer-glow";
 import { mapRemoteEvent, parseInputBody, parseRemoteBody, webURL, type InputAction, type Point } from "./remote-input";
 
-type OutputKind = "bridge" | "web";
+type OutputKind = "bridge" | "web" | "composition";
 
 interface ManagedOutput {
   id: string;
@@ -59,6 +61,8 @@ export class RendererServer {
   private view?: WebContentsView;
   private viewKind?: OutputKind;
   private overlay?: WebContentsView;
+  /** The composition output's layer views, when the output is a composition. */
+  private stage?: CompositionStage;
   private readonly glow = new PointerGlow();
   private injecting = false;
   private readonly cursor: Point = { x: 0, y: 0 };
@@ -94,6 +98,7 @@ export class RendererServer {
     if (this.host === window && !window.isDestroyed()) return;
     this.detach();
     this.host = window;
+    this.stage?.attach(window);
     if (this.view) window.contentView.addChildView(this.view);
     // Added after the output so it stacks on top.
     if (this.overlay) window.contentView.addChildView(this.overlay);
@@ -110,9 +115,14 @@ export class RendererServer {
     }
     this.overlay?.setVisible(onAir && Boolean(this.output?.qr));
     if (!onAir) this.glow.hide();
+    this.stage?.setOnAir(onAir);
   }
 
   focus(): void {
+    if (this.stage) {
+      this.stage.focus();
+      return;
+    }
     if (this.onAir && this.view && !this.view.webContents.isDestroyed()) this.view.webContents.focus();
   }
 
@@ -121,6 +131,7 @@ export class RendererServer {
     const { width, height } = this.host.getContentBounds();
     this.view?.setBounds({ x: 0, y: 0, width, height });
     this.overlay?.setBounds({ x: Math.max(0, width - qrSize - qrMargin), y: Math.max(0, height - qrSize - qrMargin), width: qrSize, height: qrSize });
+    this.stage?.layout();
   }
 
   /** The sidecar stopped: drop its output. */
@@ -132,6 +143,7 @@ export class RendererServer {
     this.setOnAir(false);
     if (this.view && !this.view.webContents.isDestroyed()) void this.view.webContents.loadURL("about:blank");
     if (this.overlay && !this.overlay.webContents.isDestroyed()) void this.overlay.webContents.loadURL("about:blank");
+    this.closeStage();
     if (had) this.delegate.outputChanged();
   }
 
@@ -139,6 +151,7 @@ export class RendererServer {
     this.endHandover();
     this.output = undefined;
     this.destroyView();
+    this.closeStage();
     this.glow.close();
     if (this.overlay) {
       if (this.host && !this.host.isDestroyed()) this.host.contentView.removeChildView(this.overlay);
@@ -157,6 +170,7 @@ export class RendererServer {
       if (this.view) this.host.contentView.removeChildView(this.view);
       if (this.overlay) this.host.contentView.removeChildView(this.overlay);
     }
+    this.stage?.detach();
     this.glow.detach();
     this.host = undefined;
   }
@@ -167,6 +181,48 @@ export class RendererServer {
     if (!this.view.webContents.isDestroyed()) this.view.webContents.close();
     this.view = undefined;
     this.viewKind = undefined;
+  }
+
+  private closeStage(): void {
+    this.stage?.close();
+    this.stage = undefined;
+  }
+
+  /** Loads a composition output; the previous output stays up until it is ready. */
+  private async createComposition(id: string, body: Record<string, unknown>, response: ServerResponse): Promise<void> {
+    const spec = parseComposition(body.composition);
+    if (typeof spec === "string") return this.problem(response, 400, spec);
+    this.endHandover();
+    this.output = { id, kind: "composition", origin: "" };
+    const stage = new CompositionStage(spec, { webPartition: this.webPartition, returnToControls: () => this.delegate.returnToControls() });
+    const window = this.delegate.window();
+    if (this.host !== window || window.isDestroyed()) this.attach(window);
+    stage.attach(window);
+    try {
+      await stage.load();
+    } catch (error) {
+      stage.close();
+      if (this.output?.id === id) {
+        this.output = undefined;
+        this.outputSeq = undefined;
+        this.delegate.outputChanged();
+      }
+      return this.problem(response, 502, error instanceof Error ? error.message : "composition load failed");
+    }
+    if (this.output?.id !== id) {
+      // Replaced while loading.
+      stage.close();
+      return this.problem(response, 409, "renderer output was replaced");
+    }
+    this.closeStage();
+    this.destroyView();
+    this.overlay?.setVisible(false);
+    this.glow.hide();
+    this.stage = stage;
+    this.outputSeq = nextSequence();
+    this.setOnAir(this.onAir);
+    this.delegate.outputChanged();
+    return this.json(response, 201, { id });
   }
 
   private ensureView(kind: OutputKind): WebContentsView {
@@ -315,7 +371,8 @@ export class RendererServer {
       const body = await this.readJSON(request, response);
       if (!body) return;
       const kind = body.kind ?? "bridge";
-      if (kind !== "bridge" && kind !== "web") return this.problem(response, 400, "renderer kind must be bridge or web");
+      if (kind === "composition") return this.createComposition(randomUUID(), body, response);
+      if (kind !== "bridge" && kind !== "web") return this.problem(response, 400, "renderer kind must be bridge, web, or composition");
       let target: URL | undefined;
       if (kind === "web") {
         target = typeof body.url === "string" ? webURL(body.url) : undefined;
@@ -351,6 +408,7 @@ export class RendererServer {
         return this.problem(response, 502, error instanceof Error ? error.message : "renderer load failed");
       }
       // Arbitrate only once the page is loaded, so a winning switch is never blank.
+      if (this.output?.id === id) this.closeStage();
       this.outputSeq = nextSequence();
       this.setOnAir(this.onAir);
       this.delegate.outputChanged();
@@ -359,11 +417,13 @@ export class RendererServer {
     const screenshotMatch = url.pathname.match(/^\/v1\/windows\/([^/]+)\/screenshot$/);
     const screenshotWindowID = screenshotMatch?.[1];
     if (screenshotWindowID && request.method === "GET") {
-      if (this.output?.id !== decodeURIComponent(screenshotWindowID) || !this.view || this.view.webContents.isDestroyed()) {
+      const stage = this.stage;
+      if (this.output?.id !== decodeURIComponent(screenshotWindowID) || (!stage && (!this.view || this.view.webContents.isDestroyed()))) {
         return this.problem(response, 404, "renderer window not found");
       }
       try {
-        const png = (await this.view.webContents.capturePage()).toPNG();
+        // A composition is captured whole: every visible layer, composed.
+        const png = stage ? await stage.capture() : (await this.view!.webContents.capturePage()).toPNG();
         if (png.length === 0) return this.problem(response, 502, "renderer produced an empty screenshot");
         if (png.length > 16 * 1024 * 1024) return this.problem(response, 413, "renderer screenshot is too large");
         response.writeHead(200, {
@@ -376,6 +436,23 @@ export class RendererServer {
       } catch (error) {
         return this.problem(response, 502, error instanceof Error ? error.message : "renderer screenshot failed");
       }
+    }
+    const placementsMatch = url.pathname.match(/^\/v1\/windows\/([^/]+)\/placements$/);
+    const placementsWindowID = placementsMatch?.[1];
+    if (placementsWindowID && request.method === "POST") {
+      const stage = this.stage;
+      if (this.output?.id !== decodeURIComponent(placementsWindowID) || !stage) return this.problem(response, 404, "composition window not found");
+      const body = await this.readJSON(request, response);
+      if (!body) return;
+      const placements = parsePlacements(body.placements, stage.spec);
+      if (typeof placements === "string") return this.problem(response, 400, placements);
+      try {
+        await stage.setPlacements(placements);
+      } catch (error) {
+        return this.problem(response, 502, error instanceof Error ? error.message : "placement update failed");
+      }
+      response.writeHead(204).end();
+      return;
     }
     const inputMatch = url.pathname.match(/^\/v1\/windows\/([^/]+)\/input$/);
     const inputWindowID = inputMatch?.[1];
@@ -419,7 +496,7 @@ export class RendererServer {
     const match = url.pathname.match(/^\/v1\/windows\/([^/]+)$/);
     const windowID = match?.[1];
     if (windowID && request.method === "GET") {
-      const active = this.output?.id === decodeURIComponent(windowID) && this.view && !this.view.webContents.isDestroyed();
+      const active = this.output?.id === decodeURIComponent(windowID) && (this.stage ? this.stage.alive() : Boolean(this.view && !this.view.webContents.isDestroyed()));
       return active ? this.json(response, 200, { alive: true }) : this.problem(response, 404, "renderer window not found");
     }
     if (windowID && request.method === "DELETE") {
@@ -430,6 +507,8 @@ export class RendererServer {
       this.handover = setTimeout(() => {
         this.handover = undefined;
         if (this.output) return;
+        // No replacement came: stop the composition's timers and media.
+        this.closeStage();
         this.outputSeq = undefined;
         this.delegate.outputChanged();
       }, handoverMs);
@@ -457,7 +536,7 @@ export class RendererServer {
     for await (const chunk of request) {
       const value = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       size += value.length;
-      if (size > 256 * 1024) {
+      if (size > 1024 * 1024) {
         this.problem(response, 413, "renderer request is too large");
         return undefined;
       }

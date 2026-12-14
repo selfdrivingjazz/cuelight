@@ -48,14 +48,14 @@ func TestTargetPublisherMarksAppAccessWebMedia(t *testing.T) {
 		"page": {ID: "page", Kind: media.KindWeb, URL: "https://example.com/board"},
 		"app":  {ID: "app", Kind: media.KindWeb, URL: "https://apps.example/guide", AppAccess: true},
 	}})
-	plain, err := publisher.PublishTarget(context.Background(), "actor", "key-1", "page", "")
+	plain, err := publisher.PublishTarget(context.Background(), "actor", "key-1", "page", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if web, ok := plain.Payload.WebPresentation(); !ok || web.URL != "https://example.com/board" || web.AppAccess || web.MediaID != "" {
 		t.Fatalf("plain web release = %#v", plain.Payload.Presentation)
 	}
-	app, err := publisher.PublishTarget(context.Background(), "actor", "key-2", "app", "")
+	app, err := publisher.PublishTarget(context.Background(), "actor", "key-2", "app", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestTargetPublisherLoopsPlaylistsAndRequiresWebFeatureForWebItems(t *testin
 	mixed := append(slices.Clone(fileOnly), PlaylistEntry{ID: "w", DurationSeconds: 1800, Web: &TargetMedia{Kind: media.KindWeb, URL: "https://example.com/board"}})
 	publisher := targetFixture(t, catalogFixture{playlists: map[string][]PlaylistEntry{"files": fileOnly, "mixed": mixed, "empty": nil}})
 
-	files, err := publisher.PublishTarget(context.Background(), "actor", "files-key", "", "files")
+	files, err := publisher.PublishTarget(context.Background(), "actor", "files-key", "", "files", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestTargetPublisherLoopsPlaylistsAndRequiresWebFeatureForWebItems(t *testin
 		t.Fatalf("file playlist release = features %v items %d", files.Payload.RequiredFeatures, len(files.Payload.Presentation.MediaSchedule.Items))
 	}
 
-	envelope, err := publisher.PublishTarget(context.Background(), "actor", "mixed-key", "", "mixed")
+	envelope, err := publisher.PublishTarget(context.Background(), "actor", "mixed-key", "", "mixed", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestTargetPublisherLoopsPlaylistsAndRequiresWebFeatureForWebItems(t *testin
 		t.Fatal("playlist release must allow cache_then_play for its file items")
 	}
 
-	if _, err := publisher.PublishTarget(context.Background(), "actor", "empty-key", "", "empty"); err != ErrPlaylistEmpty {
+	if _, err := publisher.PublishTarget(context.Background(), "actor", "empty-key", "", "empty", ""); err != ErrPlaylistEmpty {
 		t.Fatalf("empty playlist error = %v", err)
 	}
 }

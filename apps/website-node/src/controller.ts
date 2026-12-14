@@ -1,5 +1,8 @@
 import { ApiError, BrowserNodeApi } from "./api";
-import { toPresentation, withAppToken } from "./presentation";
+import { androidBridge, supportsWebPlacements } from "./android";
+import { PlacementBoard } from "./placements";
+import type { Overlay } from "./placements";
+import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
 import type { CredentialStorage } from "./storage";
 import type { Assignment, BrowserCredential, ClaimStarted, ContentState, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
@@ -15,6 +18,8 @@ export type NodeSnapshot = {
   /** True while the control plane is unreachable; the last presentation keeps playing. */
   offline: boolean;
   remote: RemoteSession | null;
+  /** Unexpired placements over a composition's zones; changes never touch `view`. */
+  overlays: Overlay[];
 };
 
 /** What the renderer observed; reported to the control plane as currentContent. */
@@ -27,6 +32,8 @@ export type ControllerOptions = {
   userAgent?: string;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   now?: () => number;
+  /** Monotonic milliseconds for placement expiry; defaults to performance.now. */
+  monotonicNow?: () => number;
   assignmentWaitSeconds?: number;
   /** The version this website-node build was made from. */
   buildVersion?: string;
@@ -43,15 +50,18 @@ const RELOADED_FOR_KEY = "cuelight-reloaded-for-version";
 
 /** Pairing, assignment, report, and remote-input loops for one browser node. */
 export class BrowserNodeController {
-  private snapshotValue: NodeSnapshot = { view: { phase: "starting" }, offline: false, remote: null };
+  private snapshotValue: NodeSnapshot = { view: { phase: "starting" }, offline: false, remote: null, overlays: [] };
   private readonly listeners = new Set<(snapshot: NodeSnapshot) => void>();
   private readonly remoteListeners = new Set<(event: RemoteEvent) => void>();
   private abort = new AbortController();
   private remoteAbort: AbortController | null = null;
+  private placements: { abort: AbortController; board: PlacementBoard; assignmentId: string; releaseDigest: string } | null = null;
+  private overlayTimer: ReturnType<typeof setTimeout> | undefined;
   private credential: BrowserCredential | null = null;
   private reportSequence: number;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly now: () => number;
+  private readonly monotonicNow: () => number;
   private readonly waitSeconds: number;
   private readonly buildVersion: string;
   private readonly android: AndroidBridge | undefined;
@@ -61,11 +71,12 @@ export class BrowserNodeController {
   constructor(private readonly api: BrowserNodeApi, private readonly storage: CredentialStorage, private readonly options: ControllerOptions = {}) {
     this.sleep = options.sleep || abortableSleep;
     this.now = options.now || Date.now;
+    this.monotonicNow = options.monotonicNow || (typeof performance !== "undefined" && typeof performance.now === "function" ? () => performance.now() : Date.now);
     this.waitSeconds = options.assignmentWaitSeconds === undefined ? 25 : options.assignmentWaitSeconds;
     // Millisecond clock seeds a sequence that stays monotonic across reloads.
     this.reportSequence = this.now();
     this.buildVersion = options.buildVersion || __CUELIGHT_VERSION__;
-    this.android = options.android || (typeof window === "undefined" ? undefined : window.CuelightAndroid);
+    this.android = options.android || androidBridge;
     api.onServerVersion = (version) => this.serverVersion(version);
   }
 
@@ -90,6 +101,7 @@ export class BrowserNodeController {
   stop(): void {
     this.abort.abort();
     this.stopRemote();
+    this.stopPlacements();
     clearTimeout(this.reloadTimer);
     this.reloadTimer = undefined;
   }
@@ -247,6 +259,7 @@ export class BrowserNodeController {
         if ("unassigned" in poll) {
           etag = "";
           this.stopRemote();
+          this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
           await this.sleep(this.waitSeconds * 1000, signal).catch(() => undefined);
           continue;
@@ -257,6 +270,7 @@ export class BrowserNodeController {
           // Software-only: nothing to present, but keep long-polling on its ETag.
           etag = poll.etag;
           this.stopRemote();
+          this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
           continue;
         }
@@ -273,6 +287,7 @@ export class BrowserNodeController {
           }
         }
         etag = poll.etag;
+        this.syncPlacements(poll.assignment, presentation);
         this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation } });
         this.syncRemote(poll.assignment, presentation.kind === "web" && presentation.appAccess);
         if (presentation.kind === "unsupported") void this.reportRender({ state: "off_air", error: presentation.reason });
@@ -282,6 +297,7 @@ export class BrowserNodeController {
           this.storage.clear();
           this.credential = null;
           this.stopRemote();
+          this.stopPlacements();
           this.update({ view: { phase: "starting" }, remote: null, offline: false });
           return;
         }
@@ -298,6 +314,19 @@ export class BrowserNodeController {
     const renewed = await this.api.renew(credential.token);
     this.storage.save(renewed);
     this.credential = renewed;
+    const view = this.snapshotValue.view;
+    if (view.phase === "presenting" && view.presentation.kind === "composition") {
+      const artifactUrl = (digest: string) => this.api.artifactUrl(renewed.token, digest);
+      const presentation = view.presentation;
+      const layers = presentation.composition.layers.map((layer) => layer.content?.kind === "media"
+        ? { ...layer, content: { ...layer.content, url: artifactUrl(layer.content.id) } }
+        : layer);
+      this.placements?.board.refreshMediaUrls(artifactUrl);
+      this.update({
+        view: { ...view, presentation: { ...presentation, composition: { ...presentation.composition, layers } } },
+        overlays: this.placements?.board.active(this.monotonicNow()) ?? [],
+      });
+    }
   }
 
   /** Opens the remote session; an app access page reads its events itself, so the node only keeps it alive. */
@@ -315,6 +344,73 @@ export class BrowserNodeController {
   private stopRemote(): void {
     if (this.remoteAbort) this.remoteAbort.abort();
     this.remoteAbort = null;
+  }
+
+  /**
+   * Runs the placement feed while a composition is presented. The same
+   * assignment and release keep their feed and overlays across assignment updates.
+   */
+  private syncPlacements(assignment: Assignment, presentation: Presentation): void {
+    if (presentation.kind !== "composition" || !this.credential) {
+      this.stopPlacements();
+      return;
+    }
+    const current = this.placements;
+    if (current && current.assignmentId === assignment.id && current.releaseDigest === presentation.releaseDigest) return;
+    this.stopPlacements();
+    const state = { abort: new AbortController(), board: new PlacementBoard(assignment.id, presentation.composition.layers), assignmentId: assignment.id, releaseDigest: presentation.releaseDigest };
+    this.placements = state;
+    void this.placementLoop(state.board, state.abort.signal);
+  }
+
+  /** Ends the feed and its expiry timer and removes every overlay. */
+  private stopPlacements(): void {
+    if (this.placements) this.placements.abort.abort();
+    this.placements = null;
+    clearTimeout(this.overlayTimer);
+    this.overlayTimer = undefined;
+    if (this.snapshotValue.overlays.length > 0) this.update({ overlays: [] });
+  }
+
+  /**
+   * Long-polls full placement snapshots. Overlays keep expiring on their local
+   * deadlines while the feed is failing. The assignment loop owns credential
+   * rejection, since a concurrent renewal can invalidate an in-flight poll.
+   */
+  private async placementLoop(board: PlacementBoard, signal: AbortSignal): Promise<void> {
+    let after = "";
+    let failures = 0;
+    while (!signal.aborted && this.credential) {
+      try {
+        const token = this.credential.token;
+        const snapshot = await this.api.placements(token, after, this.waitSeconds, signal);
+        if (signal.aborted) return;
+        failures = 0;
+        const mediaToken = this.credential?.token ?? token;
+        board.apply(snapshot, this.monotonicNow(), (content) => contentView(content, (digest) => this.api.artifactUrl(mediaToken, digest)));
+        if (typeof snapshot.revision === "string") after = snapshot.revision;
+        this.refreshOverlays();
+      } catch (error) {
+        if (signal.aborted) return;
+        failures += 1;
+        await this.sleep(backoff(failures), signal).catch(() => undefined);
+      }
+    }
+  }
+
+  /** Publishes the unexpired overlays and arms a timer for the next local deadline. */
+  private refreshOverlays(): void {
+    clearTimeout(this.overlayTimer);
+    this.overlayTimer = undefined;
+    const state = this.placements;
+    if (!state) return;
+    const now = this.monotonicNow();
+    const overlays = state.board.active(now);
+    const shown = this.snapshotValue.overlays;
+    if (overlays.length !== shown.length || overlays.some((overlay, index) => overlay.id !== shown[index]!.id)) this.update({ overlays });
+    const next = state.board.nextDeadline();
+    // Capped so a long wait still converges if the timer is delayed or throttled.
+    if (next !== null) this.overlayTimer = setTimeout(() => this.refreshOverlays(), Math.min(Math.max(next - now, 0), 60000));
   }
 
   private async remoteLoop(generation: number, appAccess: boolean, signal: AbortSignal): Promise<void> {
@@ -416,7 +512,7 @@ function capabilities() {
     protocolVersion: "1.0",
     rendererVersion: RENDERER_VERSION,
     profileId: "browser",
-    features: ["media", "media-schedule", "web"],
+    features: ["media", "media-schedule", "web", "composition", ...(supportsWebPlacements() ? ["web-placements"] : [])],
     acceptedMediaTypes: accepted,
     outputReady: true,
     clockReliable: true,

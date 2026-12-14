@@ -73,6 +73,28 @@ type Candidate struct {
 	WebURL    string
 	AppAccess bool
 	Remote    *RemoteDescriptor
+	// Composition is the verified signed composition; CompositionMedia maps
+	// each layer-default media artifact digest to its committed cache path.
+	Composition      *release.CompositionPresentation
+	CompositionMedia map[string]string
+}
+
+// Placement is one resolved zone placement for the active composition.
+// Source is the cached file for media content; ExpiresAt is in the local
+// clock (server expiry corrected by the snapshot's server time offset).
+type Placement struct {
+	ID        string
+	ZoneID    string
+	Content   release.CompositionContent
+	Source    string
+	ExpiresAt time.Time
+}
+
+// PlacementRenderer is implemented by renderers able to show zone placements
+// over a committed composition without reloading its layers. placements is
+// always the complete set; zones absent from it show their default content.
+type PlacementRenderer interface {
+	ApplyPlacements(ctx context.Context, releaseDigest string, placements []Placement) error
 }
 
 func sameCandidate(a, b Candidate) bool { return reflect.DeepEqual(a, b) }

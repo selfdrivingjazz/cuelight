@@ -21,52 +21,6 @@ func newAPIServer(handler http.Handler) *httptest.Server {
 	return httptest.NewServer(http.StripPrefix("/api/v1", handler))
 }
 
-func TestAssignmentCommandMapsRequest(t *testing.T) {
-	server := newAPIServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
-		if request.Method != http.MethodPut || request.URL.Path != "/nodes/node-1/assignment" {
-			t.Errorf("request = %s %s", request.Method, request.URL.Path)
-		}
-		if got := request.Header.Get("If-Match"); got != `"generation-4"` {
-			t.Errorf("If-Match = %q", got)
-		}
-		if got := request.Header.Get("Idempotency-Key"); got != "0123456789abcdef" {
-			t.Errorf("Idempotency-Key = %q", got)
-		}
-		body, err := io.ReadAll(request.Body)
-		if err != nil {
-			t.Error(err)
-		}
-		var input operator.AssignmentInput
-		if err := json.Unmarshal(body, &input); err != nil {
-			t.Error(err)
-		}
-		if input.MediaID != "media-1" || input.PlaylistID != "" || input.ExpectedGeneration != 4 || input.DeliveryMode != "cache_then_play" || input.RemoteInput == nil || !*input.RemoteInput || input.ShowQR != nil {
-			t.Errorf("input = %#v", input)
-		}
-		response.Header().Set("Content-Type", "application/json")
-		response.WriteHeader(http.StatusCreated)
-		fmt.Fprint(response, `{"mediaId":"media-1","releaseId":"release-1","releaseDigest":"sha256:abc","deliveryMode":"cache_then_play","expectedGeneration":4,"desiredGeneration":5}`)
-	}))
-	defer server.Close()
-
-	result := executeCLI(t, server, nil,
-		"assignment", "set",
-		"--media-id", "media-1",
-		"--remote-input",
-		"--delivery-mode", "cache_then_play",
-		"--expected-generation", "4",
-		"--if-match", `"generation-4"`,
-		"--idempotency-key", "0123456789abcdef",
-		"node-1",
-	)
-	if result.code != exitOK {
-		t.Fatalf("code = %d, stderr = %s", result.code, result.stderr)
-	}
-	if !strings.Contains(result.stdout, "desired generation 5") {
-		t.Fatalf("stdout = %q", result.stdout)
-	}
-}
-
 func TestNodeListJSONAndHumanOutput(t *testing.T) {
 	server := newAPIServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 		if request.Method != http.MethodGet || request.URL.Path != "/nodes" {

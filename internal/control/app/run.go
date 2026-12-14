@@ -12,6 +12,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
 	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 	"github.com/selfdrivingjazz/cuelight/migrations"
 )
 
@@ -19,6 +20,8 @@ type Runtime struct {
 	Config    Config
 	Database  *sql.DB
 	Readiness *Readiness
+	// Reporter wraps background goroutines; nil when error reporting is off.
+	Reporter *errorreport.Reporter
 }
 
 type HandlerFactory func(Runtime) (http.Handler, error)
@@ -26,10 +29,12 @@ type HandlerFactory func(Runtime) (http.Handler, error)
 type Options struct {
 	Handler      HandlerFactory
 	ConfigureTLS func(*tls.Config) error
+	// Reporter receives HTTP handler panics; nil when error reporting is off.
+	Reporter *errorreport.Reporter
 }
 
 func Run(ctx context.Context, config Config, options Options) (resultErr error) {
-	slog.Info("cuelight-control starting", "version", buildinfo.Version, "commit", buildinfo.Commit, "listen", config.ListenAddress)
+	slog.Info("cuelight-control starting", "version", buildinfo.Version, "commit", buildinfo.Commit, "listen", config.ListenAddress, "error_reporting", config.ErrorReporting.Describe())
 	if err := config.Validate(); err != nil {
 		return err
 	}
@@ -66,7 +71,7 @@ func Run(ctx context.Context, config Config, options Options) (resultErr error) 
 		defer cancel()
 		return database.PingContext(probeCtx)
 	})
-	runtime := Runtime{Config: config, Database: database, Readiness: readiness}
+	runtime := Runtime{Config: config, Database: database, Readiness: readiness, Reporter: options.Reporter}
 	var product http.Handler
 	if options.Handler != nil {
 		product, err = options.Handler(runtime)
@@ -96,7 +101,7 @@ func Run(ctx context.Context, config Config, options Options) (resultErr error) 
 	}
 	tlsListener := tls.NewListener(listener, tlsConfig)
 	server := &http.Server{
-		Handler:           NewHandler(buildinfo.Version, readiness, product),
+		Handler:           options.Reporter.Middleware(errorreport.ComponentHTTP, NewHandler(buildinfo.Version, readiness, product)),
 		ReadHeaderTimeout: config.ReadHeaderTimeout,
 		IdleTimeout:       config.IdleTimeout,
 		MaxHeaderBytes:    config.MaxHeaderBytes,

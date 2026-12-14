@@ -281,7 +281,7 @@ func TestPostgresMigrationsRoundTrip(t *testing.T) {
 
 type fixedReleasePublisher struct{ envelope canonical.EnvelopeV1 }
 
-func (p fixedReleasePublisher) PublishTarget(context.Context, string, string, string, string) (canonical.EnvelopeV1, error) {
+func (p fixedReleasePublisher) PublishTarget(context.Context, string, string, string, string, string) (canonical.EnvelopeV1, error) {
 	return p.envelope, nil
 }
 

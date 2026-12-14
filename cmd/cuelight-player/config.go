@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
 	playerruntime "github.com/selfdrivingjazz/cuelight/internal/player/runtime"
 	"github.com/selfdrivingjazz/cuelight/internal/player/update"
@@ -54,6 +55,8 @@ type playerConfig struct {
 	UpdateMethod           string
 	// ApplianceStateDir holds appliance updates/ and health.json.
 	ApplianceStateDir string
+	// ErrorReporting is the opt-in CUELIGHT_PLAYER_ERROR_REPORTING* policy.
+	ErrorReporting errorreport.Policy
 }
 
 // updatesDir is where software updates are staged.
@@ -100,6 +103,9 @@ func loadConfig(lookup func(string) (string, bool)) (playerConfig, error) {
 			return playerConfig{}, err
 		}
 	}
+	if config.ErrorReporting, err = errorreport.LoadPolicy(lookup, "CUELIGHT_PLAYER_"); err != nil {
+		return playerConfig{}, err
+	}
 	if err := config.validate(); err != nil {
 		return playerConfig{}, err
 	}
@@ -143,8 +149,8 @@ func (c playerConfig) validate() error {
 	if len(c.AcceptedMediaTypes) == 0 {
 		return &configError{"CUELIGHT_PLAYER_ACCEPTED_MEDIA_TYPES", "must contain at least one media type"}
 	}
-	if c.PresentationMode != "automatic" && c.PresentationMode != release.PresentationMedia && c.PresentationMode != release.PresentationMediaSchedule && c.PresentationMode != release.PresentationWeb {
-		return &configError{"CUELIGHT_PLAYER_PRESENTATION_MODE", "must be automatic, media, media-schedule, or web"}
+	if c.PresentationMode != "automatic" && c.PresentationMode != release.PresentationMedia && c.PresentationMode != release.PresentationMediaSchedule && c.PresentationMode != release.PresentationWeb && c.PresentationMode != release.PresentationComposition {
+		return &configError{"CUELIGHT_PLAYER_PRESENTATION_MODE", "must be automatic, media, media-schedule, web, or composition"}
 	}
 	if c.Probation <= 0 || c.PollWait < 0 || c.ReconnectMinimum <= 0 || c.ReconnectMaximum < c.ReconnectMinimum || c.PartialGrace < 0 || c.StreamTTL <= c.Probation || c.MPVTimeout <= 0 || c.ChromiumTimeout <= 0 {
 		return &configError{"timing", "durations must be positive, reconnect max must be at least min, and stream TTL must exceed probation"}

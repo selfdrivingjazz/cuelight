@@ -47,7 +47,7 @@ func (s *Store) CurrentAssignment(ctx context.Context, nodeID string) (assignmen
 		return assignment.Assignment{}, false, err
 	}
 	return s.playerAssignment(ctx, s.q(ctx), `
-		SELECT id::text, node_id::text, COALESCE(media_id::text, ''), COALESCE(playlist_id::text, ''), release_id::text, release_digest, delivery_mode,
+		SELECT id::text, node_id::text, COALESCE(media_id::text, ''), COALESCE(playlist_id::text, ''), COALESCE(composition_id::text, ''), release_id::text, release_digest, delivery_mode,
 		       desired_generation - 1, desired_generation, remote_input, show_qr, created_by::text
 		FROM assignments
 		WHERE node_id = $1
@@ -106,7 +106,7 @@ func (s *Store) AssignedRelease(ctx context.Context, nodeID, releaseID string) (
 		return assignment.Assignment{}, false, err
 	}
 	return s.playerAssignment(ctx, s.q(ctx), `
-		SELECT id::text, node_id::text, COALESCE(media_id::text, ''), COALESCE(playlist_id::text, ''), release_id::text, release_digest, delivery_mode,
+		SELECT id::text, node_id::text, COALESCE(media_id::text, ''), COALESCE(playlist_id::text, ''), COALESCE(composition_id::text, ''), release_id::text, release_digest, delivery_mode,
 		       desired_generation - 1, desired_generation, remote_input, show_qr, created_by::text
 		FROM assignments
 		WHERE node_id = $1 AND release_id = $2
@@ -125,7 +125,7 @@ func (s *Store) requirePlayerNode(ctx context.Context, nodeID string) error {
 func (s *Store) playerAssignment(ctx context.Context, q queryer, query string, arguments ...any) (assignment.Assignment, bool, error) {
 	var value assignment.Assignment
 	err := q.QueryRowContext(ctx, query, arguments...).Scan(
-		&value.ID, &value.NodeID, &value.MediaID, &value.PlaylistID, &value.ReleaseID, &value.ReleaseDigest,
+		&value.ID, &value.NodeID, &value.MediaID, &value.PlaylistID, &value.CompositionID, &value.ReleaseID, &value.ReleaseDigest,
 		&value.DeliveryMode, &value.ExpectedGeneration, &value.DesiredGeneration, &value.RemoteInput, &value.ShowQR, &value.CreatedBy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return assignment.Assignment{}, false, nil
@@ -147,8 +147,10 @@ func (s *Store) LoadRelease(ctx context.Context, releaseID string) (canonical.En
 	return envelope, err
 }
 
-// AuthorizeArtifact permits artifacts only when they belong to one of the
-// five bounded release roles for this node and the durable artifact is ready.
+// AuthorizeArtifact permits artifacts that belong to one of the five bounded
+// release roles for this node, or that an unexpired placement bound to the
+// node's current assignment shows. Either way the durable artifact must be
+// ready.
 func (s *Store) AuthorizeArtifact(ctx context.Context, nodeID, digest string) (bool, error) {
 	var authorized bool
 	err := s.q(ctx).QueryRowContext(ctx, `
@@ -161,6 +163,16 @@ func (s *Store) AuthorizeArtifact(ctx context.Context, nodeID, digest string) (b
 			WHERE nra.node_id = $1
 			  AND ra.artifact_digest = $2
 			  AND nra.role IN ('desired', 'candidate', 'rendering', 'healthy', 'lkg')
+			  AND a.state = 'ready'
+		) OR EXISTS (
+			SELECT 1
+			FROM node_placements p
+			JOIN artifacts a ON a.digest = p.artifact_digest
+			WHERE p.node_id = $1
+			  AND p.artifact_digest = $2
+			  AND p.expires_at > now()
+			  AND p.assignment_id = (
+			    SELECT id FROM assignments WHERE node_id = $1 ORDER BY desired_generation DESC LIMIT 1)
 			  AND a.state = 'ready'
 		)`, nodeID, digest).Scan(&authorized)
 	if err != nil {

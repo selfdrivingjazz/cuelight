@@ -6,12 +6,16 @@ import type { Node, components } from "@cuelight/api-client";
 import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState, ErrorState, Facts, PageFrame, PageHeader, Pagination, SectionTabs, Skeleton, StatusBadge, TanStackDataTable } from "@cuelight/controller-ui";
 import { api, ApiRequestError, controllerBaseUrl, getApiToken, readApiResult } from "./api";
 import { useAuth } from "./auth";
-import { DeliveryField, NodeAssignmentComposer, fieldClass, type DeliveryChoice } from "./assignment";
+import { DeliveryField, NodeAssignmentComposer, TargetKindField, fieldClass, type DeliveryChoice, type TargetKind } from "./assignment";
+import { CompositionField } from "./components/CompositionField";
 import { MediaTargetField } from "./components/MediaPicker";
+import type { Composition } from "./composition-model";
+import { getComposition } from "./compositions";
+import { ZonesPanel } from "./screen-zones";
 import { NodePlaybackView, ScreenTile, nextNodeSelection, type FleetNodeVisual, type NodeCapture, type NodeReport, type PlaybackMetadata } from "./fleet-visual";
 import { getMedia, type Media } from "./media-library";
 import { useMediaThumbnail } from "./media-thumbnail";
-import { LoadingCard, QueryError, RouterLink, RoutePending, SearchBox, Toolbar, formatWhen, getNode, getNodeAssignment, getNodeCapabilities, getNodeStatus, getOptionalAssignment, hasScope, listNodeEvents, listNodes, queryKeys, shortId } from "./kit";
+import { LoadingCard, QueryError, RouterLink, RoutePending, SearchBox, Toolbar, formatWhen, getNode, getNodeAssignment, getNodeCapabilities, getNodeStatus, getOptionalAssignment, getRelease, hasScope, listNodeEvents, listNodes, queryKeys, shortId } from "./kit";
 import { ScreenSoftwareCard, SoftwareBadges, useNodeSoftware } from "./software";
 
 type ScreenshotFailureCode = "unsupported" | "failed" | "expired" | "timeout" | "cancelled" | "http";
@@ -202,6 +206,16 @@ async function resolveExpectedContent(nodeId: string): Promise<PlaybackMetadata 
       return { title: "Assigned media", subtitle: "Media details are unavailable." };
     }
   }
+  if (assignment.compositionId) {
+    try {
+      const { composition } = await getComposition(assignment.compositionId);
+      const presentation = assignment.releaseId ? (await getRelease(assignment.releaseId)).payload.presentation : undefined;
+      const layout = presentation?.kind === "composition" ? presentation.composition : undefined;
+      return { title: `Composition · ${composition.name}`, subtitle: layout ? `${layout.width}×${layout.height} · ${layout.layers.length} ${layout.layers.length === 1 ? "zone" : "zones"}` : "Assigned layout details are unavailable." };
+    } catch {
+      return { title: "Assigned composition", subtitle: "Composition details are unavailable." };
+    }
+  }
   if (assignment.playlistId) {
     try {
       const playlist = readApiResult(await api.GET("/playlists/{playlistId}", { params: { path: { playlistId: assignment.playlistId } } }));
@@ -250,31 +264,43 @@ export function ScreenWall({ nodes, selectedIds, onSelectedChange }: { nodes: re
 
 function BulkAssignmentComposer({ nodes, onClose }: { nodes: readonly Node[]; onClose: () => void }) {
   const client = useQueryClient();
+  const [targetKind, setTargetKind] = React.useState<TargetKind>("media");
   const [media, setMedia] = React.useState<components["schemas"]["Media"]>();
+  const [composition, setComposition] = React.useState<Composition>();
   const [deliveryMode, setDeliveryMode] = React.useState<DeliveryChoice>("");
+  const ready = targetKind === "media" ? Boolean(media) : Boolean(composition);
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!media) throw new Error("Choose content before assigning.");
+      const target = targetKind === "composition"
+        ? composition && { compositionId: composition.id }
+        : media && { mediaId: media.id, deliveryMode: media.kind === "web" || !deliveryMode ? undefined : deliveryMode };
+      if (!target) throw new Error("Choose content before assigning.");
       for (const node of nodes) {
         const current = await api.GET("/nodes/{nodeId}/assignment", { params: { path: { nodeId: node.id } } });
         const etag = current.response.headers.get("ETag") ?? "*";
         readApiResult(await api.PUT("/nodes/{nodeId}/assignment", {
           params: { path: { nodeId: node.id }, header: { "If-Match": etag, "Idempotency-Key": crypto.randomUUID() } },
           // Remote settings are omitted so each screen keeps its own.
-          body: { mediaId: media.id, deliveryMode: media.kind === "web" || !deliveryMode ? undefined : deliveryMode, expectedGeneration: node.desiredGeneration ?? 0 },
+          body: { ...target, expectedGeneration: node.desiredGeneration ?? 0 },
         }));
       }
     },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["controller", "node-assignment"] });
       void client.invalidateQueries({ queryKey: ["controller", "node-expected"] });
+      void client.invalidateQueries({ queryKey: ["controller", "node-placements"] });
       onClose();
     },
   });
-  return <Card className="border-primary/50"><CardHeader><CardTitle>Assign content to {nodes.length} {nodes.length === 1 ? "screen" : "screens"}</CardTitle></CardHeader><CardContent className="grid gap-4 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
-    <MediaTargetField label="Content" value={media?.id} onChange={setMedia} disabled={mutation.isPending} />
-    {media?.kind === "web" ? <span /> : <DeliveryField media={media} value={deliveryMode} onChange={setDeliveryMode} disabled={mutation.isPending} />}
-    <div className="flex gap-2"><Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !media}>{mutation.isPending ? "Assigning…" : "Assign"}</Button><Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Cancel</Button></div>
+  return <Card className="border-primary/50"><CardHeader><CardTitle>Assign content to {nodes.length} {nodes.length === 1 ? "screen" : "screens"}</CardTitle></CardHeader><CardContent className="space-y-4">
+    <TargetKindField value={targetKind} onChange={setTargetKind} disabled={mutation.isPending} />
+    <div className="grid gap-4 sm:grid-cols-[1fr_14rem_auto] sm:items-end">
+      {targetKind === "media"
+        ? <MediaTargetField label="Content" value={media?.id} onChange={setMedia} disabled={mutation.isPending} />
+        : <CompositionField value={composition?.id} onChange={setComposition} disabled={mutation.isPending} />}
+      {targetKind === "composition" || media?.kind === "web" ? <span /> : <DeliveryField media={media} value={deliveryMode} onChange={setDeliveryMode} disabled={mutation.isPending} />}
+      <div className="flex gap-2"><Button onClick={() => mutation.mutate()} disabled={mutation.isPending || !ready}>{mutation.isPending ? "Assigning…" : "Assign"}</Button><Button variant="ghost" onClick={onClose} disabled={mutation.isPending}>Cancel</Button></div>
+    </div>
     {mutation.isError && <p role="alert" className="text-sm text-destructive sm:col-span-full">{mutation.error.message}</p>}
   </CardContent></Card>;
 }
@@ -311,7 +337,7 @@ export function ScreensPage() {
   </PageFrame>;
 }
 
-export const screenTabs = [{ label: "Now playing", slug: "" }, { label: "Assignment", slug: "assignment" }, { label: "Remote", slug: "remote" }, { label: "Events", slug: "events" }, { label: "System", slug: "system" }] as const;
+export const screenTabs = [{ label: "Now playing", slug: "" }, { label: "Assignment", slug: "assignment" }, { label: "Zones", slug: "zones" }, { label: "Remote", slug: "remote" }, { label: "Events", slug: "events" }, { label: "System", slug: "system" }] as const;
 export type ScreenTab = typeof screenTabs[number]["slug"];
 
 export function ScreenDetailPage({ nodeId, tab }: { nodeId: string; tab: ScreenTab }) {
@@ -332,6 +358,7 @@ export function ScreenDetailPage({ nodeId, tab }: { nodeId: string; tab: ScreenT
     {tab === "assignment" && <AssignmentPanel node={detail} />}
     {tab === "remote" && <RemotePanel node={detail} />}
     {tab === "events" && <EventsPanel nodeId={nodeId} />}
+    {tab === "zones" && <ZonesPanel node={detail} />}
     {tab === "system" && <SystemPanel node={detail} />}
   </PageFrame>;
 }
@@ -352,8 +379,13 @@ function AssignmentPanel({ node }: { node: Node }) {
   return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
     <Card><CardHeader><CardTitle>Current assignment</CardTitle></CardHeader><CardContent>
       {assignment.isPending ? <Skeleton className="h-24 w-full" /> : assignment.isError ? <QueryError error={assignment.error} retry={() => void assignment.refetch()} /> : assignment.data ? <Facts items={[
-        { label: "Content", value: expected.data ? <span className="block min-w-0">{assignment.data.mediaId ? <Link className="block font-medium hover:text-primary" to="/library/media/$mediaId" params={{ mediaId: assignment.data.mediaId }}>{expected.data.title}</Link> : <span className="block font-medium">{expected.data.title}</span>}{expected.data.subtitle && <span className="block break-all text-xs text-muted-foreground">{expected.data.subtitle}</span>}</span> : "…", wide: true },
+        { label: "Content", value: expected.data ? <span className="block min-w-0">{assignment.data.mediaId
+          ? <Link className="block font-medium hover:text-primary" to="/library/media/$mediaId" params={{ mediaId: assignment.data.mediaId }}>{expected.data.title}</Link>
+          : assignment.data.compositionId
+            ? <Link className="block font-medium hover:text-primary" to="/library/compositions/$compositionId" params={{ compositionId: assignment.data.compositionId }}>{expected.data.title}</Link>
+            : <span className="block font-medium">{expected.data.title}</span>}{expected.data.subtitle && <span className="block break-all text-xs text-muted-foreground">{expected.data.subtitle}</span>}</span> : "…", wide: true },
         { label: "Delivery", value: assignment.data.deliveryMode === "cache_then_play" ? "Cache then play" : "Stream" },
+        ...(assignment.data.compositionId ? [{ label: "Zones", value: <Link className="text-primary hover:underline" to="/screens/$nodeId/zones" params={{ nodeId: node.id }}>Manage temporary content</Link> }] : []),
         { label: "Release", value: assignment.data.releaseId ? <Link className="text-primary hover:underline" to="/releases/$releaseId" params={{ releaseId: assignment.data.releaseId }}>{shortId(assignment.data.releaseId)}</Link> : "—" },
         { label: "Generation", value: assignment.data.desiredGeneration },
         { label: "Remote control", value: assignment.data.remoteInput ? "Allowed" : "Off" },

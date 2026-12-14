@@ -55,26 +55,54 @@ type TargetCatalog interface {
 	TargetPlaylist(context.Context, string) ([]PlaylistEntry, error)
 }
 
+// CompositionTarget is a composition in published form: media layer
+// defaults resolved to their original artifacts, listed once each.
+type CompositionTarget struct {
+	Presentation canonical.CompositionPresentation
+	Artifacts    []Artifact
+}
+
+// CompositionCatalog resolves an assignable composition. It reports
+// assignment.ErrTargetNotFound for unknown IDs.
+type CompositionCatalog interface {
+	TargetComposition(context.Context, string) (CompositionTarget, error)
+}
+
 // TargetPublisher turns an assignment target into a signed release: file
 // media become media presentations, web media web presentations (carrying the
-// media ID when the item has app access), and playlists media schedules.
+// media ID when the item has app access), playlists media schedules, and
+// compositions composition presentations.
 // Identical payloads reuse the existing release by digest.
 type TargetPublisher struct {
 	Media                  Service
 	Catalog                TargetCatalog
+	Compositions           CompositionCatalog
 	Releases               Repository
 	Signer                 Signer
 	MinimumProtocolVersion string
 	Now                    func() time.Time
 }
 
-func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID string) (canonical.EnvelopeV1, error) {
+func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string) (canonical.EnvelopeV1, error) {
 	mutation := Mutation{ActorID: actorID, IdempotencyKey: idempotencyKey}
 	if mutation.ActorID == "" || mutation.IdempotencyKey == "" {
 		return canonical.EnvelopeV1{}, ErrInvalidMutation
 	}
 	if p.Catalog == nil || p.Releases == nil || p.Signer == nil || p.MinimumProtocolVersion == "" {
 		return canonical.EnvelopeV1{}, errors.New("target release publisher is not configured")
+	}
+	if compositionID != "" {
+		if p.Compositions == nil {
+			return canonical.EnvelopeV1{}, errors.New("composition catalog is not configured")
+		}
+		result, err := p.publish(ctx, mutation, "composition:"+compositionID, func() (PreparedPublication, error) {
+			target, err := p.Compositions.TargetComposition(ctx, compositionID)
+			if err != nil {
+				return PreparedPublication{}, err
+			}
+			return p.prepareComposition(target)
+		})
+		return result.Envelope, err
 	}
 	if playlistID != "" {
 		result, err := p.publish(ctx, mutation, "playlist:"+playlistID, func() (PreparedPublication, error) {
@@ -108,6 +136,31 @@ func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotency
 		AllowedDeliveryMode: []string{DeliveryCacheThenPlay, DeliveryStream},
 	}})
 	return result.Envelope, err
+}
+
+// prepareComposition signs the composition with exactly the media artifacts
+// its layer defaults reference. The renderer requirement is the composition
+// feature alone; web layers are part of that feature.
+func (p TargetPublisher) prepareComposition(target CompositionTarget) (PreparedPublication, error) {
+	artifacts := make([]canonical.Artifact, 0, len(target.Artifacts))
+	for _, artifact := range target.Artifacts {
+		if err := validateArtifact("", artifact, Profile{AcceptedMediaTypes: canonical.CompositionMediaTypes}); err != nil {
+			return PreparedPublication{}, err
+		}
+		artifacts = append(artifacts, canonical.Artifact{Digest: artifact.Digest, Size: artifact.Size, MediaType: artifact.MediaType})
+	}
+	slices.SortFunc(artifacts, func(a, b canonical.Artifact) int { return strings.Compare(a.Digest, b.Digest) })
+	presentation := target.Presentation
+	if err := canonical.ValidateCompositionPresentation(presentation); err != nil {
+		return PreparedPublication{}, fmt.Errorf("%w: %v", media.ErrInvalidArgument, err)
+	}
+	return digestPayload(canonical.PayloadV1{
+		SchemaVersion:          canonical.SchemaVersion,
+		MinimumProtocolVersion: p.MinimumProtocolVersion,
+		Presentation:           canonical.Presentation{Kind: canonical.PresentationComposition, Composition: &presentation},
+		Artifacts:              artifacts,
+		RequiredFeatures:       []string{canonical.FeatureComposition},
+	})
 }
 
 func (p TargetPublisher) publish(ctx context.Context, mutation Mutation, request string, prepare func() (PreparedPublication, error)) (PublishResult, error) {

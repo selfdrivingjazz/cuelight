@@ -85,6 +85,28 @@ type AssignmentResult struct {
 	ETag        string
 	NotModified bool
 }
+
+// Placement is one temporary zone content override for a composition
+// assignment. ExpiresAt is absolute server time; nodes expire it locally.
+type Placement struct {
+	ID           string                     `json:"id"`
+	NodeID       string                     `json:"nodeId"`
+	AssignmentID string                     `json:"assignmentId"`
+	ZoneID       string                     `json:"zoneId"`
+	Content      release.CompositionContent `json:"content"`
+	CreatedBy    string                     `json:"createdBy"`
+	CreatedAt    string                     `json:"createdAt"`
+	ExpiresAt    string                     `json:"expiresAt"`
+}
+
+// PlacementSnapshot is the full set of active placements for the node's
+// active assignment. Revision is a node-local monotonic decimal string.
+type PlacementSnapshot struct {
+	Revision     string      `json:"revision"`
+	AssignmentID string      `json:"assignmentId"`
+	ServerTime   string      `json:"serverTime"`
+	Placements   []Placement `json:"placements"`
+}
 type RemoteSession struct {
 	ID        string    `json:"sessionId"`
 	Token     string    `json:"token,omitempty"`

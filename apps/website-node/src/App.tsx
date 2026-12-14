@@ -1,20 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import QRCode from "qrcode";
 import { BrowserNodeApi } from "./api";
 import { BrowserNodeController } from "./controller";
 import type { NodeSnapshot, RenderState } from "./controller";
+import type { Overlay } from "./placements";
 import { isWebItem, nextScheduleChange, scheduledItem } from "./presentation";
-import type { MediaItem, Presentation, ScheduleItem } from "./presentation";
+import type { CompositionView, ContentView, LayerView, MediaItem, Presentation, ScheduleItem } from "./presentation";
 import { LocalCredentialStorage } from "./storage";
 import type { ClaimStarted, RemoteEvent, RemoteSession } from "./types";
 
 type Report = (render: RenderState) => void;
-
-/** Injected by apps/node-android's WebView; absent in plain browsers. Update calls are absent in older shells. */
-declare global {
-  interface Window { CuelightAndroid?: { isAvailable(): boolean; injectInput(json: string): number; appVersion?: () => string; installUpdate?: (json: string) => boolean } }
-}
 
 export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserNodeController }) {
   const [controller] = useState(() => provided || new BrowserNodeController(new BrowserNodeApi(), new LocalCredentialStorage(), { userAgent: navigator.userAgent }));
@@ -37,12 +33,12 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
   useEffect(() => {
     const unlock = () => {
       requestFullscreen();
-      const video = videoRef.current;
-      if (video && video.dataset.wantSound === "true") {
+      const videos = Array.from(document.querySelectorAll<HTMLVideoElement>("video[data-want-sound=\"true\"]"));
+      for (const video of videos) {
         video.muted = false;
         void video.play().catch(() => undefined);
-        setSoundBlocked(false);
       }
+      if (videos.length > 0) setSoundBlocked(false);
     };
     window.addEventListener("keydown", unlock);
     window.addEventListener("pointerdown", unlock);
@@ -60,6 +56,7 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
         <PresentationView
           key={`${view.assignment.desiredGeneration}`}
           presentation={view.presentation}
+          overlays={snapshot.overlays}
           report={report}
           videoRef={videoRef}
           onSoundBlocked={setSoundBlocked}
@@ -104,8 +101,9 @@ function RemoteBadge({ session }: { session: RemoteSession }) {
   return <div className="remote-badge"><img src={qr} alt="Remote control QR code" /><span>Scan for remote</span></div>;
 }
 
-function PresentationView({ presentation, report, videoRef, onSoundBlocked }: {
+function PresentationView({ presentation, overlays, report, videoRef, onSoundBlocked }: {
   presentation: Presentation;
+  overlays: Overlay[];
   report: Report;
   videoRef: React.MutableRefObject<HTMLVideoElement | null>;
   onSoundBlocked: (blocked: boolean) => void;
@@ -113,7 +111,161 @@ function PresentationView({ presentation, report, videoRef, onSoundBlocked }: {
   if (presentation.kind === "media") return <MediaView item={presentation.item} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
   if (presentation.kind === "media-schedule") return <ScheduleView items={presentation.items} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
   if (presentation.kind === "web") return <WebView url={presentation.url} title={presentation.appAccess ? "Assigned app" : "Assigned website"} focus={presentation.appAccess} report={report} />;
+  if (presentation.kind === "composition") return <CompositionStage composition={presentation.composition} overlays={overlays} report={report} onSoundBlocked={onSoundBlocked} />;
   return <Message title="This screen can't show the assigned content" detail={presentation.reason} small={`Presentation: ${presentation.presentationKind}`} />;
+}
+
+/**
+ * Scales the logical canvas to fit the screen (letterboxed) and stacks its
+ * zones. Each zone's default content stays mounted under any placement, so a
+ * base page (e.g. Skylight) never reloads when placements come and go.
+ */
+function CompositionStage({ composition, overlays, report, onSoundBlocked }: { composition: CompositionView; overlays: Overlay[]; report: Report; onSoundBlocked: (blocked: boolean) => void }) {
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [frame, setFrame] = useState({ scale: 0, left: 0, top: 0 });
+
+  useLayoutEffect(() => {
+    const fit = () => {
+      const stage = stageRef.current;
+      if (!stage) return;
+      const scale = Math.min(stage.clientWidth / composition.width, stage.clientHeight / composition.height);
+      setFrame({ scale, left: (stage.clientWidth - composition.width * scale) / 2, top: (stage.clientHeight - composition.height * scale) / 2 });
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    window.addEventListener("orientationchange", fit);
+    return () => { window.removeEventListener("resize", fit); window.removeEventListener("orientationchange", fit); };
+  }, [composition.width, composition.height]);
+
+  // Focus entering a decorative frame (autofocus, window.focus) is handed back so remote keys keep their target.
+  useEffect(() => {
+    const guard = () => setTimeout(() => {
+      const active = document.activeElement;
+      if (active instanceof HTMLIFrameElement && active.getAttribute("data-decorative") === "true") active.blur();
+    }, 0);
+    window.addEventListener("blur", guard);
+    return () => window.removeEventListener("blur", guard);
+  }, []);
+
+  useEffect(() => { report({ state: "playing", width: composition.width, height: composition.height }); }, [composition]);
+
+  const overlayByZone = new Map<string, Overlay>();
+  for (const overlay of overlays) overlayByZone.set(overlay.zoneId, overlay);
+  return (
+    <div className="composition-stage" ref={stageRef}>
+      <div className="composition-canvas" style={{ width: composition.width, height: composition.height, transform: `translate(${frame.left}px, ${frame.top}px) scale(${frame.scale})` }}>
+        {composition.layers.map((layer) => (
+          <LayerBox key={layer.id} layer={layer} overlay={overlayByZone.get(layer.id) || null} report={report} onSoundBlocked={onSoundBlocked} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** One clipped zone: its default content (if any) with the active placement stacked above it. Empty zones are transparent. */
+function LayerBox({ layer, overlay, report, onSoundBlocked }: { layer: LayerView; overlay: Overlay | null; report: Report; onSoundBlocked: (blocked: boolean) => void }) {
+  const decorative = !layer.interactive;
+  return (
+    <div className={decorative ? "layer decorative" : "layer"} style={{ left: layer.x, top: layer.y, width: layer.width, height: layer.height, zIndex: layer.zIndex }}>
+      {layer.content && (
+        <LayerContent
+          key="default"
+          content={layer.content}
+          title={layer.name}
+          decorative={decorative}
+          covered={overlay !== null}
+          onSoundBlocked={onSoundBlocked}
+          onError={(message) => report({ state: "off_air", itemId: layer.id, error: message })}
+        />
+      )}
+      {overlay && (
+        <div key={`placement-${overlay.id}`} className="layer-overlay">
+          <LayerContent content={overlay.content} title={layer.name} decorative covered={false} onSoundBlocked={onSoundBlocked} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * A placement replaces its zone: covered default content is hidden (and its
+ * video muted) but stays mounted, so expiry reveals it without a reload. A
+ * covered cross-origin page cannot be muted from here; it keeps playing unseen.
+ */
+function LayerContent({ content, title, decorative, covered, onSoundBlocked, onError }: { content: ContentView; title: string; decorative: boolean; covered: boolean; onSoundBlocked: (blocked: boolean) => void; onError?: (message: string) => void }) {
+  const visibility = covered ? "hidden" : undefined;
+  if (content.kind === "text") {
+    // Plain text child: React escapes it, nothing is parsed as markup.
+    return <div className="layer-fill layer-text" style={{ color: content.color, backgroundColor: content.background, fontSize: content.fontSize, visibility }}>{content.text}</div>;
+  }
+  if (content.kind === "web") {
+    return (
+      <iframe
+        className="layer-fill"
+        src={content.url}
+        title={title}
+        style={{ backgroundColor: content.background, visibility }}
+        tabIndex={decorative ? -1 : undefined}
+        data-decorative={decorative ? "true" : undefined}
+        sandbox={decorative ? "allow-scripts allow-same-origin allow-forms" : undefined}
+        allow={decorative ? "autoplay; encrypted-media" : "autoplay; fullscreen; encrypted-media"}
+        referrerPolicy="no-referrer"
+      />
+    );
+  }
+  const style: CSSProperties = { objectFit: content.fit === "fill" ? "cover" : "contain", backgroundColor: content.background, visibility };
+  if (content.element === "image") {
+    return <img className="layer-fill" style={style} src={content.url} alt="" draggable={false} onError={() => { if (onError) onError("image failed to load"); }} />;
+  }
+  return <LayerVideo content={content} style={style} covered={covered} onSoundBlocked={onSoundBlocked} onError={onError} />;
+}
+
+function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { content: Extract<ContentView, { kind: "media" }>; style: CSSProperties; covered: boolean; onSoundBlocked: (blocked: boolean) => void; onError?: (message: string) => void }) {
+  const ref = useRef<HTMLVideoElement | null>(null);
+  const wasCovered = useRef(covered);
+  const wantSound = !content.muted && !covered;
+
+  // Mute while a placement covers the zone; restore sound when it is revealed again.
+  useEffect(() => {
+    const video = ref.current;
+    if (!video || wasCovered.current === covered) return;
+    wasCovered.current = covered;
+    if (covered) { video.muted = true; return; }
+    if (content.muted) return;
+    video.muted = false;
+    void video.play().catch(() => {
+      video.muted = true;
+      onSoundBlocked(true);
+      void video.play().catch(() => undefined);
+    });
+  }, [covered]);
+
+  return (
+    <video
+      ref={ref}
+      className="layer-fill"
+      style={style}
+      src={content.url}
+      autoPlay
+      loop
+      muted={!wantSound}
+      playsInline
+      preload="auto"
+      tabIndex={-1}
+      data-want-sound={wantSound ? "true" : undefined}
+      onCanPlay={(event) => {
+        const video = event.currentTarget;
+        if (!video.paused) return;
+        video.play().catch(() => {
+          // Autoplay with sound is commonly blocked until a gesture: play muted.
+          video.muted = true;
+          if (wantSound) onSoundBlocked(true);
+          void video.play().catch(() => { if (onError) onError("autoplay blocked"); });
+        });
+      }}
+      onError={() => { if (onError) onError("video failed to load or decode"); }}
+    />
+  );
 }
 
 function ScheduleView({ items, report, videoRef, onSoundBlocked }: { items: ScheduleItem[]; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
@@ -181,11 +333,12 @@ function WebView({ url, title, focus = false, report }: { url: string; title: st
 function handleRemoteEvent(event: RemoteEvent, snapshot: NodeSnapshot, video: HTMLVideoElement | null): void {
   const view = snapshot.view;
   if (view.phase !== "presenting") return;
-  if (view.presentation.kind === "web") {
+  if (view.presentation.kind === "web" || view.presentation.kind === "composition") {
     // App access pages poll the remote session themselves.
-    if (view.presentation.appAccess) return;
+    if (view.presentation.kind === "web" && view.presentation.appAccess) return;
     // Cross-origin frames cannot receive synthetic input from this page. The
     // Android shell exposes a native injector; plain browsers drop the event.
+    // In a composition only the base layer takes input: decorative zones ignore pointers.
     const bridge = window.CuelightAndroid;
     if (bridge && bridge.isAvailable()) bridge.injectInput(JSON.stringify({ events: [event] }));
     return;

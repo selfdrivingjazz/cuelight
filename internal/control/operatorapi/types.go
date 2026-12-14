@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/compositions"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/page"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
@@ -71,6 +72,7 @@ type Assignment struct {
 	NodeID             string `json:"nodeId"`
 	MediaID            string `json:"mediaId,omitempty"`
 	PlaylistID         string `json:"playlistId,omitempty"`
+	CompositionID      string `json:"compositionId,omitempty"`
 	ReleaseID          string `json:"releaseId"`
 	ReleaseDigest      string `json:"releaseDigest"`
 	DeliveryMode       string `json:"deliveryMode"`
@@ -80,12 +82,13 @@ type Assignment struct {
 	ShowQR             bool   `json:"showQr"`
 }
 
-// AssignmentInput targets exactly one media item or playlist; the server
-// publishes or reuses the release that presents it. Omitted RemoteInput and
-// ShowQR keep the node's current assignment values.
+// AssignmentInput targets exactly one media item, playlist, or composition;
+// the server publishes or reuses the release that presents it. Omitted
+// RemoteInput and ShowQR keep the node's current assignment values.
 type AssignmentInput struct {
 	MediaID            string `json:"mediaId,omitempty"`
 	PlaylistID         string `json:"playlistId,omitempty"`
+	CompositionID      string `json:"compositionId,omitempty"`
 	DeliveryMode       string `json:"deliveryMode,omitempty"`
 	ExpectedGeneration int64  `json:"expectedGeneration"`
 	RemoteInput        *bool  `json:"remoteInput,omitempty"`
@@ -209,7 +212,7 @@ func (a ScopeAuthorizer) Authorize(actor auth.Actor, action, resourceType, resou
 		return ErrInvalidRequest
 	}
 	switch resourceType {
-	case "node", "upload", "asset", "media", "release", "token", "enrollment-token", "operator", "assignment", "assignments", "playlist", "profile":
+	case "node", "upload", "asset", "media", "release", "token", "enrollment-token", "operator", "assignment", "assignments", "playlist", "profile", "composition":
 	default:
 		return fmt.Errorf("%w: unknown resource %q", ErrForbidden, resourceType)
 	}
@@ -314,11 +317,14 @@ type Dependencies struct {
 	AssignmentPages AssignmentPageService
 	ReleasePages    ReleasePageService
 	Playlists       playlist.Repository
-	MaxJSONBytes    int64
-	MaxChunkBytes   int64
-	Idempotency     *IdempotencyCache
-	Profiles        ProfileService
-	JoinLinks       JoinLinks
+	Compositions    compositions.Repository
+	// Placements serves zone placements and placement tokens.
+	Placements    PlacementService
+	MaxJSONBytes  int64
+	MaxChunkBytes int64
+	Idempotency   *IdempotencyCache
+	Profiles      ProfileService
+	JoinLinks     JoinLinks
 	// NetworkTrust admits token-less operator requests from trusted peers.
 	NetworkTrust NetworkTrust
 }

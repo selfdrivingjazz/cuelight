@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 )
 
 const (
@@ -74,6 +76,9 @@ type Config struct {
 	// TrustedNetworks admits operator requests without a token when the TCP
 	// peer address is inside one of these prefixes; empty disables it.
 	TrustedNetworks []netip.Prefix
+	// ErrorReporting is the installation's opt-in error-reporting choice
+	// (CUELIGHT_CONTROL_ERROR_REPORTING*); off unless explicitly enabled.
+	ErrorReporting errorreport.Policy
 }
 
 type ConfigError struct {
@@ -179,6 +184,9 @@ func LoadConfig(lookup func(string) (string, bool)) (Config, error) {
 			return Config{}, &ConfigError{Field: "CUELIGHT_CONTROL_TRUSTED_NETWORKS", Reason: fmt.Sprintf("%q is not a CIDR prefix (e.g. 10.0.0.0/8 or fd00::/8)", value)}
 		}
 		config.TrustedNetworks = append(config.TrustedNetworks, prefix.Masked())
+	}
+	if config.ErrorReporting, err = errorreport.LoadPolicy(lookup, "CUELIGHT_CONTROL_"); err != nil {
+		return Config{}, err
 	}
 	if err := config.Validate(); err != nil {
 		return Config{}, err

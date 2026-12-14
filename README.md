@@ -42,7 +42,8 @@ init` generates everything else once:
 ```sh
 cuelight-control init --dir DIR --hostname NAME [--hostname …] [--ip ADDR …] \
   --public-url https://NAME:8443 [--network-name "Name"] [--database-url postgres://…] \
-  [--listen :8443] [--tls-cert chain.pem --tls-key key.pem] [--trusted-network CIDR …]
+  [--listen :8443] [--tls-cert chain.pem --tls-key key.pem] [--trusted-network CIDR …] \
+  [--error-reporting off|on --error-reporting-endpoint URL]
 ```
 
 It writes `DIR/cuelight-control.env` (every `CUELIGHT_CONTROL_*` path), the node-client CA
@@ -60,13 +61,14 @@ browser-node TV needs a publicly trusted certificate (`--tls-cert`).
 Start with `set -a; . DIR/cuelight-control.env; set +a; cuelight-control serve`, then mint
 the first operator token with `cuelight-control admin token create --scopes …` (same
 environment; prints the secret once) and paste it into the controller at `/` — or skip
-tokens on a private network (see "Operator access").
+tokens on a private network (see "Operator access"). The env file records
+`CUELIGHT_CONTROL_ERROR_REPORTING=off` unless you opted in; see "Error reporting".
 
 **Docker Compose** (PostgreSQL 17 + control, built from this checkout):
 
 ```sh
 cd deploy/compose
-cp .env.example .env    # set POSTGRES_PASSWORD, CUELIGHT_HOSTNAME, CUELIGHT_IPS, CUELIGHT_PORT
+cp .env.example .env    # set POSTGRES_PASSWORD, CUELIGHT_HOSTNAME, CUELIGHT_IPS, CUELIGHT_PORT (CUELIGHT_ERROR_REPORTING stays off unless you choose)
 docker compose up -d --build --wait
 docker compose run --rm admin-token
 docker compose cp control:/var/lib/cuelight-control/tls/server-root.pem .
@@ -266,6 +268,118 @@ operator token with `media_read` (plus `media_write` to create its web media ite
 Cuelight Cable, the cable-TV guide, now lives in `projects/cuelight-cable` as an
 example app built on this contract.
 
+## Compositions and temporary zones
+
+**Library → Compositions** creates a reusable logical canvas with 1–16 named
+layers. Each layer has a rectangle, stacking order, and optional default text,
+web page, or library image/video. Empty layers are transparent; overlapping
+rectangles are overlays, non-overlapping rectangles are zones. The editor offers
+a full-screen page plus bottom-banner template and a numeric layout preview.
+
+Assign by `compositionId` in the screen's content picker, a profile, or
+`PUT /api/v1/nodes/{id}/assignment` (exactly one of `mediaId`, `playlistId`, or
+`compositionId`). Control publishes an immutable signed `composition` release.
+Saving a definition does not change an already-assigned screen: assign it again
+to publish the new layout. The screen's **Zones** tab uses its assigned release,
+not the latest edited definition.
+
+```sh
+cuelight composition create --file layout.json
+cuelight composition list
+cuelight composition show COMPOSITION_ID
+cuelight play --composition COMPOSITION_ID NODE_ID
+```
+
+The layout JSON has `name`, optional `description`, integer `width`/`height`
+(1–7680), and `layers`. A layer has `id`, `name`, `x`, `y`, `width`, `height`,
+integer `zIndex`, optional `content`, `allowPlacements`, `allowedKinds`, and
+`maxTtlSeconds`. Layer rectangles must stay inside the canvas. Content is
+`{kind:"text",text}`, `{kind:"web",url}`, or `{kind:"media",mediaId}`; optional
+literal `color`/`background`, `fontSize`, `fit`, and `muted` control presentation.
+Text is never HTML. Media uses JPEG, PNG, WebP, or MP4 originals. The OpenAPI
+schema describes bounds and content-specific fields.
+
+### Temporary placements
+
+Enable **Accept temporary content** on a zone and choose its allowed types and
+maximum duration. Operators post content or clear it from **Screen → Zones**.
+The base stays mounted while placement state arrives through a separate
+authenticated long poll; placement writes do not republish a release or advance
+the assignment generation. Desktop web zones have isolated persistent browser
+storage, separate from ordinary web outputs and other zones.
+
+```http
+POST /api/v1/nodes/{nodeId}/zones/banner/placements
+Authorization: Bearer <restricted-placement-token>
+Idempotency-Key: <unique-operation-key>
+Content-Type: application/json
+
+{"content":{"kind":"text","text":"Dinner starts in ten minutes"},"ttlSeconds":120}
+```
+
+The response includes `id`, `assignmentId`, `zoneId`, and absolute `expiresAt`.
+There is one current placement per zone: the newest accepted post permanently
+supersedes the previous one, with no queue or later resurrection. Expiry reveals
+the default content without reloading it. Players expire placements locally even
+offline; unexpired state survives a control restart. Reassignment ends placements.
+`DELETE /nodes/{id}/placements/{placementId}` clears that exact placement (404 if
+already superseded or expired), never its successor. Operator-only
+`DELETE /nodes/{id}/placements` clears all. Both mutations require an
+`Idempotency-Key`. `GET /nodes/{id}/placements` returns the current snapshot.
+
+```sh
+cuelight placement post --zone banner --ttl 120 --text "Dinner starts in ten minutes" NODE_ID
+cuelight placement list NODE_ID
+cuelight placement clear --id PLACEMENT_ID NODE_ID
+cuelight placement clear --all NODE_ID
+```
+
+### Agent credentials
+
+**Screen → Zones → Agent credentials** issues a one-time secret confined to
+that screen, selected zone IDs, content types, maximum placement duration, and
+credential expiry. Definitions need `media_read`/`media_write`; operator placement
+management needs `assignment_read`/`assignment_write`. Credential issuance also
+accepts `security_admin`. Placement credentials have only `placement_write` and
+cannot reassign screens, edit layouts, create credentials, or use other operator
+APIs. Their placement reads are filtered to their granted zones.
+
+```sh
+cuelight placement token --zones banner --kinds text --max-ttl 120 --expires-in 3600 NODE_ID
+cuelight placement tokens NODE_ID
+cuelight placement revoke-token --id TOKEN_ID NODE_ID
+```
+
+API equivalents are `POST`/`GET /nodes/{id}/placement-tokens` and
+`DELETE /nodes/{id}/placement-tokens/{tokenId}`. Only issuance returns the secret;
+revocation prevents future writes. Clear an existing placement separately or let
+its TTL expire. A placement cannot outlast the credential that posted it.
+
+### TV and app compatibility
+
+Browser nodes (including Fire TV Silk) and the Android TV/Google TV/Fire TV shell
+render compositions; desktop nodes use native Chromium views. mpv-only/appliance
+nodes reject the `composition` capability. All scale the logical canvas uniformly
+to fit the display. Desktop captures include every composed layer; browser nodes
+still cannot capture arbitrary cross-origin pages themselves.
+
+Script-capable web placements additionally require `web-placements`. Ordinary
+browsers and the isolated Android bridge advertise it; older Android shells do
+not, so control rejects web placements and web-enabled agent credentials with
+409 until the APK is upgraded. Text and media placements remain available there.
+Decorative browser web layers are sandboxed without top navigation, popups, or
+dialogs. Operator-selected base pages remain trusted content.
+Native composition views use isolated sessions and deny web/device permission
+requests, including camera, location, and notifications. Posting a web zone does
+not grant device access.
+
+For Skylight, use `https://skylight.edgecity.live/stream`, not its signed-in root
+page. Browser/WebView embedding needs Skylight's deployment to allow the exact
+composition host and every enclosing ancestor via its frame policy. The separate
+Skylight change provides `SKYLIGHT_STREAM_EMBED_ORIGINS`; CueLight cannot override
+those headers. Native desktop web layers are top-level views and do not need an
+iframe grant. Skylight still requires working WebGL on the actual TV/player.
+
 ## Browser and smart-TV nodes
 
 Any modern browser can be a node: control serves the `apps/website-node` build embedded
@@ -296,6 +410,7 @@ The screen wake lock is used where the browser supports it.
 | `media`, `media-schedule` | `<video>`/`<img>`; formats depend on the browser's codecs |
 | `web` | iframe; sites that send `X-Frame-Options`/`frame-ancestors` stay blank |
 | app-access `web` | iframe with `#cuelight-token=…`; the page handles remote events itself |
+| `composition` | Persistent clipped layers with independent expiring text, media, and web placements |
 
 Remote input: media keys (Enter/Space, volume, mute) control playback. A plain
 browser can't send input into a cross-origin iframe, so `web` presentations ignore
@@ -410,6 +525,60 @@ release newer than the server itself.
 **Get the app.** `/updates/{version}/{name}` serves the artifacts of imported releases
 without authentication, so the Software page's download links (macOS, Windows, Linux,
 Android) work on a LAN with no internet access.
+
+## Error reporting
+
+Optional and **off by default**. Cuelight runs fully offline with no account, has no
+built-in collector or project-owned reporting destination, and includes no usage analytics
+in control, the controller, players, or browser nodes. An installation can explicitly
+choose to send privacy-bounded error and panic reports to an OpenTelemetry collector
+(OTLP/HTTP, e.g. Grafana Alloy, an OpenTelemetry Collector, or Grafana Cloud's OTLP
+gateway):
+
+| Variable (control: `CUELIGHT_CONTROL_…`, screen: `CUELIGHT_PLAYER_…`) | Meaning |
+| --- | --- |
+| `…ERROR_REPORTING` | `off` (default, also when unset) or `on` |
+| `…ERROR_REPORTING_ENDPOINT` | Collector OTLP/HTTP base URL; reports are POSTed to `<URL>/v1/logs`. Required for `on` (startup fails with a configuration error otherwise). No credentials, query, or fragment in the URL. |
+| `…ERROR_REPORTING_HEADERS` | Optional credentials in `OTEL_EXPORTER_OTLP_HEADERS` format, e.g. `Authorization=Basic%20BASE64`. Requires `https://` unless the collector is on loopback. Never printed. |
+| `DO_NOT_TRACK=1` | Forces reporting off for that process, whatever the settings above say. |
+
+- **Control**: `init --error-reporting on --error-reporting-endpoint URL`, or edit
+  `DIR/cuelight-control.env` and restart. Compose: set `CUELIGHT_ERROR_REPORTING`,
+  `CUELIGHT_ERROR_REPORTING_ENDPOINT`, `CUELIGHT_ERROR_REPORTING_HEADERS` in `.env`, then
+  `docker compose up -d` (they replace the env file's choice).
+- **Appliance screen**: add the `CUELIGHT_PLAYER_ERROR_REPORTING*` lines to
+  `/etc/cuelight/minimal-node.env` and `systemctl restart cuelight-minimal-node`. The
+  desktop app's player inherits the environment the app was started with.
+- **Revoke** by setting `…ERROR_REPORTING=off` (endpoint and headers are then ignored) and
+  restarting. `cuelight-control error-reporting status` / `cuelight-player error-reporting
+  status` (with the service's environment loaded) prints the effective choice with
+  credentials redacted; `… error-reporting test` sends one test record and reports whether
+  the collector accepted it. A request already in flight can finish before shutdown;
+  disabling does not erase reports already received.
+
+A report is one OTLP log record with `service.name`, `service.version`, `os.type`,
+`host.arch`, `error.type` (a fixed category such as `network`, `timeout`, `tls`,
+`database`, `io.not_found`, `panic`, `other`), `app.diagnostics.kind` (`error`, `panic`,
+`test`), `app.component`, and `app.operation` (fixed names). Panics add `exception.type`
+(the Go type of the panic value) and `exception.stacktrace` (up to 32 `function:line`
+frames). Not included in the log payload: error or panic messages, media or library
+content, file paths, URLs, IP addresses, hostnames, tokens, node/user/installation IDs.
+The chosen collector still sees transport metadata such as source IP and any
+authentication headers you configure. Its operator controls retention and deletion.
+
+What is covered: control's `serve` failures (exit 1), panics in the main serve path, HTTP
+handlers, the release feed, web capture, and thumbnail backfill; the player's fatal run
+error, and panics in its reconciler, update manager, desktop output watcher, and stream
+proxy. Other goroutines (renderer schedules, per-request helpers), Go runtime fatal errors
+(out of memory, concurrent map writes, deadlock), and external kills (`SIGKILL`, OOM killer,
+power loss) are **not** captured; the journal still has them. Configuration errors at
+startup (exit 2) are not reported. Reporting never changes behaviour: panics are re-raised
+with the original value and stack, exit codes stay the same, and a slow or failing
+collector is logged as a warning only. Limits: 3 s per request (2 s connect), no redirects
+followed, at most 2 reports in flight, at most 10 per rolling hour (persisted in
+`error-reporting.rate` next to control's `cas/` or the player's state file, so crash loops
+cannot flood the collector), at most 16 KiB per report; extra reports are dropped, never
+queued.
 
 ## License
 

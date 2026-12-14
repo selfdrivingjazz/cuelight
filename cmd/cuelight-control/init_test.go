@@ -100,6 +100,64 @@ func TestInitRejectsMalformedTrustedNetwork(t *testing.T) {
 	}
 }
 
+func TestInitWritesErrorReportingExplicitlyOffByDefault(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "control")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"init", "--dir", dir, "--hostname", "cuelight.lan", "--database-url", "postgres://u:p@db:5432/cuelight"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("init exit %d: %s", code, stderr.String())
+	}
+	env := readEnvFile(t, filepath.Join(dir, envFileName))
+	if env["CUELIGHT_CONTROL_ERROR_REPORTING"] != "off" {
+		t.Fatalf("generated env lacks an explicit off choice: %v", env)
+	}
+	if _, ok := env["CUELIGHT_CONTROL_ERROR_REPORTING_ENDPOINT"]; ok {
+		t.Fatal("default init configured an error-reporting destination")
+	}
+	if !strings.Contains(stdout.String(), "Error reporting: off") {
+		t.Fatalf("init output does not disclose the choice: %s", stdout.String())
+	}
+	config, err := app.LoadConfig(func(name string) (string, bool) { value, ok := env[name]; return value, ok })
+	if err != nil || config.ErrorReporting.Enabled {
+		t.Fatalf("config %+v err %v; want reporting off", config.ErrorReporting, err)
+	}
+}
+
+func TestInitErrorReportingOptInRequiresEndpoint(t *testing.T) {
+	for _, args := range [][]string{
+		{"--error-reporting", "on"},
+		{"--error-reporting-endpoint", "https://collector.lan:4318"},
+		{"--error-reporting", "maybe"},
+		{"--error-reporting", "on", "--error-reporting-endpoint", "https://user:pw@collector.lan:4318"},
+	} {
+		dir := filepath.Join(t.TempDir(), "control")
+		var stderr bytes.Buffer
+		if code := run(t.Context(), append([]string{"init", "--dir", dir, "--hostname", "cuelight.lan"}, args...), nil, &bytes.Buffer{}, &stderr); code != 2 || !strings.Contains(stderr.String(), "--error-reporting") || strings.Contains(stderr.String(), "pw@") {
+			t.Fatalf("%v: exit %d stderr %q; want usage error", args, code, stderr.String())
+		}
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Fatalf("%v: init wrote %s despite refusal", args, dir)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "control")
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"init", "--dir", dir, "--hostname", "cuelight.lan", "--database-url", "postgres://u:p@db:5432/cuelight", "--error-reporting", "on", "--error-reporting-endpoint", "https://collector.lan:4318/otlp"}, nil, &stdout, &stderr); code != 0 {
+		t.Fatalf("opt-in init exit %d: %s", code, stderr.String())
+	}
+	env := readEnvFile(t, filepath.Join(dir, envFileName))
+	config, err := app.LoadConfig(func(name string) (string, bool) { value, ok := env[name]; return value, ok })
+	if err != nil || !config.ErrorReporting.Enabled || config.ErrorReporting.Target() != "https://collector.lan:4318/otlp/v1/logs" {
+		t.Fatalf("config %+v err %v", config.ErrorReporting, err)
+	}
+	if !strings.Contains(stdout.String(), "Error reporting: on, to https://collector.lan:4318/otlp/v1/logs") {
+		t.Fatalf("init output = %s", stdout.String())
+	}
+	// Revoking is a one-line change; the kept endpoint is then ignored.
+	env["CUELIGHT_CONTROL_ERROR_REPORTING"] = "off"
+	if config, err = app.LoadConfig(func(name string) (string, bool) { value, ok := env[name]; return value, ok }); err != nil || config.ErrorReporting.Enabled {
+		t.Fatalf("revoked config %+v err %v", config.ErrorReporting, err)
+	}
+}
+
 func TestInitReferencesExternalTLSWithoutGeneratingIt(t *testing.T) {
 	source := t.TempDir()
 	if code := run(t.Context(), []string{"init", "--dir", source, "--hostname", "example.ts.net"}, nil, &bytes.Buffer{}, &bytes.Buffer{}); code != 0 {

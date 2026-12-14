@@ -126,12 +126,13 @@ type Asset struct {
 	Artifact Artifact `json:"artifact"`
 }
 
-// AssignmentInput targets exactly one media item or playlist; control
-// publishes or reuses the release that presents it. Nil RemoteInput and ShowQR
+// AssignmentInput targets exactly one media item, playlist, or composition;
+// control publishes or reuses the release that presents it. Nil RemoteInput and ShowQR
 // keep the node's current settings.
 type AssignmentInput struct {
 	MediaID            string `json:"mediaId,omitempty"`
 	PlaylistID         string `json:"playlistId,omitempty"`
+	CompositionID      string `json:"compositionId,omitempty"`
 	DeliveryMode       string `json:"deliveryMode,omitempty"`
 	ExpectedGeneration int64  `json:"expectedGeneration"`
 	RemoteInput        *bool  `json:"remoteInput,omitempty"`

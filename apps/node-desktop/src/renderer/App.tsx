@@ -61,7 +61,7 @@ export function App() {
           <p className="eyebrow">PREFERENCES</p>
           <label className="check"><input type="checkbox" checked={status.preferences.fullScreen} onChange={(event) => updatePreferences({ fullScreen: event.currentTarget.checked })} />Full-screen output</label>
           <label className="check"><input type="checkbox" checked={status.preferences.launchAtLogin} onChange={(event) => updatePreferences({ launchAtLogin: event.currentTarget.checked })} />Open Cuelight at login (started networks resume)</label>
-          <label>Presentation mode<select value={status.preferences.presentationMode} onChange={(event) => updatePreferences({ presentationMode: event.currentTarget.value as DesktopPreferences["presentationMode"] })}><option value="automatic">Automatic</option><option value="media">Media</option><option value="media-schedule">Media schedule</option><option value="web">Web</option></select></label>
+          <label>Presentation mode<select value={status.preferences.presentationMode} onChange={(event) => updatePreferences({ presentationMode: event.currentTarget.value as DesktopPreferences["presentationMode"] })}><option value="automatic">Automatic</option><option value="media">Media</option><option value="media-schedule">Media schedule</option><option value="web">Web</option><option value="composition">Composition</option></select></label>
           <div className="actions"><button disabled={onAir.length === 0} onClick={() => void perform("Showing", () => window.cuelightNode.showOutput())}>Show output</button></div>
         </div>
       </section>

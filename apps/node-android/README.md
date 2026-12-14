@@ -18,6 +18,15 @@ by the control server) in a full-screen kiosk WebView.
   else `https`), browser node path (default `/node/` — must match where control serves
   website-node) and an optional server root CA SHA-256 pin. QR scanning is not implemented.
 - Main-frame load errors retry every 5 s.
+- Compositions use the same browser renderer: persistent base pages with independently
+  expiring text, media, and web zones. Install the matching control/web build before
+  this APK so the node-page bridge adapter is available.
+
+For Android TV, Google TV, or Fire TV, install the APK, enter the control server
+URL in setup, then pair the displayed code in the controller. A Fire TV running
+Silk instead can open the controller's `/node/` page directly. Both paths obey
+website iframe restrictions; Skylight `/stream` needs its deployment to permit
+the CueLight origin, and the device must support Skylight's WebGL renderer.
 
 ## TLS to the control server
 
@@ -68,7 +77,24 @@ Each step is reported to the page as
 
 ## JS bridge: `window.CuelightAndroid`
 
-Injected into every page the WebView loads (the node page is the only page it loads):
+The trusted top-level node page creates this wrapper. The raw Java interface is
+`CuelightAndroidNative`: Android exposes it to all frames, but every method
+requires a random 256-bit capability held only by the node document. It travels
+in the main URL fragment (not HTTP requests or referrers), is retained for page
+reloads, and changes when the activity/configuration is recreated. Calls are
+accepted only while the configured node page is active. Main-frame navigation
+outside that page is blocked; assigned websites stay in their iframe zones.
+
+Cross-origin web zones cannot read the parent capability or obtain its privileged
+wrapper. Decorative frames are additionally sandboxed without top navigation,
+popups, or modal dialogs. Same-origin content at the control origin is trusted,
+as with the controller's other uploaded web content.
+
+Legacy APKs exposed `CuelightAndroid` directly to every frame. The browser node
+does not advertise `web-placements` on those shells: control returns 409 for web
+placements or web-enabled placement credentials until the APK is upgraded.
+Text and image/video placements still work. Do not treat operator-assigned web
+pages on a legacy shell as untrusted content.
 
 | method | |
 | --- | --- |
@@ -84,6 +110,13 @@ For `web`-kind presentations the browser node, when `window.CuelightAndroid` exi
 forwards polled remote events to `injectInput` instead of handling them in JS — except
 for app access pages (web media with `appAccess`), which the node opens with an app token
 in the URL fragment and which poll `/app/remote/events` themselves (no native injection).
+
+Verified for the composition change on an Android 15 emulator at 1920×1080:
+scoped agent posts, literal text, media and web placements, replacement,
+local expiry while offline, an unchanged base iframe/document, credential
+revocation, and cross-origin frame attempts to call the native interface with
+a forged capability (rejected). This is emulator evidence, not Fire TV hardware
+or a guarantee that a particular TV can run Skylight's graphics.
 
 ## Toolchain setup (user-local, no sudo)
 

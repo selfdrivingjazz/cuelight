@@ -28,6 +28,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/errorreport"
 )
 
 const (
@@ -64,7 +65,10 @@ type initOptions struct {
 	networkName string
 	// trustedNetworks are CIDR prefixes whose peers need no operator token.
 	trustedNetworks []string
-	existsOK        bool
+	// errorReporting is "off" (default) or "on"; on requires errorReportingEndpoint.
+	errorReporting         string
+	errorReportingEndpoint string
+	existsOK               bool
 }
 
 // initLayout is every path `init` creates beneath --dir.
@@ -100,6 +104,8 @@ func runInit(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&options.databaseURL, "database-url", "", "PostgreSQL URL written to the env file (default: left for you to fill in)")
 	flags.StringVar(&options.networkName, "network-name", "", "network name shown in join links (default: public URL host)")
 	flags.Var(&trustedNetworks, "trusted-network", "CIDR whose peers are full operators without a token, e.g. 10.0.0.0/8 (repeatable or comma-separated; default: none)")
+	flags.StringVar(&options.errorReporting, "error-reporting", "off", "send privacy-bounded error/crash reports to your own OTLP/HTTP collector: off or on (on requires --error-reporting-endpoint)")
+	flags.StringVar(&options.errorReportingEndpoint, "error-reporting-endpoint", "", "OTLP/HTTP base URL of your collector, e.g. https://collector.example:4318 (only with --error-reporting=on)")
 	flags.BoolVar(&options.existsOK, "exists-ok", false, "exit successfully without changes when DIR is already initialized")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -162,6 +168,23 @@ func initialize(options initOptions, now time.Time) (initLayout, error) {
 			return initLayout{}, &initUsageError{fmt.Sprintf("--trusted-network %q is not a CIDR prefix (e.g. 10.0.0.0/8 or fd00::/8)", network)}
 		}
 	}
+	if options.errorReporting != "on" && options.errorReportingEndpoint != "" {
+		return initLayout{}, &initUsageError{"--error-reporting-endpoint requires --error-reporting=on"}
+	}
+	if options.errorReporting != "off" && options.errorReporting != "on" {
+		return initLayout{}, &initUsageError{"--error-reporting must be off or on"}
+	}
+	if _, err := errorreport.LoadPolicy(func(name string) (string, bool) {
+		switch name {
+		case "CUELIGHT_CONTROL_" + errorreport.SwitchVariable:
+			return options.errorReporting, true
+		case "CUELIGHT_CONTROL_" + errorreport.EndpointVariable:
+			return options.errorReportingEndpoint, true
+		}
+		return "", false
+	}, "CUELIGHT_CONTROL_"); err != nil {
+		return initLayout{}, &initUsageError{strings.Replace(err.Error(), "CUELIGHT_CONTROL_ERROR_REPORTING_ENDPOINT", "--error-reporting-endpoint", 1)}
+	}
 	var names []string
 	if !external {
 		names, err = serverNames(options)
@@ -179,7 +202,7 @@ func initialize(options initOptions, now time.Time) (initLayout, error) {
 			return initLayout{}, fmt.Errorf("load --tls-cert/--tls-key: %w", err)
 		}
 	}
-	for _, value := range []string{layout.dir, layout.serverCert, layout.serverKey, options.listen, options.databaseURL, options.publicURL, options.networkName} {
+	for _, value := range []string{layout.dir, layout.serverCert, layout.serverKey, options.listen, options.databaseURL, options.publicURL, options.networkName, options.errorReportingEndpoint} {
 		if strings.ContainsAny(value, "\"\\$`\r\n") {
 			return initLayout{}, &initUsageError{fmt.Sprintf("%q contains a quote, backslash, $, backtick, or newline, which the env file cannot carry", value)}
 		}
@@ -464,6 +487,14 @@ func envFile(layout initLayout, options initOptions, now time.Time) []byte {
 		line("CUELIGHT_CONTROL_TRUSTED_NETWORKS", strings.Join(options.trustedNetworks, ","))
 	}
 	out.WriteString("# Without internet access, disable the release feed and use `cuelight-control updates import DIR`:\n# CUELIGHT_CONTROL_UPDATE_CHECK=off\n")
+	out.WriteString(errorReportingEnvComment)
+	line("CUELIGHT_CONTROL_ERROR_REPORTING", options.errorReporting)
+	if options.errorReportingEndpoint != "" {
+		line("CUELIGHT_CONTROL_ERROR_REPORTING_ENDPOINT", options.errorReportingEndpoint)
+	} else {
+		out.WriteString("# CUELIGHT_CONTROL_ERROR_REPORTING_ENDPOINT=https://collector.example:4318\n")
+	}
+	out.WriteString("# Collector credentials, OTEL_EXPORTER_OTLP_HEADERS format (percent-encode spaces):\n# CUELIGHT_CONTROL_ERROR_REPORTING_HEADERS=Authorization=Basic%20BASE64\n")
 	line("CUELIGHT_CONTROL_TLS_CERT_PATH", layout.serverCert)
 	line("CUELIGHT_CONTROL_TLS_KEY_PATH", layout.serverKey)
 	line("CUELIGHT_CONTROL_CA_PATH", layout.nodeCA)
@@ -486,6 +517,11 @@ func printNextSteps(out io.Writer, layout initLayout, options initOptions) {
 			}
 		}
 	}
+	if options.errorReporting == "on" {
+		fmt.Fprintf(out, "  Error reporting: on, to %s/v1/logs (category, component, version, OS/arch, panic function names only)\n", strings.TrimRight(options.errorReportingEndpoint, "/"))
+	} else {
+		fmt.Fprintf(out, "  Error reporting: off; nothing is sent. To opt in later, see CUELIGHT_CONTROL_ERROR_REPORTING in %s.\n", layout.env)
+	}
 	fmt.Fprintln(out, "\nNext steps:")
 	step := 1
 	if options.databaseURL == "" {
@@ -504,3 +540,15 @@ func printNextSteps(out io.Writer, layout initLayout, options initOptions) {
 		fmt.Fprintf(out, "  %d. Trust %s on operator machines and pass it to `cuelight-player provision --ca-file` (or use a join link).\n", step, layout.serverRoot)
 	}
 }
+
+// errorReportingEnvComment is the informed-choice text written above the
+// generated CUELIGHT_CONTROL_ERROR_REPORTING line.
+const errorReportingEnvComment = `# Error reporting (optional, off by default). Cuelight works fully offline and
+# has no built-in collector: nothing is ever sent to the Cuelight project. With
+# =on, failures and panics are sent to YOUR OpenTelemetry collector (OTLP/HTTP)
+# as: error category, component, operation, version, OS/arch, and for panics the
+# Go function names and line numbers. Never sent: error text, media, paths,
+# URLs, addresses, hostnames, tokens, or IDs. No usage analytics. Change and
+# restart at any time; =off stops all reporting, and DO_NOT_TRACK=1 always wins
+# (check: cuelight-control error-reporting status; verify: ... error-reporting test).
+`
