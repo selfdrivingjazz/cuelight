@@ -2,7 +2,7 @@ package client
 
 import (
 	"encoding/json"
-	"time"
+	"fmt"
 
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
