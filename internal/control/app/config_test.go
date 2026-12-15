@@ -42,6 +42,7 @@ func TestLoadConfigRejectsOutOfBoundsValues(t *testing.T) {
 		{"insecure public URL", "CUELIGHT_CONTROL_PUBLIC_URL", "http://controller.example"},
 		{"bare trusted address", "CUELIGHT_CONTROL_TRUSTED_NETWORKS", "10.0.0.0/8,192.168.1.10"},
 		{"malformed trusted prefix", "CUELIGHT_CONTROL_TRUSTED_NETWORKS", "10.0.0.0/33"},
+		{"relative local media root", "CUELIGHT_CONTROL_MEDIA_ROOTS", "relative/directory"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

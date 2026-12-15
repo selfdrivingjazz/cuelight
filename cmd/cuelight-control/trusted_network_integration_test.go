@@ -21,10 +21,8 @@ import (
 	"github.com/selfdrivingjazz/cuelight/migrations"
 )
 
-// TestTrustedNetworkFullStack drives the production handler graph: operator
-// routes admit token-less trusted peers as the persisted built-in actor, while
-// node, browser-node, app, and remote credentials are untouched.
-func TestTrustedNetworkFullStack(t *testing.T) {
+func newControlIntegration(t *testing.T) (*sql.DB, app.Config) {
+	t.Helper()
 	dsn := os.Getenv("CUELIGHT_POSTGRES_TEST_DSN")
 	if dsn == "" {
 		t.Skip("CUELIGHT_POSTGRES_TEST_DSN is not configured")
@@ -71,6 +69,15 @@ func TestTrustedNetworkFullStack(t *testing.T) {
 	if err := persistence.ApplyMigrations(ctx, db, migrations.FS); err != nil {
 		t.Fatal(err)
 	}
+	return db, config
+}
+
+// TestTrustedNetworkFullStack drives the production handler graph: operator
+// routes admit token-less trusted peers as the persisted built-in actor, while
+// node, browser-node, app, and remote credentials are untouched.
+func TestTrustedNetworkFullStack(t *testing.T) {
+	ctx := context.Background()
+	db, config := newControlIntegration(t)
 	handler, err := composition.HandlerFactory(app.Runtime{Config: config, Database: db})
 	if err != nil {
 		t.Fatal(err)

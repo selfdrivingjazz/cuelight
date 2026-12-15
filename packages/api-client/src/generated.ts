@@ -2150,6 +2150,11 @@ export interface components {
             /** @enum {string} */
             state: "open" | "finalizing" | "complete" | "failed";
             artifactDigest?: string;
+            /**
+             * Format: int64
+             * @description Maximum PATCH body size returned when creating or resuming an upload.
+             */
+            maxChunkBytes?: number;
         };
         Artifact: {
             digest: string;
@@ -2242,6 +2247,14 @@ export interface components {
             playback?: components["schemas"]["MediaPlayback"];
             /** @description File media only. */
             artifact?: components["schemas"]["Artifact"];
+            /** @description Duration of the source file in seconds; null when unknown. */
+            durationSeconds?: number | null;
+            /** @description Encoded video width in pixels. */
+            width?: number;
+            /** @description Encoded video height in pixels. */
+            height?: number;
+            videoCodec?: string;
+            audioCodec?: string;
             /** Format: int64 */
             version: number;
             createdBy: components["schemas"]["Id"];

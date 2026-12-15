@@ -234,7 +234,7 @@ func (s *Service) CompleteUpload(ctx context.Context, mutation Mutation, uploadI
 		s.failUpload(ctx, upload.ID, "probed media type differs from declared media type")
 		return Asset{}, fmt.Errorf("%w: declared %q, observed %q", ErrMediaTypeMismatch, upload.MediaType, certification.MediaType)
 	}
-	artifact := Artifact{Digest: object.Digest, Size: object.Size, MediaType: observedType, State: ArtifactReady}
+	artifact := Artifact{Digest: object.Digest, Size: object.Size, MediaType: observedType, State: ArtifactReady, Metadata: certification.Metadata}
 	assetID := s.newID()
 	if strings.TrimSpace(assetID) == "" {
 		return Asset{}, errors.New("media ID generator returned an empty asset ID")

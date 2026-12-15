@@ -16,7 +16,10 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
-const maxErrorBody = 1 << 20
+const (
+	maxErrorBody    = 1 << 20
+	uploadChunkSize = 1 << 20
+)
 
 // Client calls the authenticated public operator API.
 type Client struct {
@@ -304,12 +307,33 @@ func (c *Client) UploadAsset(ctx context.Context, name, mediaType string, length
 	if err != nil {
 		return Asset{}, err
 	}
-	next, err := c.AppendUpload(ctx, upload.ID, 0, length, content)
-	if err != nil {
-		return Asset{}, err
+	if upload.Offset < 0 || upload.Offset > length {
+		return Asset{}, fmt.Errorf("API returned invalid upload offset %d for %d bytes", upload.Offset, length)
 	}
-	if next != length {
-		return Asset{}, fmt.Errorf("upload accepted %d of %d bytes", next, length)
+	if upload.Offset > 0 && upload.Offset < length {
+		if seeker, ok := content.(io.Seeker); ok {
+			_, err = seeker.Seek(upload.Offset, io.SeekCurrent)
+		} else {
+			_, err = io.CopyN(io.Discard, content, upload.Offset)
+		}
+		if err != nil {
+			return Asset{}, fmt.Errorf("resume upload at byte %d: %w", upload.Offset, err)
+		}
+	}
+	chunkSize := int64(uploadChunkSize)
+	if upload.MaxChunkBytes > 0 {
+		chunkSize = min(chunkSize, upload.MaxChunkBytes)
+	}
+	for offset := upload.Offset; offset < length; {
+		size := min(chunkSize, length-offset)
+		next, err := c.AppendUpload(ctx, upload.ID, offset, size, io.LimitReader(content, size))
+		if err != nil {
+			return Asset{}, err
+		}
+		if next != offset+size {
+			return Asset{}, fmt.Errorf("API returned upload offset %d; expected %d", next, offset+size)
+		}
+		offset = next
 	}
 	return c.CompleteUpload(ctx, upload.ID, idempotencyKey)
 }

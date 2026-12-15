@@ -74,6 +74,7 @@ const authoredMediaSelect = `SELECT m.id::text, m.kind, COALESCE(m.asset_id::tex
 	array_to_json(m.tags), m.artwork_asset_id::text, m.fit, m.loop, m.muted, m.volume, m.orientation, m.version,
 	m.created_by::text, m.updated_by::text, m.created_at, m.updated_at,
 	COALESCE(r.digest, ''), COALESCE(r.size_bytes, 0), COALESCE(r.media_type, ''), COALESCE(r.state, ''),
+	r.duration_seconds, r.width, r.height, COALESCE(r.video_codec, ''), COALESCE(r.audio_codec, ''),
 	t.thumbnail_digest, t.width, t.height,
 	m.thumbnail_digest, m.thumbnail_media_type, m.thumbnail_source, m.thumbnail_captured_at, m.thumbnail_error, m.thumbnail_attempted_at
 	FROM media m
@@ -97,6 +98,7 @@ func scanAuthoredMedia(row rowScanner) (media.Media, error) {
 		&value.Playback.Loop, &value.Playback.Muted, &value.Playback.Volume, &value.Playback.Orientation,
 		&value.Version, &value.CreatedBy, &value.UpdatedBy, &value.CreatedAt, &value.UpdatedAt,
 		&value.Artifact.Digest, &value.Artifact.Size, &value.Artifact.MediaType, &state,
+		&value.DurationSeconds, &value.Width, &value.Height, &value.VideoCodec, &value.AudioCodec,
 		&thumbDigest, &thumbWidth, &thumbHeight, &webThumbDigest, &webThumbType, &webThumbSource, &captured, &value.ThumbnailError, &attempted); err != nil {
 		return media.Media{}, err
 	}

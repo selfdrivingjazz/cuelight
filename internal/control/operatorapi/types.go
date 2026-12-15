@@ -105,6 +105,7 @@ type Upload struct {
 	MediaType      string `json:"mediaType"`
 	State          string `json:"state"`
 	ArtifactDigest string `json:"artifactDigest,omitempty"`
+	MaxChunkBytes  int64  `json:"maxChunkBytes,omitempty"`
 }
 
 type Artifact struct {

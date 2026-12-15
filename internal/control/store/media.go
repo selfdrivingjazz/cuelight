@@ -333,8 +333,7 @@ func (s *Store) upsertArtifact(ctx context.Context, tx *sql.Tx, artifact media.A
 	if size != artifact.Size || mediaType != artifact.MediaType {
 		return fmt.Errorf("%w: digest %s", ErrArtifactBinding, artifact.Digest)
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE artifacts SET state = $2 WHERE digest = $1`, artifact.Digest, artifact.State)
-	return wrap("update artifact state", err)
+	return saveArtifactMetadata(ctx, tx, artifact.Digest, artifact.State, artifact.Metadata)
 }
 
 func (s *Store) asset(ctx context.Context, q queryer, id string) (media.Asset, error) {

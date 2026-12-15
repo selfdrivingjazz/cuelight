@@ -3059,6 +3059,7 @@ components:
         mediaType: {type: string}
         state: {type: string, enum: [open, finalizing, complete, failed]}
         artifactDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
+        maxChunkBytes: {type: integer, format: int64, minimum: 1, description: Maximum PATCH body size returned when creating or resuming an upload.}
     Artifact:
       type: object
       required: [digest, size, mediaType]
@@ -3137,6 +3138,11 @@ components:
         artworkAssetId: {$ref: "#/components/schemas/Id"}
         playback: {description: File media only., $ref: "#/components/schemas/MediaPlayback"}
         artifact: {description: File media only., $ref: "#/components/schemas/Artifact"}
+        durationSeconds: {type: [number, "null"], exclusiveMinimum: 0, description: Duration of the source file in seconds; null when unknown.}
+        width: {type: integer, minimum: 1, description: Encoded video width in pixels.}
+        height: {type: integer, minimum: 1, description: Encoded video height in pixels.}
+        videoCodec: {type: string}
+        audioCodec: {type: string}
         version: {type: integer, format: int64, minimum: 1}
         createdBy: {$ref: "#/components/schemas/Id"}
         updatedBy: {$ref: "#/components/schemas/Id"}

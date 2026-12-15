@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -53,7 +54,10 @@ type Config struct {
 	NetworkName string
 	// WebCaptureBrowser is a headless Chromium binary used to capture web
 	// library thumbnails; empty auto-detects one on PATH.
-	WebCaptureBrowser      string
+	WebCaptureBrowser string
+	// Empty paths discover the probe executables on PATH.
+	FFprobePath            string
+	FFmpegPath             string
 	DatabaseTimeout        time.Duration
 	DatabaseMaxConnections int
 	DatabaseMaxIdle        int
@@ -103,11 +107,14 @@ func LoadConfig(lookup func(string) (string, bool)) (Config, error) {
 		CAKeyPath:               env(lookup, "CUELIGHT_CONTROL_CA_KEY_PATH"),
 		SealKeyPath:             env(lookup, "CUELIGHT_CONTROL_SEAL_KEY_PATH"),
 		TemporaryRoot:           env(lookup, "CUELIGHT_CONTROL_TEMP_ROOT"),
+		MediaRoots:              csvEnv(lookup, "CUELIGHT_CONTROL_MEDIA_ROOTS"),
 		ProtocolVersion:         envOrDefault(lookup, "CUELIGHT_CONTROL_PROTOCOL_VERSION", "1.0"),
 		PlaybackProfile:         envOrDefault(lookup, "CUELIGHT_CONTROL_PLAYBACK_PROFILE", "default"),
 		PublicURL:               env(lookup, "CUELIGHT_CONTROL_PUBLIC_URL"),
 		NetworkName:             env(lookup, "CUELIGHT_CONTROL_NETWORK_NAME"),
 		WebCaptureBrowser:       env(lookup, "CUELIGHT_CONTROL_WEB_CAPTURE_BROWSER"),
+		FFprobePath:             env(lookup, "CUELIGHT_CONTROL_FFPROBE_PATH"),
+		FFmpegPath:              env(lookup, "CUELIGHT_CONTROL_FFMPEG_PATH"),
 		DatabaseTimeout:         defaultDatabaseTimeout,
 		DatabaseMaxConnections:  defaultDatabaseConnections,
 		DatabaseMaxIdle:         defaultDatabaseIdle,
@@ -253,6 +260,11 @@ func (config Config) Validate() error {
 	}
 	if config.MaxLocalMediaBytes <= 0 || config.MaxLocalMediaBytes > config.MaxUploadBytes {
 		return &ConfigError{Field: "CUELIGHT_CONTROL_MAX_LOCAL_MEDIA_BYTES", Reason: "must be positive and no greater than max upload bytes"}
+	}
+	for _, root := range config.MediaRoots {
+		if !filepath.IsAbs(root) {
+			return &ConfigError{Field: "CUELIGHT_CONTROL_MEDIA_ROOTS", Reason: "must contain absolute directory paths"}
+		}
 	}
 	if config.MaxEvents < 1 || config.MaxEvents > 10000 {
 		return &ConfigError{Field: "CUELIGHT_CONTROL_MAX_EVENTS", Reason: "must be between 1 and 10000"}
