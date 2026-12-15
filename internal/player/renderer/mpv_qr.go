@@ -78,5 +78,10 @@ func qrASS(bitmap [][]bool, width, height int) string {
 			fmt.Fprintf(&b, "m %d %d l %d %d %d %d %d %d ", left, top, right, top, right, bottom, left, bottom)
 		}
 	}
+	// Keep the caption outside the QR's white quiet zone.
+	label := int(math.Round(float64(size) * 0.22))
+	left, top := width-size-margin, height-size-margin-label
+	fmt.Fprintf(&b, "\n"+`{\an7\pos(%d,%d)\bord0\shad0\p1\1c&H221710&}m 0 0 l %d 0 %d %d 0 %d`, left, top, size, size, label, label)
+	fmt.Fprintf(&b, "\n"+`{\an5\pos(%d,%d)\bord0\shad0\1c&HFFFFFF&\b1\fs%d}Remote`, left+size/2, top+label/2, label*4/5)
 	return b.String()
 }

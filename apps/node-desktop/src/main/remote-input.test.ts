@@ -66,7 +66,9 @@ test("web targets must be absolute HTTP(S) without credentials", () => {
 });
 
 test("the remote reserve scales with the shorter viewport axis, even on portrait displays", () => {
-  expect(remoteQrLayout(3840, 2160)).toEqual({ drawnByPlayer: true, corner: "bottom-right", sizePx: 302, marginPx: 48 });
+  const badge = remoteQrLayout(3840, 2160);
+  expect(badge).toMatchObject({ drawnByPlayer: true, corner: "bottom-right", sizePx: 302, marginPx: 48 });
+  expect(badge.heightPx - badge.sizePx).toBeGreaterThanOrEqual(60);
   expect(remoteQrLayout(1080, 1920)).toMatchObject({ sizePx: 151, marginPx: 24 });
   expect(remoteQrLayout(640, 480).sizePx).toBeGreaterThanOrEqual(112);
 });

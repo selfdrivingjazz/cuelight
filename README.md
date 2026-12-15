@@ -232,8 +232,8 @@ hold-then-drag, two-finger or strip scrolling, a keyboard, and
 Back/Forward/Reload. On `web` releases the player forwards these events to the
 desktop renderer, which injects them as native input. Get a phone link for a
 node's active session on the screen's **Remote** tab (`/screens/{id}/remote`) or with
-`cuelight node remote-link NODE_ID`. **Show QR** keeps a code in the bottom-right
-corner above apps, channels and media. The available controls depend on the player and content.
+`cuelight node remote-link NODE_ID`. **Show QR** keeps a code labeled **Remote** in the
+bottom-right corner above apps, channels and media. The available controls depend on the player and content.
 
 If phones use a different route to control, set `CUELIGHT_CONTROL_REMOTE_PUBLIC_URL`
 to a trusted HTTPS origin such as `https://remote.example.org:8443` and restart
@@ -271,8 +271,9 @@ The page calls the `/api/v1/app/*` endpoints with `Authorization: Bearer
 `/thumbnail`; the last two also accept `?access_token=`), `app/playlists`, and
 `app/remote/events` (long-poll the phone remote's events). The app handles input
 itself. When the player draws the QR, `cuelightScreenContext` includes
-`remoteQr: { drawnByPlayer: true, corner: "bottom-right", sizePx, marginPx }`.
-Leave `sizePx + marginPx` CSS pixels free at the bottom right for the code.
+`remoteQr: { drawnByPlayer: true, corner: "bottom-right", sizePx, heightPx, marginPx }`.
+Leave `sizePx + marginPx` CSS pixels across and `heightPx + marginPx` up from the
+bottom right for the code and its label. For players without a label, use `sizePx` for both dimensions.
 The spec is served at `GET /api/v1/openapi.yaml`. An integration server uses a normal
 operator token with `media_read` (plus `media_write` to create its web media item).
 

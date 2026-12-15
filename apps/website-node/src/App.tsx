@@ -104,8 +104,13 @@ function PairingScreen({ claim }: { claim: ClaimStarted }) {
 function RemoteBadge({ session, layout }: { session: RemoteSession; layout: RemoteQrLayout }) {
   const qr = useQrCode(session.remoteUrl);
   if (!qr) return null;
-  return <img className="remote-badge" src={qr} alt="Remote control QR code"
-    style={{ width: layout.sizePx, height: layout.sizePx, right: layout.marginPx, bottom: layout.marginPx }} />;
+  const { sizePx, heightPx, marginPx } = layout;
+  return <div className="remote-badge" style={{
+    width: sizePx, right: marginPx, bottom: marginPx, fontSize: sizePx * .15, lineHeight: `${heightPx - sizePx}px`,
+  }}>
+    Remote
+    <img src={qr} width={sizePx} height={sizePx} alt="QR code" />
+  </div>;
 }
 
 function PresentationView({ presentation, context, overlays, report, videoRef, onSoundBlocked }: {

@@ -136,8 +136,8 @@ export class RendererServer {
     const { width, height } = this.host.getContentBounds();
     this.view?.setBounds({ x: 0, y: 0, width, height });
     if (this.overlay) {
-      const { sizePx, marginPx } = remoteQrLayout(width, height);
-      this.overlay.setBounds({ x: Math.max(0, width - sizePx - marginPx), y: Math.max(0, height - sizePx - marginPx), width: sizePx, height: sizePx });
+      const { sizePx, heightPx, marginPx } = remoteQrLayout(width, height);
+      this.overlay.setBounds({ x: Math.max(0, width - sizePx - marginPx), y: Math.max(0, height - heightPx - marginPx), width: sizePx, height: heightPx });
     }
     this.stage?.layout();
     this.publishScreenContext();
@@ -342,7 +342,11 @@ export class RendererServer {
 
   private async loadOverlay(remoteURL: string): Promise<string> {
     const svg = await QRCode.toString(remoteURL, { type: "svg", margin: 4, errorCorrectionLevel: "M" });
-    const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;overflow:hidden;pointer-events:none}svg{width:100vw;height:100vh;display:block;border-radius:5%}</style>${svg}`;
+    const html = `<!doctype html><meta charset="utf-8"><style>
+      body{margin:0;overflow:hidden;pointer-events:none}
+      div{border-radius:5vw;overflow:hidden;background:#101722;color:white;text-align:center;font:700 15vw/calc(100vh - 100vw) system-ui,sans-serif}
+      svg{width:100vw;height:100vw;display:block}
+    </style><div>Remote${svg}</div>`;
     const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
     await this.ensureOverlay().webContents.loadURL(url);
     return url;

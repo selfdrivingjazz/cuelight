@@ -223,13 +223,16 @@ function reportDisplay(){
 addEventListener("resize",reportDisplay);
 reportDisplay();
 if(location.hash==="#remote-qr"){
+  const badge=document.createElement("div");
+  badge.style.cssText="--size:max(112px,14vmin);position:fixed;bottom:2.2vmin;right:2.2vmin;width:var(--size);overflow:hidden;border-radius:calc(var(--size)*.05);background:#101722;color:white;text-align:center;font:700 calc(var(--size)*.15)/calc(var(--size)*.22) system-ui,sans-serif;pointer-events:none;z-index:1";
   const qr=new Image();
-  qr.alt="Remote control QR code";
-  qr.style.cssText="position:fixed;bottom:2.2vmin;right:2.2vmin;width:max(112px,14vmin);border-radius:5%;image-rendering:pixelated;pointer-events:none";
+  qr.alt="QR code";
+  qr.style.cssText="display:block;width:100%;height:var(--size);image-rendering:pixelated";
+  badge.append("Remote",qr);
   new EventSource("/bridge/v1/remote-qr").onmessage=event=>{
-    if(!event.data){qr.remove();return}
+    if(!event.data){badge.remove();return}
     qr.src="data:image/png;base64,"+event.data;
-    document.body.append(qr);
+    document.body.append(badge);
   };
 }
 `
