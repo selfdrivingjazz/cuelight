@@ -27,6 +27,18 @@ func diskHarness(t *testing.T, limit int64) (*harness, *localcas.Store) {
 	return h, store
 }
 
+func TestCacheDoesNotRestartOnUnchangedAssignment(t *testing.T) {
+	h, _ := diskHarness(t, 8)
+	for range 2 {
+		if err := h.runtime.Reconcile(t.Context(), h.assignment(1, DeliveryCacheThenPlay)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h.renderer.starts != 1 || h.controller.downloads != 1 {
+		t.Fatalf("unchanged release: starts=%d downloads=%d", h.renderer.starts, h.controller.downloads)
+	}
+}
+
 func TestCacheEvictionPreservesRollbackAndReusesExactBytes(t *testing.T) {
 	h, store := diskHarness(t, 8)
 	ctx := context.Background()

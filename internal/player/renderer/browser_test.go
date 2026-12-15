@@ -6,12 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -55,11 +55,51 @@ func TestHTTPBrowserLauncherLifecycle(t *testing.T) {
 	}
 }
 
-func TestChromiumMediaCandidateUsesBrowserLauncherAndSignalsReady(t *testing.T) {
-	mediaPath := t.TempDir() + "/image.png"
-	if err := os.WriteFile(mediaPath, []byte("image"), 0o600); err != nil {
+func cachedMedia(t *testing.T, data string) localcas.Object {
+	t.Helper()
+	store, err := localcas.New(t.TempDir())
+	if err != nil {
 		t.Fatal(err)
 	}
+	obj, err := store.Put(strings.NewReader(data), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return obj
+}
+
+func TestChromiumBridgeRevalidatesByBytes(t *testing.T) {
+	adapter := &Chromium{}
+	state := &chromiumState{media: make(map[string]string)}
+	var priorURL, priorETag string
+	for i, data := range []string{"original", "original", "replaced"} {
+		obj := cachedMedia(t, data)
+		source, err := servedMediaSource(obj.Path, state.media)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := httptest.NewRequest(http.MethodGet, source, nil)
+		r.Header.Set("If-None-Match", priorETag)
+		w := httptest.NewRecorder()
+		adapter.serveMedia(w, r, state)
+		tag := w.Header().Get("ETag")
+		if tag != `"`+obj.Digest+`"` || w.Header().Get("Cache-Control") != "private, no-cache" {
+			t.Fatalf("bridge headers: %v", w.Header())
+		}
+		if i == 1 {
+			if source != priorURL || tag != priorETag || w.Code != http.StatusNotModified || w.Body.Len() != 0 {
+				t.Fatal("unchanged bytes lost their URL or reloaded")
+			}
+		} else if source == priorURL || tag == priorETag || w.Code != http.StatusOK || w.Body.String() != data {
+			t.Fatal("changed bytes retained stale media identity")
+		}
+		priorURL, priorETag = source, tag
+	}
+}
+
+func TestChromiumMediaCandidateUsesBrowserLauncherAndSignalsReady(t *testing.T) {
+	obj := cachedMedia(t, "image")
+	mediaPath := obj.Path
 	launcher := &capturingBrowserLauncher{target: make(chan string, 1), session: &capturingBrowserSession{alive: true}}
 	adapter, err := NewChromium(ChromiumConfig{RuntimeRoot: t.TempDir(), Timeout: 2 * time.Second, Launcher: launcher})
 	if err != nil {
@@ -87,7 +127,7 @@ func TestChromiumMediaCandidateUsesBrowserLauncherAndSignalsReady(t *testing.T) 
 	body := make([]byte, 16<<10)
 	count, _ := response.Body.Read(body)
 	response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body[:count]), "/bridge/v1/media/current") {
+	if response.StatusCode != http.StatusOK || response.Header.Get("Cache-Control") != "no-store" || !strings.Contains(string(body[:count]), "/bridge/v1/media/"+obj.Digest) {
 		t.Fatalf("media page status=%d body=%s", response.StatusCode, body[:count])
 	}
 	readyRequest, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(target, "/index.html")+"/bridge/v1/ready", nil)

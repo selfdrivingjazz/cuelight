@@ -8,8 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -334,10 +332,8 @@ func (l *recordingLauncher) LaunchWeb(_ context.Context, launch WebLaunch) (Brow
 }
 
 func TestChromiumScheduleShowsWebItemForItsDuration(t *testing.T) {
-	source := filepath.Join(t.TempDir(), "clip.mp4")
-	if err := os.WriteFile(source, []byte("clip"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	clip := cachedMedia(t, "clip")
+	source := clip.Path
 	launcher := &recordingLauncher{}
 	adapter, err := NewChromium(ChromiumConfig{RuntimeRoot: t.TempDir(), Timeout: 2 * time.Second, Launcher: launcher})
 	if err != nil {
@@ -382,7 +378,7 @@ func TestChromiumScheduleShowsWebItemForItsDuration(t *testing.T) {
 			}
 			body, _ := io.ReadAll(page.Body)
 			page.Body.Close()
-			if page.StatusCode != http.StatusOK || !strings.Contains(string(body), `"source":"/bridge/v1/media/clip"`) {
+			if page.StatusCode != http.StatusOK || !strings.Contains(string(body), `"source":"/bridge/v1/media/`+clip.Digest+`"`) {
 				t.Fatalf("clip page = %d %s", page.StatusCode, body)
 			}
 			return
@@ -407,10 +403,7 @@ func (l *mixedLauncher) LaunchWeb(context.Context, WebLaunch) (BrowserSession, e
 // candidate's probation must be judged on the pending web state, not on the
 // committed media presentation it is replacing.
 func TestChromiumWebProbationAfterCommittedMedia(t *testing.T) {
-	mediaPath := t.TempDir() + "/image.png"
-	if err := os.WriteFile(mediaPath, []byte("image"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mediaPath := cachedMedia(t, "image").Path
 	launcher := &mixedLauncher{
 		capturingBrowserLauncher: capturingBrowserLauncher{target: make(chan string, 1), session: &capturingBrowserSession{alive: true}},
 		web:                      &capturingBrowserSession{alive: true},

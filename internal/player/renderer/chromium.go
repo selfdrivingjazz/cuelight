@@ -200,8 +200,9 @@ func mediaDocument(page mediaPage, servedSource string) ([]byte, error) {
 const blankDocument = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{width:100%;height:100%;margin:0;background:#000}</style></head><body><script>fetch("/bridge/v1/ready",{method:"POST"})</script></body></html>`
 
 // servedMediaSource maps a renderer source to what the bridge page loads:
-// loopback stream URLs are used directly, cached files are served by key.
-func servedMediaSource(source, key string, media map[string]string) (string, error) {
+// loopback streams keep their grant, cached files use the CAS digest, not
+// the slot ID (which can be reused with a different release).
+func servedMediaSource(source string, media map[string]string) (string, error) {
 	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
 		return source, nil
 	}
@@ -209,8 +210,12 @@ func servedMediaSource(source, key string, media map[string]string) (string, err
 	if err != nil || info.IsDir() {
 		return "", errors.New("cached media source is unavailable")
 	}
-	media[key] = source
-	return "/bridge/v1/media/" + key, nil
+	digest := filepath.Base(source)
+	if err := release.ValidateDigest(digest); err != nil {
+		return "", errors.New("cached media source has no artifact digest")
+	}
+	media[digest] = source
+	return bridgeMediaURL("", digest), nil
 }
 
 func (c *Chromium) prepareMedia(candidate Candidate) error {
@@ -226,7 +231,7 @@ func (c *Chromium) prepareMedia(candidate Candidate) error {
 		return fmt.Errorf("create media runtime root: %w", err)
 	}
 	media := make(map[string]string)
-	source, err := servedMediaSource(candidate.Source, "current", media)
+	source, err := servedMediaSource(candidate.Source, media)
 	if err != nil {
 		_ = os.RemoveAll(root)
 		return err
@@ -290,7 +295,7 @@ func (c *Chromium) prepareSchedule(candidate Candidate) error {
 		if err := validateMediaPage(page); err != nil {
 			return fail(fmt.Errorf("schedule item %q: %w", item.ID, err))
 		}
-		source, err := servedMediaSource(item.Source, item.ID, media)
+		source, err := servedMediaSource(item.Source, media)
 		if err != nil {
 			return fail(fmt.Errorf("schedule item %q: %w", item.ID, err))
 		}
@@ -850,12 +855,9 @@ func (c *Chromium) serveMedia(w http.ResponseWriter, r *http.Request, state *chr
 		return
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	http.ServeContent(w, r, key, info.ModTime(), file)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("ETag", `"`+key+`"`)
+	http.ServeContent(w, r, key, time.Time{}, file)
 }
 func (c *Chromium) serveStatic(w http.ResponseWriter, r *http.Request, state *chromiumState) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -883,7 +885,9 @@ func (c *Chromium) serveStatic(w http.ResponseWriter, r *http.Request, state *ch
 		http.NotFound(w, r)
 		return
 	}
-	http.ServeContent(w, r, filepath.Base(relative), info.ModTime(), file)
+	// A bridge port can be reused. Never replay an older page's media URL.
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeContent(w, r, filepath.Base(relative), time.Time{}, file)
 }
 func (c *Chromium) Health(ctx context.Context, candidate Candidate) (Status, error) {
 	c.mu.Lock()
