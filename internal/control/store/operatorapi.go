@@ -64,17 +64,11 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 	if sortKey != "createdAt" && sortKey != "name" {
 		return page.Response[operatorapi.Node]{}, page.ErrSortInvalid
 	}
-	codec := page.DefaultCodec()
-	var pos page.Position
-	var previous *string
-	if request.Cursor != "" {
-		pos, err = codec.Decode(request.Cursor)
-		if err != nil || pos.Resource != "nodes" || pos.Sort != sortKey || pos.Order != request.Order {
-			return page.Response[operatorapi.Node]{}, page.ErrCursorInvalid
-		}
-		previousValue := pos.Previous
-		previous = &previousValue
+	pos, err := keyset(request, "nodes", sortKey)
+	if err != nil {
+		return page.Response[operatorapi.Node]{}, err
 	}
+	op, order := pageDirection(pos)
 	clauses := []string{"1=1"}
 	args := make([]any, 0, 5)
 	if request.Search != "" {
@@ -90,10 +84,6 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 	if request.Cursor != "" {
 		if sortKey == "name" {
 			args = append(args, pos.Value, pos.ID)
-			op := ">"
-			if request.Order == "desc" {
-				op = "<"
-			}
 			clauses = append(clauses, "(n.name, n.id::text) "+op+" ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
 		} else {
 			at, parseErr := time.Parse(time.RFC3339Nano, pos.Value)
@@ -101,16 +91,8 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 				return page.Response[operatorapi.Node]{}, page.ErrCursorInvalid
 			}
 			args = append(args, at, pos.ID)
-			op := ">"
-			if request.Order == "desc" {
-				op = "<"
-			}
 			clauses = append(clauses, "(n.created_at, n.id::text) "+op+" ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
 		}
-	}
-	order := "ASC"
-	if request.Order == "desc" {
-		order = "DESC"
 	}
 	orderBy := "n.created_at " + order + ", n.id " + order
 	if sortKey == "name" {
@@ -125,7 +107,7 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 	defer rows.Close()
 	items := make([]operatorapi.Node, 0, request.Limit)
 	hasMore := false
-	var lastValue, lastID string
+	var firstValue, firstID, lastValue, lastID string
 	for rows.Next() {
 		var item operatorapi.Node
 		var created time.Time
@@ -140,6 +122,9 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 			} else {
 				lastValue = created.UTC().Format(time.RFC3339Nano)
 			}
+			if len(items) == 1 {
+				firstValue, firstID = lastValue, lastID
+			}
 		} else {
 			hasMore = true
 		}
@@ -147,16 +132,7 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 	if err := rows.Err(); err != nil {
 		return page.Response[operatorapi.Node]{}, wrap("iterate nodes page", err)
 	}
-	hasMore = hasMore && lastID != ""
-	var next *string
-	if hasMore {
-		value, encodeErr := codec.Encode(page.Position{Resource: "nodes", Sort: sortKey, Order: request.Order, Value: lastValue, ID: lastID, Previous: request.Cursor})
-		if encodeErr != nil {
-			return page.Response[operatorapi.Node]{}, encodeErr
-		}
-		next = &value
-	}
-	return page.NewResponse(items, next, previous, hasMore), nil
+	return keysetPage(items, pos, firstValue, firstID, lastValue, lastID, hasMore)
 }
 func (a *OperatorAdapter) GetNode(ctx context.Context, id string) (operatorapi.Node, error) {
 	s := a.Store
@@ -298,17 +274,11 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 	if sortKey != "createdAt" && sortKey != "name" {
 		return page.Response[operatorapi.Asset]{}, page.ErrSortInvalid
 	}
-	codec := page.DefaultCodec()
-	var pos page.Position
-	var previous *string
-	if request.Cursor != "" {
-		pos, err = codec.Decode(request.Cursor)
-		if err != nil || pos.Resource != "assets" || pos.Sort != sortKey || pos.Order != request.Order {
-			return page.Response[operatorapi.Asset]{}, page.ErrCursorInvalid
-		}
-		previousValue := pos.Previous
-		previous = &previousValue
+	pos, err := keyset(request, "assets", sortKey)
+	if err != nil {
+		return page.Response[operatorapi.Asset]{}, err
 	}
+	op, order := pageDirection(pos)
 	clauses := []string{"aa.role = 'original'"}
 	args := make([]any, 0, 5)
 	if request.Search != "" {
@@ -321,10 +291,6 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 	}
 	if request.Cursor != "" {
 		args = append(args, pos.Value, pos.ID)
-		op := ">"
-		if request.Order == "desc" {
-			op = "<"
-		}
 		if sortKey == "name" {
 			clauses = append(clauses, "(a.name, a.id::text) "+op+" ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
 		} else {
@@ -335,10 +301,6 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 			args[len(args)-2] = parsed
 			clauses = append(clauses, "(a.created_at, a.id::text) "+op+" ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
 		}
-	}
-	order := "ASC"
-	if request.Order == "desc" {
-		order = "DESC"
 	}
 	orderBy := "a.created_at " + order + ", a.id " + order
 	if sortKey == "name" {
@@ -353,7 +315,7 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 	defer rows.Close()
 	items := make([]operatorapi.Asset, 0, request.Limit)
 	hasMore := false
-	var lastValue, lastID string
+	var firstValue, firstID, lastValue, lastID string
 	for rows.Next() {
 		var item operatorapi.Asset
 		var created time.Time
@@ -368,6 +330,9 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 			} else {
 				lastValue = created.UTC().Format(time.RFC3339Nano)
 			}
+			if len(items) == 1 {
+				firstValue, firstID = lastValue, lastID
+			}
 		} else {
 			hasMore = true
 		}
@@ -375,16 +340,7 @@ func (s *Store) ListAssetsPage(ctx context.Context, request page.PageRequest) (p
 	if err := rows.Err(); err != nil {
 		return page.Response[operatorapi.Asset]{}, wrap("iterate assets page", err)
 	}
-	hasMore = hasMore && lastID != ""
-	var next *string
-	if hasMore {
-		value, encodeErr := codec.Encode(page.Position{Resource: "assets", Sort: sortKey, Order: request.Order, Value: lastValue, ID: lastID, Previous: request.Cursor})
-		if encodeErr != nil {
-			return page.Response[operatorapi.Asset]{}, encodeErr
-		}
-		next = &value
-	}
-	return page.NewResponse(items, next, previous, hasMore), nil
+	return keysetPage(items, pos, firstValue, firstID, lastValue, lastID, hasMore)
 }
 
 func (s *Store) ListAssets(ctx context.Context) ([]media.Asset, error) {

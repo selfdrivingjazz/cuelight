@@ -54,7 +54,13 @@ func objectValue(x any) map[string]any { v, _ := x.(map[string]any); return v }
 func (s *service) runImport(ctx context.Context, p principal, id string, args map[string]any) (json.RawMessage, error) {
 	call := func(ctx context.Context, sub string, input map[string]any) (json.RawMessage, error) {
 		switch sub {
-		case "listMedia", "getMedia", "createMedia", "createUpload", "appendUpload", "completeUpload", "headUpload":
+		case "uploadedVideo":
+			item, err := s.store.UploadedVideo(ctx, text(input["digest"]))
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(item)
+		case "createMedia", "createUpload", "appendUpload", "completeUpload":
 		case "listNodes", "getNodeStatus", "putNodeAssignment":
 			if id != "play" {
 				return nil, denied

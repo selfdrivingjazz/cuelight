@@ -127,7 +127,7 @@ func manifest() []byte {
 			read := entry["effect"] == "read"
 			entry["readOnlyHint"] = read
 			entry["destructiveHint"] = entry["effect"] == "replace" || !read && entry["effect"] != "create" && !strings.HasPrefix(id, "create") && id != "appendUpload" && id != "completeUpload"
-			entry["idempotentHint"] = read || method == "put" || method == "delete" || id == "updateScreenPreferences" || id == "updateNode"
+			entry["idempotentHint"] = read || method == "put" || method == "delete" || id == "appendUpload" || id == "updateScreenPreferences" || id == "updateNode"
 			operator := false
 			for _, scheme := range array(op["security"]) {
 				if _, ok := scheme.(object)["operatorToken"]; ok {
@@ -205,8 +205,15 @@ func manifest() []byte {
 			case "createPlaylist", "updatePlaylist":
 				item := props["body"].(object)["properties"].(object)["items"].(object)["items"].(object)
 				item["oneOf"] = []object{{"required": []string{"mediaId"}}, {"required": []string{"assetId"}}}
+			case "updateNode":
+				body := props["body"].(object)
+				body["required"] = []string{"name"}
+				body["properties"].(object)["name"].(object)["pattern"] = `\S`
 			case "createMedia":
-				props["body"].(object)["oneOf"] = []object{{"required": []string{"kind", "url"}, "properties": object{"kind": object{"const": "web"}}}, {"required": []string{"assetId"}, "properties": object{"kind": object{"const": "file"}}}}
+				props["body"].(object)["oneOf"] = []object{
+					{"required": []string{"kind", "url"}, "properties": object{"kind": object{"const": "web"}}},
+					{"required": []string{"assetId", "title", "playback"}, "properties": object{"kind": object{"const": "file"}, "title": object{"pattern": `\S`}}},
+				}
 				schema["if"] = object{"properties": object{"body": object{"required": []string{"kind"}, "properties": object{"kind": object{"const": "web"}}}}}
 				schema["else"] = object{"required": []string{"idempotencyKey"}}
 			}
@@ -232,6 +239,8 @@ func manifest() []byte {
 					entry["description"] = "Replace the composition, including its layers. Supply the current ETag."
 				case "appendUpload":
 					entry["description"] = "Append base64 data at the current upload offset (up to 750,000 decoded bytes)."
+				case "deleteMedia":
+					entry["description"] = "Delete one web page from the library. Uploaded files cannot be deleted."
 				default:
 					entry["description"] = strings.ToUpper(name[:1]) + strings.ReplaceAll(name[1:], "_", " ") + "."
 				}

@@ -58,8 +58,32 @@ func TestCatalog(t *testing.T) {
 	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "ifMatch": `"generation:0"`, "body": args{"expectedGeneration": 0.0, "mediaId": randomID(), "playlistId": randomID()}}) == nil {
 		t.Fatal("accepted two assignment targets")
 	}
-	if ops["createMedia"].validate.Validate(args{"body": args{"kind": "file", "assetId": randomID(), "title": "File"}}) == nil {
+	playback := args{"fit": "fit", "loop": true, "muted": true, "volume": 0.0, "orientation": 0.0}
+	file := args{"kind": "file", "assetId": randomID(), "title": "File", "playback": playback}
+	request := args{"body": file}
+	if ops["createMedia"].validate.Validate(request) == nil {
 		t.Fatal("accepted file without idempotency key")
+	}
+	request["idempotencyKey"] = randomID()
+	if err := ops["createMedia"].validate.Validate(request); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{"title", "playback"} {
+		value := file[field]
+		delete(file, field)
+		if ops["createMedia"].validate.Validate(request) == nil {
+			t.Fatalf("accepted file without %s", field)
+		}
+		file[field] = value
+	}
+	playback["fit"] = "invalid"
+	if ops["createMedia"].validate.Validate(request) == nil {
+		t.Fatal("accepted invalid fit")
+	}
+	for _, body := range []args{{}, {"name": " "}} {
+		if ops["updateNode"].validate.Validate(args{"nodeId": randomID(), "body": body, "ifMatch": `"v1"`}) == nil {
+			t.Fatal("accepted blank rename")
+		}
 	}
 	r, _, err := ops["appendUpload"].request(t.Context(), args{"uploadId": randomID(), "uploadOffset": 1500000.0, "data": "YQ=="})
 	if err != nil || r.Header.Get("Upload-Offset") != "1500000" {

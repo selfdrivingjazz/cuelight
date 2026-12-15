@@ -294,6 +294,18 @@ func (s *Store) UpdateMedia(ctx context.Context, mutation media.Mutation, id str
 	return result, err
 }
 
+// UploadedVideo finds the same first playable original as the library's
+// default ordering, without loading or paging through unrelated media.
+func (s *Store) UploadedVideo(ctx context.Context, digest string) (media.Media, error) {
+	item, err := scanAuthoredMedia(s.q(ctx).QueryRowContext(ctx, authoredMediaSelect+`
+		WHERE m.kind='file' AND r.digest=$1 AND r.state='ready' AND r.media_type LIKE 'video/%'
+		ORDER BY m.created_at, m.id LIMIT 1`, digest))
+	if errors.Is(err, sql.ErrNoRows) {
+		return media.Media{}, nil
+	}
+	return item, wrap("look up imported video", err)
+}
+
 func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter media.MediaListFilter) (page.Response[media.Media], error) {
 	request, err := request.Normalize()
 	if err != nil {
@@ -307,17 +319,11 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 	if !ok {
 		return page.Response[media.Media]{}, page.ErrSortInvalid
 	}
-	codec := page.DefaultCodec()
-	var pos page.Position
-	var previous *string
-	if request.Cursor != "" {
-		pos, err = codec.Decode(request.Cursor)
-		if err != nil || pos.Resource != "media" || pos.Sort != sortKey || pos.Order != request.Order {
-			return page.Response[media.Media]{}, page.ErrCursorInvalid
-		}
-		previousValue := pos.Previous
-		previous = &previousValue
+	pos, err := keyset(request, "media", sortKey)
+	if err != nil {
+		return page.Response[media.Media]{}, err
 	}
+	op, order := pageDirection(pos)
 	clauses := []string{"1=1"}
 	args := make([]any, 0, 5)
 	if request.Search != "" {
@@ -340,10 +346,6 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 		clauses = append(clauses, "m.asset_id = ANY(ARRAY(SELECT jsonb_array_elements_text($"+strconv.Itoa(len(args))+"::jsonb)::uuid))")
 	}
 	if request.Cursor != "" {
-		op := ">"
-		if request.Order == "desc" {
-			op = "<"
-		}
 		var cursorValue any = pos.Value
 		switch sortKey {
 		case "createdAt":
@@ -362,10 +364,6 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 		args = append(args, cursorValue, pos.ID)
 		clauses = append(clauses, "("+sortColumn+", m.id::text) "+op+" ($"+strconv.Itoa(len(args)-1)+", $"+strconv.Itoa(len(args))+")")
 	}
-	order := "ASC"
-	if request.Order == "desc" {
-		order = "DESC"
-	}
 	orderBy := sortColumn + " " + order + ", m.id::text " + order
 	args = append(args, request.Limit+1)
 	rows, err := s.q(ctx).QueryContext(ctx, authoredMediaSelect+" WHERE "+strings.Join(clauses, " AND ")+" ORDER BY "+orderBy+" LIMIT $"+strconv.Itoa(len(args)), args...)
@@ -374,7 +372,7 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 	}
 	defer rows.Close()
 	items := make([]media.Media, 0, request.Limit)
-	var lastValue, lastID string
+	var firstValue, firstID, lastValue, lastID string
 	hasMore := false
 	for rows.Next() {
 		item, err := scanAuthoredMedia(rows)
@@ -396,6 +394,9 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 			default:
 				lastValue = created.UTC().Format(time.RFC3339Nano)
 			}
+			if len(items) == 1 {
+				firstValue, firstID = lastValue, lastID
+			}
 		} else {
 			hasMore = true
 		}
@@ -403,15 +404,7 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 	if err := rows.Err(); err != nil {
 		return page.Response[media.Media]{}, wrap("iterate authored media", err)
 	}
-	var next *string
-	if hasMore {
-		v, e := codec.Encode(page.Position{Resource: "media", Sort: sortKey, Order: request.Order, Value: lastValue, ID: lastID, Previous: request.Cursor})
-		if e != nil {
-			return page.Response[media.Media]{}, e
-		}
-		next = &v
-	}
-	return page.NewResponse(items, next, previous, hasMore), nil
+	return keysetPage(items, pos, firstValue, firstID, lastValue, lastID, hasMore)
 }
 func jsonStrings(values []string) string {
 	if values == nil {

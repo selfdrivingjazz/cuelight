@@ -38,17 +38,17 @@ func TestPublishChunkedAndReuseDigest(t *testing.T) {
 		if ctx.Value(key{}) != "caller" {
 			t.Fatal("lost actor context")
 		}
-		if op != "appendUpload" && op != "listMedia" {
+		if op != "appendUpload" && op != "uploadedVideo" {
 			if k, _ := args["idempotencyKey"].(string); len(k) < 16 {
 				t.Fatal("missing idempotency key")
 			}
 		}
 		switch op {
-		case "listMedia":
-			if args["cursor"] == nil {
-				return json.RawMessage(`{"items":[{"id":"other","kind":"file","artifact":{"digest":"different"}}],"page":{"nextCursor":"second"}}`), nil
+		case "uploadedVideo":
+			if stored == nil || args["digest"] != object.Digest {
+				return json.RawMessage(`{}`), nil
 			}
-			return json.RawMessage(`{"items":[` + string(stored) + `]}`), nil
+			return stored, nil
 		case "createUpload":
 			if stored != nil {
 				t.Fatal("uploaded duplicate video")

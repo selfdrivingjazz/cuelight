@@ -127,21 +127,15 @@ func publish(ctx context.Context, call Call, file *os.File, title string) (item,
 	case <-ctx.Done():
 		return item{}, ctx.Err()
 	}
-	args := map[string]any{"kind": "file", "mediaType": "video", "playable": true, "limit": page.MaxLimit}
-	for {
-		list, err := invoke[page.Response[item]](ctx, call, "listMedia", args)
-		if err != nil {
-			return item{}, err
+	existing, err := invoke[item](ctx, call, "uploadedVideo", map[string]any{"digest": digest})
+	if err != nil {
+		return item{}, err
+	}
+	if existing.ID != "" {
+		if existing.Artifact.Digest != digest {
+			return item{}, errResponse
 		}
-		for _, existing := range list.Items {
-			if existing.Artifact.Digest == digest {
-				return existing, nil
-			}
-		}
-		if list.Page.NextCursor == nil {
-			break
-		}
-		args["cursor"] = *list.Page.NextCursor
+		return existing, nil
 	}
 	upload, err := invoke[struct {
 		ID            string

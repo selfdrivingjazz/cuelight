@@ -38,7 +38,7 @@ type Position struct {
 	Order    string `json:"order,omitempty"`
 	Value    string `json:"value,omitempty"`
 	ID       string `json:"id,omitempty"`
-	Previous string `json:"previous,omitempty"`
+	Backward bool   `json:"backward,omitempty"`
 	Sequence int64  `json:"sequence,omitempty"`
 }
 

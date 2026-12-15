@@ -8,6 +8,7 @@ import (
 	"mime"
 	"strings"
 
+	"github.com/selfdrivingjazz/cuelight/internal/control/transaction"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
 
@@ -244,7 +245,12 @@ func (s *Service) CompleteUpload(ctx context.Context, mutation Mutation, uploadI
 	if err != nil {
 		return Asset{}, err
 	}
-	_ = s.temporary.Remove(ctx, upload.ID)
+	// A failed audit or idempotency write can still roll back the enclosing
+	// transaction. Until it commits, the upload must remain retryable.
+	id := upload.ID
+	transaction.AfterCommit(ctx, func() {
+		_ = s.temporary.Remove(context.WithoutCancel(ctx), id)
+	})
 	return completed, nil
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
+	"github.com/selfdrivingjazz/cuelight/internal/control/transaction"
 	"github.com/selfdrivingjazz/cuelight/internal/control/webnode"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
@@ -239,7 +240,8 @@ func testBlockedMediaLease(t *testing.T, db *sql.DB, repo *Store, parent webnode
 	}
 	close(advanced)
 	if revoke {
-		if err := repo.RevokeBrowserNode(context.WithValue(ctx, transactionContextKey{}, tx), parent.NodeID, after); err != nil {
+		txCtx, _ := transaction.Bind(ctx, tx)
+		if err := repo.RevokeBrowserNode(txCtx, parent.NodeID, after); err != nil {
 			t.Fatal(err)
 		}
 	}

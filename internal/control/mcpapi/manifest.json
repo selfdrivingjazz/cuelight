@@ -59,7 +59,7 @@
     "description": "Append base64 data at the current upload offset (up to 750,000 decoded bytes).",
     "destructiveHint": false,
     "effect": "edit",
-    "idempotentHint": false,
+    "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
@@ -638,10 +638,15 @@
               "properties": {
                 "kind": {
                   "const": "file"
+                },
+                "title": {
+                  "pattern": "\\S"
                 }
               },
               "required": [
-                "assetId"
+                "assetId",
+                "title",
+                "playback"
               ]
             }
           ],
@@ -1490,7 +1495,7 @@
     ]
   },
   "deleteMedia": {
-    "description": "Delete media.",
+    "description": "Delete one web page from the library. Uploaded files cannot be deleted.",
     "destructiveHint": true,
     "effect": "delete",
     "idempotentHint": true,
@@ -4584,9 +4589,13 @@
             "name": {
               "maxLength": 120,
               "minLength": 1,
+              "pattern": "\\S",
               "type": "string"
             }
           },
+          "required": [
+            "name"
+          ],
           "type": "object"
         },
         "ifMatch": {

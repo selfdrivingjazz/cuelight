@@ -11,6 +11,7 @@ import (
 	"io"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/selfdrivingjazz/cuelight/internal/control/transaction"
 )
 
 var (
@@ -54,13 +55,11 @@ func (s *Store) EnsureActor(ctx context.Context, id, name string) error {
 	return wrap("ensure actor", err)
 }
 
-type transactionContextKey struct{}
-
 func (s *Store) q(ctx context.Context) queryer {
 	if s.bound != nil {
 		return s.bound
 	}
-	if tx, ok := ctx.Value(transactionContextKey{}).(*sql.Tx); ok {
+	if tx := transaction.Current(ctx); tx != nil {
 		return tx
 	}
 	return s.db
@@ -74,14 +73,14 @@ func (s *Store) inTransaction(ctx context.Context, fn func(context.Context, *sql
 		}
 		return fn(ctx, tx)
 	}
-	if tx, ok := ctx.Value(transactionContextKey{}).(*sql.Tx); ok {
+	if tx := transaction.Current(ctx); tx != nil {
 		return fn(ctx, tx)
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return wrap("begin transaction", err)
 	}
-	txCtx := context.WithValue(ctx, transactionContextKey{}, tx)
+	txCtx, committed := transaction.Bind(ctx, tx)
 	if err := fn(txCtx, tx); err != nil {
 		_ = tx.Rollback()
 		return err
@@ -89,6 +88,7 @@ func (s *Store) inTransaction(ctx context.Context, fn func(context.Context, *sql
 	if err := tx.Commit(); err != nil {
 		return wrap("commit transaction", err)
 	}
+	committed()
 	return nil
 }
 
