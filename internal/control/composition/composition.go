@@ -3,6 +3,7 @@ package composition
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -140,7 +141,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	playerService.Software = softwareService
 	runtime.Reporter.Go(errorreport.ComponentUpdates, errorreport.OperationRun, func() { softwareService.RunFeed(context.Background()) })
 
-	remoteService := &remote.Service{Policies: repository, PublicURL: config.PublicURL, TTL: 12 * time.Hour}
+	remoteService := newRemoteService(config, repository)
 	operatorRepository := store.NewOperatorAdapter(repository)
 	authoredMediaService, err := media.NewAuthoredService(operatorRepository, randomID)
 	if err != nil {
@@ -298,6 +299,10 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	root.Handle("/node", http.RedirectHandler("/node/", http.StatusMovedPermanently))
 	root.Handle("/", webui.Handler(webui.ControllerWeb))
 	return withVersionHeader(root), nil
+}
+
+func newRemoteService(config app.Config, policies remote.PolicyRepository) *remote.Service {
+	return &remote.Service{Policies: policies, PublicURL: cmp.Or(config.RemotePublicURL, config.PublicURL), TTL: 12 * time.Hour}
 }
 
 // withVersionHeader stamps every response with control's software version;

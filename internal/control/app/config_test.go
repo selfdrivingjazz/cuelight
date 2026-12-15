@@ -40,6 +40,15 @@ func TestLoadConfigRejectsOutOfBoundsValues(t *testing.T) {
 		{"short shutdown", "CUELIGHT_CONTROL_SHUTDOWN_TIMEOUT", "500ms"},
 		{"large headers", "CUELIGHT_CONTROL_MAX_HEADER_BYTES", "1048577"},
 		{"insecure public URL", "CUELIGHT_CONTROL_PUBLIC_URL", "http://controller.example"},
+		{"insecure remote", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "http://phone.example"},
+		{"relative remote", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "/remote/"},
+		{"missing remote host", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://:443"},
+		{"remote credentials", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://user@phone.example"},
+		{"remote path", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://phone.example/app"},
+		{"remote query", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://phone.example/?"},
+		{"remote fragment", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://phone.example/#token"},
+		{"remote port", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://phone.example:65536"},
+		{"malformed remote", "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", "https://[phone.example]"},
 		{"bare trusted address", "CUELIGHT_CONTROL_TRUSTED_NETWORKS", "10.0.0.0/8,192.168.1.10"},
 		{"malformed trusted prefix", "CUELIGHT_CONTROL_TRUSTED_NETWORKS", "10.0.0.0/33"},
 		{"relative local media root", "CUELIGHT_CONTROL_MEDIA_ROOTS", "relative/directory"},
@@ -54,6 +63,17 @@ func TestLoadConfigRejectsOutOfBoundsValues(t *testing.T) {
 				t.Fatalf("error = %v, want ConfigError for %s", err, test.field)
 			}
 		})
+	}
+}
+
+func TestLoadConfigRemoteOriginDoesNotReplacePublicURL(t *testing.T) {
+	values := validConfigEnvironment()
+	for _, origin := range []string{"", "https://phone.example:8486/", "https://[2001:db8::1]"} {
+		values["CUELIGHT_CONTROL_REMOTE_PUBLIC_URL"] = origin
+		config, err := LoadConfig(mapLookup(values))
+		if err != nil || config.RemotePublicURL != origin || config.PublicURL != "https://controller.example" {
+			t.Fatalf("remote = %q, public = %q, err = %v", config.RemotePublicURL, config.PublicURL, err)
+		}
 	}
 }
 

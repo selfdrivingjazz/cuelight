@@ -76,12 +76,19 @@ type session struct {
 	generation int64
 	// qrHash is the node-issued token the screen currently shows; tokenHashes
 	// holds earlier node-issued tokens and operator-minted links.
-	qrHash            [32]byte
-	tokenHashes       [][32]byte
-	appToken          string
-	appHash           [32]byte
-	showQR            bool
-	expiresAt         time.Time
+	qrHash      [32]byte
+	tokenHashes [][32]byte
+	appToken    string
+	appHash     [32]byte
+	showQR      bool
+	expiresAt   time.Time
+	retiring    bool
+	*inputState
+}
+
+// Overlapping QR sessions have separate credentials and deadlines but one
+// input stream, control set and rate limit for the screen.
+type inputState struct {
 	lastSequence      int64
 	events            []Event
 	wake              chan struct{}
@@ -161,13 +168,20 @@ func (s *Service) Create(ctx context.Context, nodeID string, generation int64) (
 	}
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
-	if value := s.sessions[existingID]; value != nil && value.generation == since && now.Before(value.expiresAt) {
+	value := s.sessions[existingID]
+	if value != nil && value.retiring {
+		value = s.activeSession(nodeID)
+	}
+	if value != nil && value.generation == since && now.Before(value.expiresAt) {
 		value.tokenHashes = appendBounded(value.tokenHashes, value.qrHash)
 		value.qrHash = fresh.qrHash
 		value.expireControls(now, generation)
+		// A new presentation polls from the start. An app still polling the
+		// same generation keeps its cursor across the player's renewal.
+		if value.generation != generation || value.appToken == "" {
+			value.events = nil
+		}
 		value.generation, value.showQR, value.expiresAt = generation, policy.ShowQR, fresh.expiresAt
-		// The new presentation polls from the start; earlier input is not its.
-		value.events = []Event{}
 		return s.created(value.id, token, value.showQR, value.expiresAt), nil
 	}
 	s.install(fresh)
@@ -185,10 +199,7 @@ func (s *Service) newSession(nodeID string, generation int64, showQR bool, now t
 		return nil, "", err
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
-	// Sequences start at the creation time in microseconds so they stay
-	// monotonic across session renewals and control-plane restarts; consumers
-	// holding an older cursor keep receiving the new session's events.
-	return &session{id: base64.RawURLEncoding.EncodeToString(idBytes), nodeID: nodeID, generation: generation, qrHash: sha256.Sum256([]byte(token)), showQR: showQR, expiresAt: now.Add(s.TTL), events: []Event{}, wake: make(chan struct{}), changed: make(chan struct{}), windowStarted: now, lastSequence: now.UnixMicro()}, token, nil
+	return &session{id: base64.RawURLEncoding.EncodeToString(idBytes), nodeID: nodeID, generation: generation, qrHash: sha256.Sum256([]byte(token)), showQR: showQR, expiresAt: now.Add(s.TTL)}, token, nil
 }
 
 // install makes value its node's only session, ending the node's others.
@@ -196,11 +207,16 @@ func (s *Service) newSession(nodeID string, generation int64, showQR bool, now t
 func (s *Service) install(value *session) {
 	for sessionID, existing := range s.sessions {
 		if existing.nodeID == value.nodeID {
-			close(existing.wake)
-			close(existing.changed)
+			if !existing.retiring {
+				close(existing.wake)
+				close(existing.changed)
+			}
 			delete(s.sessions, sessionID)
 		}
 	}
+	// Keep cursors monotonic across restarts and non-overlapping sessions.
+	now := value.expiresAt.Add(-s.TTL)
+	value.inputState = &inputState{wake: make(chan struct{}), changed: make(chan struct{}), windowStarted: now, lastSequence: now.UnixMicro()}
 	s.sessions[value.id] = value
 }
 
@@ -315,7 +331,7 @@ func (s *Service) Link(ctx context.Context, nodeID string) (SessionCreated, erro
 func (s *Service) activeSession(nodeID string) *session {
 	now := s.Now().UTC()
 	for _, value := range s.sessions {
-		if value.nodeID == nodeID && now.Before(value.expiresAt) {
+		if value.nodeID == nodeID && !value.retiring && now.Before(value.expiresAt) {
 			return value
 		}
 	}
@@ -342,6 +358,25 @@ func (s *Service) AppSession(ctx context.Context, nodeID string) (SessionCreated
 	value := s.activeSession(nodeID)
 	if value == nil {
 		return SessionCreated{}, ErrSessionMissing
+	}
+	// App event polls last up to 30 seconds. Advertise the next QR several
+	// polls early, keeping the old one usable until its original deadline.
+	now := s.Now().UTC()
+	if value.showQR && value.expiresAt.Sub(now) <= min(2*time.Minute, s.TTL/2) {
+		fresh, token, err := s.newSession(nodeID, value.generation, true, now)
+		if err != nil {
+			return SessionCreated{}, err
+		}
+		for id, previous := range s.sessions {
+			if previous.nodeID == nodeID && previous.retiring {
+				delete(s.sessions, id)
+			}
+		}
+		value.retiring = true
+		fresh.inputState = value.inputState
+		fresh.appToken, fresh.appHash = token, fresh.qrHash
+		s.sessions[fresh.id] = fresh
+		value = fresh
 	}
 	if value.appToken == "" {
 		tokenBytes := make([]byte, 32)

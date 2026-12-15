@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
@@ -75,7 +76,8 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	}
 
 	// The restarted control plane starts without sessions.
-	sessions := &remote.Service{Policies: repository, PublicURL: "https://control.example"}
+	now := time.Now()
+	sessions := &remote.Service{Policies: repository, PublicURL: "https://phone.example:8486", TTL: 12 * time.Hour, Now: func() time.Time { return now }}
 	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions})
 	phone := remote.NewHandler(sessions, nil)
 	type eventPage struct {
@@ -124,7 +126,8 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	if code := press(link.ID, link.Token); code != http.StatusAccepted {
 		t.Fatalf("operator link press = %d", code)
 	}
-	if page := poll(first.NextSequence); len(page.Events) != 1 || page.Events[0].Key != "Enter" || page.Remote == nil || page.Remote.URL != first.Remote.URL {
+	pressed := poll(first.NextSequence)
+	if page := pressed; len(page.Events) != 1 || page.Events[0].Key != "Enter" || page.Remote == nil || page.Remote.URL != first.Remote.URL {
 		t.Fatalf("guide poll after press = %#v", page)
 	}
 
@@ -136,8 +139,33 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	if code := press(sessionID, qrToken); code != http.StatusAccepted {
 		t.Fatalf("phone that scanned the guide after the player renewed = %d", code)
 	}
-	if page := poll(0); len(page.Events) != 1 || page.Remote == nil || page.Remote.URL != first.Remote.URL {
+	if page := poll(pressed.NextSequence); len(page.Events) != 1 || page.Remote == nil || page.Remote.URL != first.Remote.URL {
 		t.Fatalf("guide poll after the player renewed = %#v", page)
+	}
+
+	// A running guide sees the next session on its normal poll, without
+	// waiting for the player's renewal or stranding an in-flight scan.
+	now = renewed.ExpiresAt.Add(-time.Minute)
+	next := poll(0)
+	if next.Remote == nil || !next.Remote.ShowQR || !next.Remote.ExpiresAt.After(renewed.ExpiresAt) {
+		t.Fatal("guide did not receive a fresh QR before expiry")
+	}
+	fresh, err := url.Parse(next.Remote.URL)
+	if err != nil || fresh.Host != "phone.example:8486" || fresh.Path == qr.Path || fresh.Fragment == qr.Fragment {
+		t.Fatal("expected a new phone session and token on the phone origin")
+	}
+	if press(sessionID, qrToken) != http.StatusAccepted {
+		t.Fatal("old QR stopped working before expiry")
+	}
+	if page := poll(next.NextSequence); len(page.Events) != 1 || page.Remote == nil || page.Remote.URL != next.Remote.URL {
+		t.Fatal("guide lost a press or changed the new QR during overlap")
+	}
+	now = renewed.ExpiresAt
+	if press(sessionID, qrToken) != http.StatusGone {
+		t.Fatal("old QR still active after its deadline")
+	}
+	if press(strings.TrimPrefix(fresh.Path, "/remote/"), strings.TrimPrefix(fresh.Fragment, "token=")) != http.StatusAccepted {
+		t.Fatal("new QR stopped working at the old deadline")
 	}
 
 	// With remote input off nothing is restored.

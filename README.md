@@ -234,6 +234,15 @@ desktop renderer, which injects them as native input. Get a phone link for a
 node's active session on the screen's **Remote** tab (`/screens/{id}/remote`) or with
 `cuelight node remote-link NODE_ID`; **Show QR** also draws one in the corner of the output.
 
+If phones use a different route to control, set `CUELIGHT_CONTROL_REMOTE_PUBLIC_URL`
+to a trusted HTTPS origin such as `https://remote.example.org:8443` and restart
+control. It defaults to `CUELIGHT_CONTROL_PUBLIC_URL` and changes only phone links
+and QR codes. Serve `/remote/…`, the page's static assets and
+`/api/v1/remote/sessions/…` from that origin, forwarding the Authorization header.
+Keep phone links private: the fragment contains the remote token. App-access
+guides get a fresh QR through their regular event polls before the 12-hour
+session expires. The previous code works until its deadline.
+
 Remote settings stick to the screen: an assignment that omits `remoteInput`/`showQr`
 (the bulk assign, `cuelight play`, `cuelight assignment set` without remote flags) keeps
 the screen's current values, and the remote session — with every phone already
