@@ -6,7 +6,7 @@ export function connect({ onControl, onInput, onRemote } = {}) {
   const api = fragment.get("cuelight-api")?.replace(/\/+$/, "");
   const direct = !!(api && token);
   const parentOrigin = document.referrer && new URL(document.referrer).origin;
-  let channel, current, closed = false, pending, posting = false;
+  let channel, current, closed = false, pending, posting = false, ready = !direct;
   let heartbeat, renewal;
   const poll = new AbortController();
   if (direct) {
@@ -44,7 +44,7 @@ export function connect({ onControl, onInput, onRemote } = {}) {
 
   // At most one write in flight, coalescing intervening state changes.
   async function publish() {
-    if (!current) return;
+    if (!current || !ready) return;
     if (!direct) { channel?.postMessage({ type: "controls", ...current }); return; }
     pending = current;
     if (posting) return;
@@ -63,15 +63,15 @@ export function connect({ onControl, onInput, onRemote } = {}) {
   }
 
   async function events() {
-    let after = 0, first = true;
+    let after = 0;
     while (!closed) {
       try {
-        const response = await request(`remote/events?after=${after}&waitSeconds=${first ? 0 : 25}`, { signal: poll.signal });
+        const response = await request(`remote/events?after=${after}&waitSeconds=${ready ? 25 : 0}`, { signal: poll.signal });
         const page = await response.json();
         if (closed) return;
         after = page.nextSequence;
         onRemote?.(page.remote);
-        if (first) { first = false; void publish(); }
+        if (!ready) { ready = true; void publish(); }
         else for (const event of page.events) receive(event);
       } catch (error) {
         if (closed) return;
@@ -94,7 +94,9 @@ export function connect({ onControl, onInput, onRemote } = {}) {
 
   function set(controls) {
     if (closed) return;
-    const revision = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    if (controls === null && !current?.controls) return;
+    const revision = controls === null ? current.revision :
+      Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
     current = { revision, controls };
     void publish();
   }
@@ -109,7 +111,7 @@ export function connect({ onControl, onInput, onRemote } = {}) {
   function close() {
     if (closed) return;
     stop();
-    if (current) { current = { revision: current.revision, controls: null }; void publish(); }
+    if (current?.controls) { current = { revision: current.revision, controls: null }; void publish(); }
     channel?.close();
   }
   if (direct) {
