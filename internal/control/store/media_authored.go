@@ -26,7 +26,9 @@ func (s *Store) CreateMedia(ctx context.Context, mutation media.Mutation, value 
 		AssetID, Title, Description, Artist, ArtworkAssetID string
 		Tags                                                []string
 		Playback                                            media.Playback
-	}{value.AssetID, value.Title, value.Description, value.Artist, value.ArtworkAssetID, value.Tags, value.Playback})
+		Credit                                              string `json:",omitempty"`
+		Source                                              string `json:",omitempty"`
+	}{value.AssetID, value.Title, value.Description, value.Artist, value.ArtworkAssetID, value.Tags, value.Playback, value.Credit, value.Source})
 	if err != nil {
 		return media.Media{}, err
 	}
@@ -37,10 +39,10 @@ func (s *Store) CreateMedia(ctx context.Context, mutation media.Mutation, value 
 				return "", err
 			}
 			_, err := tx.ExecContext(txCtx, `INSERT INTO media
-				(id, asset_id, title, description, artist, tags, artwork_asset_id, fit, loop, muted, volume, orientation, version, created_by, updated_by)
-				VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), ARRAY(SELECT jsonb_array_elements_text($6::jsonb)), NULLIF($7, '')::uuid, $8, $9, $10, $11, $12, 1, $13, $13)`,
+				(id, asset_id, title, description, artist, tags, artwork_asset_id, fit, loop, muted, volume, orientation, version, created_by, updated_by, credit, source)
+				VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF($5, ''), ARRAY(SELECT jsonb_array_elements_text($6::jsonb)), NULLIF($7, '')::uuid, $8, $9, $10, $11, $12, 1, $13, $13, $14, $15)`,
 				value.ID, value.AssetID, value.Title, value.Description, value.Artist, jsonStrings(value.Tags), value.ArtworkAssetID,
-				value.Playback.Fit, value.Playback.Loop, value.Playback.Muted, value.Playback.Volume, value.Playback.Orientation, mutation.ActorID)
+				value.Playback.Fit, value.Playback.Loop, value.Playback.Muted, value.Playback.Volume, value.Playback.Orientation, mutation.ActorID, value.Credit, value.Source)
 			if err != nil {
 				return "", wrap("create authored media", err)
 			}
@@ -68,7 +70,7 @@ func (s *Store) GetMedia(ctx context.Context, id string) (media.Media, error) {
 // authoredMediaSelect reads every media kind: file media join their asset's
 // original artifact and poster; web media carry their own capture columns.
 const authoredMediaSelect = `SELECT m.id::text, m.kind, COALESCE(m.asset_id::text, ''), COALESCE(m.url, ''),
-	m.app_access, m.favicon_url, m.title, m.description, m.artist,
+	m.app_access, m.favicon_url, m.title, m.description, m.artist, m.credit, m.source,
 	array_to_json(m.tags), m.artwork_asset_id::text, m.fit, m.loop, m.muted, m.volume, m.orientation, m.version,
 	m.created_by::text, m.updated_by::text, m.created_at, m.updated_at,
 	COALESCE(r.digest, ''), COALESCE(r.size_bytes, 0), COALESCE(r.media_type, ''), COALESCE(r.state, ''),
@@ -91,7 +93,7 @@ func scanAuthoredMedia(row rowScanner) (media.Media, error) {
 	var attempted, captured sql.NullTime
 	var state string
 	if err := row.Scan(&value.ID, &value.Kind, &value.AssetID, &value.URL, &value.AppAccess, &value.FaviconURL,
-		&value.Title, &description, &artist, &tags, &artwork, &value.Playback.Fit,
+		&value.Title, &description, &artist, &value.Credit, &value.Source, &tags, &artwork, &value.Playback.Fit,
 		&value.Playback.Loop, &value.Playback.Muted, &value.Playback.Volume, &value.Playback.Orientation,
 		&value.Version, &value.CreatedBy, &value.UpdatedBy, &value.CreatedAt, &value.UpdatedAt,
 		&value.Artifact.Digest, &value.Artifact.Size, &value.Artifact.MediaType, &state,
@@ -198,7 +200,7 @@ func (s *Store) UpdateMedia(ctx context.Context, mutation media.Mutation, id str
 		if err != nil {
 			return err
 		}
-		if current.Kind == media.KindWeb && (patch.Playback != nil || patch.ArtworkAssetID != nil || patch.Artist != nil) {
+		if current.Kind == media.KindWeb && (patch.Playback != nil || patch.ArtworkAssetID != nil || patch.Artist != nil || patch.Credit != nil || patch.Source != nil) {
 			return fmt.Errorf("%w: web media support title, description, tags, and appAccess only", media.ErrWrongKind)
 		}
 		if current.Kind != media.KindWeb && patch.AppAccess != nil {
@@ -227,6 +229,16 @@ func (s *Store) UpdateMedia(ctx context.Context, mutation media.Mutation, id str
 				sets = append(sets, "artist = NULLIF($"+strconv.Itoa(n)+", '')")
 				args = append(args, *patch.Artist)
 				n++
+			}
+			for _, field := range []struct {
+				name  string
+				value *string
+			}{{"credit", patch.Credit}, {"source", patch.Source}} {
+				if field.value != nil {
+					sets = append(sets, field.name+" = $"+strconv.Itoa(n))
+					args = append(args, *field.value)
+					n++
+				}
 			}
 			if patch.Tags != nil {
 				sets = append(sets, "tags = ARRAY(SELECT jsonb_array_elements_text($"+strconv.Itoa(n)+"::jsonb))")

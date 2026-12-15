@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -47,6 +48,17 @@ class MainActivity : Activity() {
     private var config: NodeConfig? = null
     @Volatile private var bridgeGrant = NodeBridgeGrant()
     private val updateListener: (JSONObject) -> Unit = ::dispatchUpdateEvent
+    private val displayManager by lazy { getSystemService(DisplayManager::class.java) }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        @Suppress("DEPRECATION")
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == windowManager.defaultDisplay.displayId) {
+                web.evaluateJavascript("window.dispatchEvent(new Event('cuelight-android-display'))", null)
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -113,7 +125,17 @@ class MainActivity : Activity() {
         web.loadUrl(bridgeGrant.pageUrl(url))
     }
 
+    override fun onStart() {
+        super.onStart()
+        displayManager.registerDisplayListener(displayListener, null)
+    }
+
     override fun onPause() { web.onPause(); super.onPause() }
+
+    override fun onStop() {
+        displayManager.unregisterDisplayListener(displayListener)
+        super.onStop()
+    }
 
     override fun onDestroy() {
         bridgeGrant.deactivate()
@@ -215,6 +237,13 @@ class MainActivity : Activity() {
 
         /** The shell's versionName; the browser node reports it as `softwareVersion`. */
         @JavascriptInterface fun appVersion(key: String): String = if (bridgeGrant.accepts(key)) BuildConfig.VERSION_NAME else ""
+
+        @Suppress("DEPRECATION")
+        @JavascriptInterface fun outputResolution(key: String): String {
+            if (!bridgeGrant.accepts(key)) return ""
+            val mode = windowManager.defaultDisplay.mode
+            return "${mode.physicalWidth}x${mode.physicalHeight}"
+        }
 
         /**
          * `{version, apkUrl, apkSha256}` → downloads, verifies and installs the APK. Returns true if

@@ -36,6 +36,7 @@ type TargetMedia struct {
 	URL       string
 	AppAccess bool
 	Playback  media.Playback
+	Display   canonical.DisplayMetadata
 }
 
 // PlaylistEntry is one playlist item: a file asset with its original
@@ -46,6 +47,7 @@ type PlaylistEntry struct {
 	AssetID         string
 	Artifact        Artifact
 	Web             *TargetMedia
+	Display         canonical.DisplayMetadata
 }
 
 type TargetCatalog interface {
@@ -83,7 +85,7 @@ type TargetPublisher struct {
 	Now                    func() time.Time
 }
 
-func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string) (canonical.EnvelopeV1, error) {
+func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string, gallery bool) (canonical.EnvelopeV1, error) {
 	mutation := Mutation{ActorID: actorID, IdempotencyKey: idempotencyKey}
 	if mutation.ActorID == "" || mutation.IdempotencyKey == "" {
 		return canonical.EnvelopeV1{}, ErrInvalidMutation
@@ -110,7 +112,7 @@ func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotency
 			if err != nil {
 				return PreparedPublication{}, err
 			}
-			return p.prepareSchedule(entries)
+			return p.prepareSchedule(entries, gallery)
 		})
 		return result.Envelope, err
 	}
@@ -130,11 +132,15 @@ func (p TargetPublisher) PublishTarget(ctx context.Context, actorID, idempotency
 		})
 		return result.Envelope, err
 	}
-	result, err := p.Media.Publish(ctx, mutation, PublishInput{Playback: canonical.PlaybackPayload{
+	var display *canonical.DisplayMetadata
+	if gallery {
+		display = &target.Display
+	}
+	result, err := p.Media.publish(ctx, mutation, PublishInput{Playback: canonical.PlaybackPayload{
 		AssetID: target.AssetID, Fit: target.Playback.Fit, Loop: target.Playback.Loop, Muted: target.Playback.Muted,
 		Volume: target.Playback.Volume, Orientation: target.Playback.Orientation,
 		AllowedDeliveryMode: []string{DeliveryCacheThenPlay, DeliveryStream},
-	}})
+	}}, display)
 	return result.Envelope, err
 }
 
@@ -208,7 +214,7 @@ func (p TargetPublisher) prepareWeb(web canonical.WebPresentation) (PreparedPubl
 
 // prepareSchedule loops the playlist from now until the horizon. Web items
 // make the release require the "web" feature.
-func (p TargetPublisher) prepareSchedule(entries []PlaylistEntry) (PreparedPublication, error) {
+func (p TargetPublisher) prepareSchedule(entries []PlaylistEntry, gallery bool) (PreparedPublication, error) {
 	if len(entries) == 0 {
 		return PreparedPublication{}, ErrPlaylistEmpty
 	}
@@ -233,10 +239,13 @@ func (p TargetPublisher) prepareSchedule(entries []PlaylistEntry) (PreparedPubli
 		}
 		artifacts[entry.Artifact.Digest] = canonical.Artifact{Digest: entry.Artifact.Digest, Size: entry.Artifact.Size, MediaType: entry.Artifact.MediaType}
 	}
+	if gallery && len(artifacts) != 0 {
+		features = append(features, canonical.FeatureGallery)
+	}
 	items := make([]canonical.MediaScheduleItem, 0, len(entries))
 	at := start
 	for occurrence := 0; at.Before(horizon) && len(items) < scheduleMaxItems; occurrence++ {
-		entry := entries[occurrence%len(entries)]
+		entry := &entries[occurrence%len(entries)]
 		end := at.Add(time.Duration(entry.DurationSeconds) * time.Second)
 		item := canonical.MediaScheduleItem{ID: entry.ID + "#" + strconv.Itoa(occurrence/len(entries)), StartsAt: at.Format(time.RFC3339), EndsAt: end.Format(time.RFC3339)}
 		if entry.Web != nil {
@@ -244,6 +253,9 @@ func (p TargetPublisher) prepareSchedule(entries []PlaylistEntry) (PreparedPubli
 		} else {
 			item.ArtifactDigest, item.MediaType = entry.Artifact.Digest, entry.Artifact.MediaType
 			item.Fit, item.Loop, item.Volume = "fit", true, 100
+			if gallery {
+				item.Display = &entry.Display
+			}
 		}
 		items = append(items, item)
 		at = end

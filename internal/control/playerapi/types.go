@@ -30,9 +30,9 @@ var (
 type Repository interface {
 	PutCapabilities(context.Context, string, client.CapabilityReport) error
 	CurrentAssignment(context.Context, string) (assignment.Assignment, bool, error)
-	// WaitForAssignment returns once the node's assignment generation exceeds
-	// generation or its software generation exceeds softwareGeneration.
-	WaitForAssignment(ctx context.Context, nodeID string, generation, softwareGeneration int64, wait time.Duration) error
+	ScreenPreferences(context.Context, string) (protocol.ScreenPreferences, int64, error)
+	// WaitForAssignment returns when content, software or screen preferences change.
+	WaitForAssignment(ctx context.Context, nodeID string, generation, softwareGeneration, preferencesRevision int64, wait time.Duration) error
 	AssignedRelease(context.Context, string, string) (assignment.Assignment, bool, error)
 	AuthorizeArtifact(context.Context, string, string) (bool, error)
 	RecordReport(context.Context, string, client.NodeReport) (bool, error)

@@ -2,7 +2,9 @@ package client
 
 import (
 	"encoding/json"
-	"fmt"
+	"time"
+
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
 // Problem is an RFC 9457 problem detail returned by the Cuelight API.
@@ -100,11 +102,12 @@ type RemoteLink struct {
 }
 
 type Node struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	CredentialState    string `json:"credentialState"`
-	DesiredGeneration  int64  `json:"desiredGeneration,omitempty"`
-	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	ScreenPreferences  *protocol.ScreenPreferences `json:"screenPreferences,omitempty"`
+	ID                 string                      `json:"id"`
+	Name               string                      `json:"name"`
+	CredentialState    string                      `json:"credentialState"`
+	DesiredGeneration  int64                       `json:"desiredGeneration,omitempty"`
+	ObservedGeneration int64                       `json:"observedGeneration,omitempty"`
 }
 
 type Upload struct {

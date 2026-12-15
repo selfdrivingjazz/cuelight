@@ -36,8 +36,24 @@ const (
 
 	// FeatureWeb is the required feature for releases that render live web
 	// pages (web presentations and media schedules with web items).
-	FeatureWeb = "web"
+	FeatureWeb     = "web"
+	FeatureGallery = "gallery-v1"
 )
+
+// DisplayMetadata is immutable attribution for a directly rendered media item.
+type DisplayMetadata struct {
+	Title  string `json:"title,omitempty"`
+	Artist string `json:"artist,omitempty"`
+	Credit string `json:"credit,omitempty"`
+	Source string `json:"source,omitempty"`
+}
+
+func validateDisplayMetadata(display *DisplayMetadata, features []string) error {
+	if display != nil && !slices.Contains(features, FeatureGallery) {
+		return errors.New("display metadata requires gallery-v1")
+	}
+	return nil
+}
 
 type MediaPresentation struct {
 	Playback PlaybackPayload `json:"playback"`
@@ -66,6 +82,7 @@ type MediaScheduleItem struct {
 	ImageDurationSecond int                   `json:"imageDurationSeconds,omitempty"`
 	Orientation         int                   `json:"orientation"`
 	Web                 *MediaScheduleWebItem `json:"web,omitempty"`
+	Display             *DisplayMetadata      `json:"display,omitempty"`
 }
 
 // MediaScheduleWebItem is a live web page scheduled inside a media schedule.
@@ -114,14 +131,15 @@ type Artifact struct {
 }
 
 type PlaybackPayload struct {
-	AssetID             string   `json:"assetId"`
-	Fit                 string   `json:"fit"`
-	Loop                bool     `json:"loop"`
-	Muted               bool     `json:"muted"`
-	Volume              int      `json:"volume"`
-	ImageDurationSecond int      `json:"imageDurationSeconds,omitempty"`
-	Orientation         int      `json:"orientation"`
-	AllowedDeliveryMode []string `json:"allowedDeliveryModes"`
+	AssetID             string           `json:"assetId"`
+	Fit                 string           `json:"fit"`
+	Loop                bool             `json:"loop"`
+	Muted               bool             `json:"muted"`
+	Volume              int              `json:"volume"`
+	ImageDurationSecond int              `json:"imageDurationSeconds,omitempty"`
+	Orientation         int              `json:"orientation"`
+	AllowedDeliveryMode []string         `json:"allowedDeliveryModes"`
+	Display             *DisplayMetadata `json:"display,omitempty"`
 }
 
 type PayloadV1 struct {
@@ -400,12 +418,20 @@ func validate(payload PayloadV1) error {
 		if err := validatePlayback(presentation.Media.Playback); err != nil {
 			return err
 		}
+		if err := validateDisplayMetadata(presentation.Media.Playback.Display, payload.RequiredFeatures); err != nil {
+			return err
+		}
 	case PresentationMediaSchedule:
 		if presentation.MediaSchedule == nil {
 			return errors.New("media schedule presentation is required")
 		}
 		if err := validateMediaSchedule(*presentation.MediaSchedule, payload.Artifacts, payload.RequiredFeatures); err != nil {
 			return err
+		}
+		for _, item := range presentation.MediaSchedule.Items {
+			if err := validateDisplayMetadata(item.Display, payload.RequiredFeatures); err != nil {
+				return err
+			}
 		}
 		if len(payload.Artifacts) == 0 {
 			return nil

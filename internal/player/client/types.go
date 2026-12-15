@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -53,16 +54,17 @@ type CapabilityReport struct {
 }
 
 type Assignment struct {
-	ID                 string                   `json:"id"`
-	NodeID             string                   `json:"nodeId"`
-	ReleaseID          string                   `json:"releaseId"`
-	ReleaseDigest      string                   `json:"releaseDigest"`
-	PresentationKind   release.PresentationKind `json:"presentationKind"`
-	DeliveryMode       string                   `json:"deliveryMode"`
-	ExpectedGeneration int64                    `json:"expectedGeneration"`
-	DesiredGeneration  int64                    `json:"desiredGeneration"`
-	RemoteInput        bool                     `json:"remoteInput"`
-	ShowQR             bool                     `json:"showQr"`
+	ID                 string                      `json:"id"`
+	NodeID             string                      `json:"nodeId"`
+	ReleaseID          string                      `json:"releaseId"`
+	ReleaseDigest      string                      `json:"releaseDigest"`
+	PresentationKind   release.PresentationKind    `json:"presentationKind"`
+	DeliveryMode       string                      `json:"deliveryMode"`
+	ExpectedGeneration int64                       `json:"expectedGeneration"`
+	DesiredGeneration  int64                       `json:"desiredGeneration"`
+	RemoteInput        bool                        `json:"remoteInput"`
+	ShowQR             bool                        `json:"showQr"`
+	ScreenPreferences  *protocol.ScreenPreferences `json:"screenPreferences,omitempty"`
 	// Software is the vendor-signed version control wants the node to run;
 	// absent means stay put.
 	Software *SoftwareTarget `json:"software,omitempty"`
@@ -175,6 +177,7 @@ type NodeReport struct {
 	HealthyReleaseDigest       *string                  `json:"healthyReleaseDigest"`
 	LastKnownGoodReleaseDigest *string                  `json:"lastKnownGoodReleaseDigest"`
 	CurrentContent             *CurrentContent          `json:"currentContent,omitempty"`
+	Display                    *protocol.DisplayMetrics `json:"display,omitempty"`
 	ReportedAt                 *time.Time               `json:"reportedAt,omitempty"`
 	Conditions                 []Condition              `json:"conditions"`
 }

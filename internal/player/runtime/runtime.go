@@ -20,6 +20,7 @@ import (
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/player/renderer"
 	"github.com/selfdrivingjazz/cuelight/internal/player/screenshot"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -261,6 +262,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	if generation < r.snapshot.DesiredGenerationSeen {
 		return nil
 	}
+	if screen, ok := r.deps.Renderer.(renderer.ScreenRenderer); ok && assignment.ScreenPreferences != nil {
+		screen.SetScreenPreferences(ctx, *assignment.ScreenPreferences)
+	}
 	if generation > r.snapshot.DesiredGenerationSeen {
 		r.snapshot.DesiredGenerationSeen = generation
 	}
@@ -439,6 +443,7 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 			return candidate, nil, ErrIncompatibleRelease
 		}
 		candidate.AssetID = playback.AssetID
+		candidate.Display = playback.Display
 		candidate.MediaID = wireString(playback, "mediaId")
 		candidate.Fit, candidate.Loop, candidate.Muted, candidate.Volume = playback.Fit, playback.Loop, playback.Muted, playback.Volume
 		candidate.ImageDurationSecond, candidate.Orientation = playback.ImageDurationSecond, playback.Orientation
@@ -497,7 +502,7 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 			if parseErr != nil {
 				return candidate, nil, parseErr
 			}
-			resolved := renderer.ScheduleItem{ID: item.ID, AssetID: wireString(item, "assetId"), MediaID: wireString(item, "mediaId"), StartsAt: start, EndsAt: end, MediaType: item.MediaType, Fit: item.Fit, Loop: item.Loop, Muted: item.Muted, Volume: item.Volume, ImageDurationSecond: item.ImageDurationSecond, Orientation: item.Orientation}
+			resolved := renderer.ScheduleItem{ID: item.ID, AssetID: wireString(item, "assetId"), MediaID: wireString(item, "mediaId"), StartsAt: start, EndsAt: end, MediaType: item.MediaType, Fit: item.Fit, Loop: item.Loop, Muted: item.Muted, Volume: item.Volume, ImageDurationSecond: item.ImageDurationSecond, Orientation: item.Orientation, Display: item.Display}
 			if item.Web != nil {
 				resolved.WebURL = item.Web.URL
 			} else if mode == DeliveryStream {
@@ -598,7 +603,7 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 			resolved := renderer.ScheduleItem{
 				ID: item.ID, AssetID: wireString(item, "assetId"), MediaID: wireString(item, "mediaId"), StartsAt: start, EndsAt: end, MediaType: item.MediaType,
 				Fit: item.Fit, Loop: item.Loop, Muted: item.Muted, Volume: item.Volume,
-				ImageDurationSecond: item.ImageDurationSecond, Orientation: item.Orientation,
+				ImageDurationSecond: item.ImageDurationSecond, Orientation: item.Orientation, Display: item.Display,
 			}
 			if item.Web != nil {
 				resolved.WebURL = item.Web.URL
@@ -860,8 +865,12 @@ func (r *Reconciler) flush(ctx context.Context) error {
 	for _, key := range keys {
 		conditions = append(conditions, r.conditions[key])
 	}
+	var display *protocol.DisplayMetrics
+	if screen, ok := r.deps.Renderer.(renderer.ScreenRenderer); ok {
+		display = screen.Display(ctx)
+	}
 	report := playerclient.NodeReport{
-		EventEpoch: r.epoch, Sequence: int64(r.reportSeq),
+		EventEpoch: r.epoch, Sequence: int64(r.reportSeq), Display: display,
 		DesiredGenerationSeen: int64(r.snapshot.DesiredGenerationSeen), ObservedGeneration: int64(r.snapshot.ObservedGeneration),
 		PresentationKind:       r.snapshot.PresentationKind,
 		RenderingReleaseDigest: stringPointer(r.snapshot.RenderingDigest), CandidateReleaseDigest: stringPointer(r.snapshot.CandidateDigest),

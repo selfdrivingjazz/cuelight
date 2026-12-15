@@ -3,6 +3,7 @@ package renderer
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -84,11 +85,10 @@ func TestChromiumMediaCandidateUsesBrowserLauncherAndSignalsReady(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := make([]byte, 16<<10)
-	count, _ := response.Body.Read(body)
+	body, err := io.ReadAll(response.Body)
 	response.Body.Close()
-	if response.StatusCode != http.StatusOK || !strings.Contains(string(body[:count]), "/bridge/v1/media/current") {
-		t.Fatalf("media page status=%d body=%s", response.StatusCode, body[:count])
+	if err != nil || response.StatusCode != http.StatusOK || !strings.Contains(string(body), "/bridge/v1/media/current") {
+		t.Fatalf("media page status=%d err=%v body=%s", response.StatusCode, err, body)
 	}
 	readyRequest, _ := http.NewRequest(http.MethodPost, strings.TrimSuffix(target, "/index.html")+"/bridge/v1/ready", nil)
 	readyResponse, err := http.DefaultClient.Do(readyRequest)

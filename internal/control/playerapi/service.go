@@ -68,7 +68,7 @@ func (s *Service) GetAssignment(ctx context.Context, nodeID, ifNoneMatch string,
 		return client.AssignmentResult{}, err
 	}
 	if etagMatches(ifNoneMatch, state.etag) && wait > 0 {
-		err = s.Repository.WaitForAssignment(ctx, nodeID, state.assignment.DesiredGeneration, state.softwareGeneration, wait)
+		err = s.Repository.WaitForAssignment(ctx, nodeID, state.assignment.DesiredGeneration, state.softwareGeneration, state.preferencesRevision, wait)
 		if err != nil {
 			return client.AssignmentResult{}, err
 		}
@@ -98,15 +98,18 @@ func (s *Service) GetAssignment(ctx context.Context, nodeID, ifNoneMatch string,
 	valueClient := toClientAssignment(value)
 	valueClient.PresentationKind = kind
 	valueClient.Software = state.software
+	valueClient.ScreenPreferences = &state.preferences
 	return client.AssignmentResult{Assignment: valueClient, ETag: state.etag}, nil
 }
 
 type assignmentState struct {
-	assignment         assignment.Assignment
-	found              bool
-	software           *client.SoftwareTarget
-	softwareGeneration int64
-	etag               string
+	assignment          assignment.Assignment
+	found               bool
+	software            *client.SoftwareTarget
+	softwareGeneration  int64
+	preferencesRevision int64
+	preferences         protocol.ScreenPreferences
+	etag                string
 }
 
 func (s *Service) assignmentState(ctx context.Context, nodeID string) (assignmentState, error) {
@@ -123,6 +126,13 @@ func (s *Service) assignmentState(ctx context.Context, nodeID string) (assignmen
 		}
 	}
 	state.etag = assignmentETag(state.assignment.DesiredGeneration, state.software)
+	state.preferences, state.preferencesRevision, err = s.Repository.ScreenPreferences(ctx, nodeID)
+	if err != nil {
+		return assignmentState{}, err
+	}
+	if state.preferencesRevision != 0 {
+		state.etag = fmt.Sprintf("%s-display-%d\"", strings.TrimSuffix(state.etag, "\""), state.preferencesRevision)
+	}
 	return state, nil
 }
 
@@ -160,6 +170,9 @@ func (s *Service) Report(ctx context.Context, nodeID string, report client.NodeR
 	}
 	if report.PresentationKind != "" && !validPresentationKind(report.PresentationKind) {
 		return false, fmt.Errorf("%w: invalid presentationKind", ErrInvalidRequest)
+	}
+	if report.Display != nil && !report.Display.Valid() {
+		return false, fmt.Errorf("%w: invalid display metrics", ErrInvalidRequest)
 	}
 	if content := report.CurrentContent; content != nil {
 		if content.State != client.ContentStatePlaying && content.State != client.ContentStatePaused &&

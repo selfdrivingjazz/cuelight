@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -259,7 +260,14 @@ func startWebCandidate(t *testing.T, candidate Candidate, tokens *appTokens) (We
 func TestChromiumAppAccessPageGetsTokenAndNoNativeInput(t *testing.T) {
 	tokens := &appTokens{}
 	launch, session, remote := startWebCandidate(t, Candidate{WebURL: "https://apps.example/guide?x=1#view=grid&cuelight-token=stale", AppAccess: true, MediaID: "media-7"}, tokens)
-	if launch.URL != "https://apps.example/guide?x=1#view=grid&cuelight-token=app%2Ftoken%2B1&cuelight-api=https%3A%2F%2Fcontrol.example%2Fapi%2Fv1" {
+	u, err := url.Parse(launch.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment, err := url.ParseQuery(u.EscapedFragment())
+	if err != nil || u.Host != "apps.example" || u.Path != "/guide" || u.Query().Get("x") != "1" ||
+		u.Query().Get("cuelightScreenContext") != `{"version":1,"galleryMode":false,"uiScale":"auto"}` ||
+		fragment.Get("view") != "grid" || fragment.Get("cuelight-token") != "app/token+1" || fragment.Get("cuelight-api") != "https://control.example/api/v1" {
 		t.Fatalf("app URL = %q", launch.URL)
 	}
 	if launch.Remote != nil {

@@ -54,6 +54,8 @@ type Media struct {
 	Title          string     `json:"title"`
 	Description    string     `json:"description,omitempty"`
 	Artist         string     `json:"artist,omitempty"`
+	Credit         string     `json:"credit,omitempty"`
+	Source         string     `json:"source,omitempty"`
 	Tags           []string   `json:"tags"`
 	ArtworkAssetID string     `json:"artworkAssetId,omitempty"`
 	Playback       Playback   `json:"playback,omitzero"`
@@ -79,6 +81,8 @@ type MediaInput struct {
 	Title          string   `json:"title"`
 	Description    string   `json:"description,omitempty"`
 	Artist         string   `json:"artist,omitempty"`
+	Credit         string   `json:"credit,omitempty"`
+	Source         string   `json:"source,omitempty"`
 	Tags           []string `json:"tags"`
 	ArtworkAssetID string   `json:"artworkAssetId,omitempty"`
 	Playback       Playback `json:"playback"`
@@ -88,6 +92,8 @@ type MediaPatch struct {
 	Title          *string   `json:"title,omitempty"`
 	Description    *string   `json:"description,omitempty"`
 	Artist         *string   `json:"artist,omitempty"`
+	Credit         *string   `json:"credit,omitempty"`
+	Source         *string   `json:"source,omitempty"`
 	Tags           *[]string `json:"tags,omitempty"`
 	ArtworkAssetID *string   `json:"artworkAssetId,omitempty"`
 	Playback       *Playback `json:"playback,omitempty"`
@@ -174,7 +180,7 @@ func (s *AuthoredService) Create(ctx context.Context, mutation Mutation, input M
 	if id == "" {
 		return Media{}, errors.New("media ID generator returned an empty ID")
 	}
-	return s.Repository.CreateMedia(ctx, mutation, Media{ID: id, Kind: KindFile, AssetID: strings.TrimSpace(input.AssetID), Title: strings.TrimSpace(input.Title), Description: strings.TrimSpace(input.Description), Artist: strings.TrimSpace(input.Artist), Tags: normalizedTags(input.Tags), ArtworkAssetID: strings.TrimSpace(input.ArtworkAssetID), Playback: input.Playback, Version: 1, CreatedBy: mutation.ActorID, UpdatedBy: mutation.ActorID})
+	return s.Repository.CreateMedia(ctx, mutation, Media{ID: id, Kind: KindFile, AssetID: strings.TrimSpace(input.AssetID), Title: strings.TrimSpace(input.Title), Description: strings.TrimSpace(input.Description), Artist: strings.TrimSpace(input.Artist), Credit: strings.TrimSpace(input.Credit), Source: strings.TrimSpace(input.Source), Tags: normalizedTags(input.Tags), ArtworkAssetID: strings.TrimSpace(input.ArtworkAssetID), Playback: input.Playback, Version: 1, CreatedBy: mutation.ActorID, UpdatedBy: mutation.ActorID})
 }
 
 // CreateWeb adds a web page to the library. Adding a URL that is already in
@@ -284,6 +290,9 @@ func validateMediaInput(input MediaInput) error {
 	if len([]byte(input.Artist)) > 255 {
 		return &ValidationError{Field: "artist", Reason: "exceeds 255 bytes"}
 	}
+	if len(input.Credit) > 255 || len(input.Source) > 1024 {
+		return &ValidationError{Field: "credit/source", Reason: "credit must be at most 255 bytes and source at most 1024 bytes"}
+	}
 	return validateTagsAndPlayback(input.Tags, input.Playback)
 }
 func validatePatch(p MediaPatch) error {
@@ -297,6 +306,9 @@ func validatePatch(p MediaPatch) error {
 	}
 	if p.Artist != nil && len([]byte(*p.Artist)) > 255 {
 		return &ValidationError{Field: "artist", Reason: "exceeds 255 bytes"}
+	}
+	if (p.Credit != nil && len(*p.Credit) > 255) || (p.Source != nil && len(*p.Source) > 1024) {
+		return &ValidationError{Field: "credit/source", Reason: "credit must be at most 255 bytes and source at most 1024 bytes"}
 	}
 	if p.Tags != nil {
 		if err := validateTags(*p.Tags); err != nil {
@@ -366,6 +378,12 @@ func normalizePatch(p MediaPatch) MediaPatch {
 	if p.Artist != nil {
 		v := strings.TrimSpace(*p.Artist)
 		p.Artist = &v
+	}
+	for _, field := range []**string{&p.Credit, &p.Source} {
+		if *field != nil {
+			value := strings.TrimSpace(**field)
+			*field = &value
+		}
 	}
 	if p.ArtworkAssetID != nil {
 		v := strings.TrimSpace(*p.ArtworkAssetID)

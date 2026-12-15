@@ -17,6 +17,7 @@ import (
 
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/player/screenshot"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -60,10 +61,13 @@ type Chromium struct {
 	Remote       RemoteEventSource
 	AppTokens    AppTokenSource
 
-	mu       sync.Mutex
-	server   *http.Server
-	listener net.Listener
-	session  BrowserSession
+	mu                 sync.Mutex
+	server             *http.Server
+	listener           net.Listener
+	preferences        protocol.ScreenPreferences
+	preferencesChanged chan struct{}
+	display            *protocol.DisplayMetrics
+	session            BrowserSession
 	// stopWorker cancels the goroutine bound to session: the web remote-input
 	// forwarder or the media-schedule runner.
 	stopWorker context.CancelFunc
@@ -160,6 +164,7 @@ type mediaPage struct {
 	Muted       bool
 	Volume      int
 	Orientation int
+	Display     *release.DisplayMetadata
 }
 
 func validateMediaPage(page mediaPage) error {
@@ -183,21 +188,72 @@ func mediaDocument(page mediaPage, servedSource string) ([]byte, error) {
 		kind = "video"
 	}
 	config, err := json.Marshal(struct {
-		Kind        string `json:"kind"`
-		Source      string `json:"source"`
-		Fit         string `json:"fit"`
-		Loop        bool   `json:"loop"`
-		Muted       bool   `json:"muted"`
-		Volume      int    `json:"volume"`
-		Orientation int    `json:"orientation"`
-	}{kind, servedSource, page.Fit, page.Loop, page.Muted, page.Volume, page.Orientation})
+		Kind        string                   `json:"kind"`
+		Source      string                   `json:"source"`
+		Fit         string                   `json:"fit"`
+		Loop        bool                     `json:"loop"`
+		Muted       bool                     `json:"muted"`
+		Volume      int                      `json:"volume"`
+		Orientation int                      `json:"orientation"`
+		Display     *release.DisplayMetadata `json:"display,omitempty"`
+	}{kind, servedSource, page.Fit, page.Loop, page.Muted, page.Volume, page.Orientation, page.Display})
 	if err != nil {
 		return nil, err
 	}
-	return []byte(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body,#root{width:100%;height:100%;margin:0;background:#000;overflow:hidden}#root{display:grid;place-items:center}video,img{width:100%;height:100%;background:#000}</style></head><body><div id="root"></div><script>const c=` + string(config) + `;const m=document.createElement(c.kind);m.src=c.source;m.style.objectFit=c.fit==="fill"?"cover":"contain";m.style.transform="rotate("+c.orientation+"deg)";m.addEventListener(c.kind==="video"?"canplay":"load",()=>fetch("/bridge/v1/ready",{method:"POST"}),{once:true});m.addEventListener("error",()=>document.body.dataset.playerError="true");if(c.kind==="video"){m.autoplay=true;m.playsInline=true;m.loop=c.loop;m.muted=c.muted;m.volume=c.volume/100;m.play().catch(()=>{});}document.getElementById("root").appendChild(m);</script></body></html>`), nil
+	return []byte(mediaDocumentHead + `const c=` + string(config) + `;` + mediaDocumentScript + `</script></body></html>`), nil
 }
 
-const blankDocument = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{width:100%;height:100%;margin:0;background:#000}</style></head><body><script>fetch("/bridge/v1/ready",{method:"POST"})</script></body></html>`
+const mediaDocumentHead = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>
+html,body,#root{width:100%;height:100%;margin:0;background:#000;overflow:hidden}
+#root{display:grid;place-items:center}video,img{width:100%;height:100%;background:#000}
+aside{position:absolute;top:3vmin;left:3vmin;max-width:min(78vw,50rem);padding:.55em .8em;border-radius:.35em;background:#000e;color:white;font:clamp(16px,2.5vmin,36px)/1.25 system-ui,sans-serif;overflow-wrap:anywhere}
+aside strong{font-size:1.3em}aside>*{display:block}
+</style></head><body><div id="root"></div><script>`
+
+const displayReporter = `
+let resolution;
+function reportDisplay(){
+  resolution?.removeEventListener("change",reportDisplay);
+  resolution=matchMedia("(resolution: "+devicePixelRatio+"dppx)");
+  resolution.addEventListener("change",reportDisplay);
+  fetch("/bridge/v1/display",{method:"POST",body:JSON.stringify({
+    viewportWidth:innerWidth,viewportHeight:innerHeight,devicePixelRatio,deviceClass:"native",
+    outputWidth:Math.round(screen.width*devicePixelRatio),outputHeight:Math.round(screen.height*devicePixelRatio)
+  })}).catch(()=>{});
+}
+addEventListener("resize",reportDisplay);
+reportDisplay();
+`
+
+const mediaDocumentScript = `
+const m=document.createElement(c.kind);
+m.src=c.source;
+m.style.objectFit=c.fit==="fill"?"cover":"contain";
+m.style.transform="rotate("+c.orientation+"deg)";
+m.addEventListener(c.kind==="video"?"canplay":"load",()=>fetch("/bridge/v1/ready",{method:"POST"}),{once:true});
+m.addEventListener("error",()=>document.body.dataset.playerError="true");
+if(c.kind==="video"){
+  m.autoplay=true;m.playsInline=true;m.loop=c.loop;m.muted=c.muted;m.volume=c.volume/100;m.play().catch(()=>{});
+}
+document.getElementById("root").appendChild(m);
+if(c.display){
+  const card=document.createElement("aside");
+  card.setAttribute("aria-label","Now playing");
+  const credit=[c.display.artist,c.display.credit,c.display.source].filter(Boolean).join(" · ");
+  for(const [tag,text] of [["strong",c.display.title],["span",credit]]){
+    if(!text)continue;
+    const row=document.createElement(tag);
+    row.textContent=text;
+    card.append(row);
+  }
+  if(card.childElementCount){
+    card.hidden=true;document.body.append(card);
+    new EventSource("/bridge/v1/screen-preferences").onmessage=event=>{card.hidden=event.data!=="true"};
+  }
+}
+` + displayReporter
+
+const blankDocument = mediaDocumentHead + displayReporter + `fetch("/bridge/v1/ready",{method:"POST"})</script></body></html>`
 
 // servedMediaSource maps a renderer source to what the bridge page loads:
 // loopback stream URLs are used directly, cached files are served by key.
@@ -217,7 +273,7 @@ func (c *Chromium) prepareMedia(candidate Candidate) error {
 	if candidate.ReleaseDigest == "" || candidate.Source == "" {
 		return errors.New("media candidate is incomplete")
 	}
-	page := mediaPage{MediaType: candidate.MediaType, Source: candidate.Source, Fit: candidate.Fit, Loop: candidate.Loop, Muted: candidate.Muted, Volume: candidate.Volume, Orientation: candidate.Orientation}
+	page := mediaPage{MediaType: candidate.MediaType, Source: candidate.Source, Fit: candidate.Fit, Loop: candidate.Loop, Muted: candidate.Muted, Volume: candidate.Volume, Orientation: candidate.Orientation, Display: candidate.Display}
 	if err := validateMediaPage(page); err != nil {
 		return err
 	}
@@ -283,7 +339,7 @@ func (c *Chromium) prepareSchedule(candidate Candidate) error {
 			}
 			continue
 		}
-		page := mediaPage{MediaType: item.MediaType, Source: item.Source, Fit: item.Fit, Loop: item.Loop, Muted: item.Muted, Volume: item.Volume, Orientation: item.Orientation}
+		page := mediaPage{MediaType: item.MediaType, Source: item.Source, Fit: item.Fit, Loop: item.Loop, Muted: item.Muted, Volume: item.Volume, Orientation: item.Orientation, Display: item.Display}
 		if item.Source == "" {
 			return fail(fmt.Errorf("schedule item %q has no source", item.ID))
 		}
@@ -334,7 +390,7 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 			_ = oldSession.Stop(context.Background())
 		}
 		if oldServer != nil {
-			_ = oldServer.Shutdown(context.Background())
+			_ = oldServer.Close()
 		}
 		c.mu.Lock()
 	}
@@ -343,6 +399,8 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 		return c.startWeb(ctx, state)
 	}
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /bridge/v1/display", c.serveDisplay)
+	mux.HandleFunc("GET /bridge/v1/screen-preferences", c.serveScreenPreferences)
 	mux.HandleFunc("/bridge/v1/ready", func(w http.ResponseWriter, r *http.Request) { c.serveReady(w, r, state) })
 	mux.HandleFunc("/bridge/v1/media/", func(w http.ResponseWriter, r *http.Request) { c.serveMedia(w, r, state) })
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { c.serveStatic(w, r, state) })
@@ -371,7 +429,7 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 	}
 	session, err := c.launcher.Launch(ctx, base+"/", state.profile)
 	if err != nil {
-		_ = server.Shutdown(context.Background())
+		_ = server.Close()
 		c.mu.Lock()
 		c.server, c.listener = nil, nil
 		c.mu.Unlock()
@@ -524,6 +582,13 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 			return fmt.Errorf("mint app token: %w", err)
 		}
 		launch.URL, launch.Remote = WithAppToken(launch.URL, token.Token, token.APIURL), nil
+		c.mu.Lock()
+		prefs := c.preferences
+		c.mu.Unlock()
+		launch.URL, err = protocol.AppScreenURL(launch.URL, prefs, c.Display(ctx))
+		if err != nil {
+			return fmt.Errorf("set app screen context: %w", err)
+		}
 	}
 	session, err := launcher.LaunchWeb(ctx, launch)
 	if err != nil {
@@ -751,7 +816,7 @@ func (c *Chromium) abortPending(ctx context.Context) error {
 	}
 	var result error
 	if server != nil {
-		result = errors.Join(result, server.Shutdown(ctx))
+		result = errors.Join(result, server.Close())
 	}
 	removeChromiumState(pending)
 	return result
@@ -783,7 +848,7 @@ func (c *Chromium) Stop(ctx context.Context) error {
 		result = errors.Join(result, session.Stop(ctx))
 	}
 	if server != nil {
-		result = errors.Join(result, server.Shutdown(ctx))
+		result = errors.Join(result, server.Close())
 	}
 	removeChromiumState(current)
 	removeChromiumState(pending)

@@ -60,7 +60,11 @@ export class NetworkManager {
     for (const membership of this.settings.networks) await this.addRuntime(membership);
     screen.on("display-added", () => this.displaysChanged());
     screen.on("display-removed", () => this.displaysChanged());
-    screen.on("display-metrics-changed", () => { this.windows.relocate(); this.emit(); });
+    screen.on("display-metrics-changed", () => {
+      this.windows.relocate();
+      for (const runtime of this.runtimes.values()) runtime.renderer.publishScreenContext();
+      this.emit();
+    });
     this.rearbitrate();
   }
 
@@ -304,6 +308,7 @@ export class NetworkManager {
       sidecar: new Sidecar(() => runtime.renderer.closeWindows(), () => this.rearbitrate()),
       renderer: new RendererServer({
         window: () => this.windows.ensure(runtime.displayId),
+        display: () => screen.getAllDisplays().find((display) => display.id === runtime.displayId) ?? screen.getPrimaryDisplay(),
         outputChanged: () => this.rearbitrate(),
         assignmentChanged: (changedAt) => {
           runtime.assignmentChangedAt = changedAt;
@@ -348,6 +353,7 @@ export class NetworkManager {
       outputSeq: runtime.renderer.outputSeq,
     })));
     this.windows.apply(running.map((runtime) => ({ id: runtime.membership.id, displayId: runtime.displayId, renderer: runtime.renderer })), this.arbitration);
+    for (const runtime of running) runtime.renderer.publishScreenContext();
     this.emit();
   }
 

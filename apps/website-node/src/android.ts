@@ -4,6 +4,7 @@ export type AndroidBridge = {
   openSetup?: () => void;
   appVersion?: () => string;
   installUpdate?: (json: string) => boolean;
+  outputResolution?: () => { outputWidth: number; outputHeight: number } | undefined;
   /** Set only by the node document's capability-gated bridge wrapper. */
   isolatedWebPlacements?: true;
 };
@@ -14,6 +15,7 @@ type NativeBridge = {
   openSetup(key: string): void;
   appVersion(key: string): string;
   installUpdate(key: string, json: string): boolean;
+  outputResolution?: (key: string) => string;
 };
 
 declare global {
@@ -36,6 +38,11 @@ function initializeBridge(): AndroidBridge | undefined {
     openSetup: () => native.openSetup(key),
     appVersion: () => native.appVersion(key),
     installUpdate: (json: string) => native.installUpdate(key, json),
+    outputResolution: () => {
+      const [outputWidth = 0, outputHeight = 0] = (native.outputResolution?.(key) ?? "").split("x").map(Number);
+      if (outputWidth > 0 && outputHeight > 0) return { outputWidth, outputHeight };
+      return undefined;
+    },
     isolatedWebPlacements: true as const,
   });
   window.CuelightAndroid = bridge;

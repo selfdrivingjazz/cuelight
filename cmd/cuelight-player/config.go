@@ -180,7 +180,7 @@ func (c playerConfig) validate() error {
 func (c playerConfig) runtimeConfig(publisherKey []byte) playerruntime.Config {
 	return playerruntime.Config{
 		NodeID: c.NodeID, Capabilities: capabilityReport(c), EventEpoch: c.EventEpoch, PublisherKeyID: c.PublisherKeyID, PublisherPublicKey: publisherKey,
-		Features: c.Features, AcceptedMediaTypes: c.AcceptedMediaTypes, Probation: c.Probation, PollWait: c.PollWait,
+		Features: playerFeatures(c.Features), AcceptedMediaTypes: c.AcceptedMediaTypes, Probation: c.Probation, PollWait: c.PollWait,
 		ReconnectMinimum: c.ReconnectMinimum, ReconnectMaximum: c.ReconnectMaximum, PartialGrace: c.PartialGrace, StreamTTL: c.StreamTTL,
 		PresentationMode: c.runtimePresentationMode(),
 		MaxEvents:        256, MaxEventBatch: 32, MaxConditions: 32, MaxMessageRunes: 256,
@@ -196,9 +196,17 @@ func (c playerConfig) runtimePresentationMode() release.PresentationKind {
 func capabilityReport(c playerConfig) playerclient.CapabilityReport {
 	return playerclient.CapabilityReport{
 		Platform: goruntime.GOOS, Architecture: goruntime.GOARCH, ProtocolVersion: release.ProtocolV1, RendererVersion: c.RendererVersion, ProfileID: c.ProfileID,
-		Features: slices.Clone(c.Features), AcceptedMediaTypes: slices.Clone(c.AcceptedMediaTypes), OutputReady: true, ClockReliable: true,
+		Features: playerFeatures(c.Features), AcceptedMediaTypes: slices.Clone(c.AcceptedMediaTypes), OutputReady: true, ClockReliable: true,
 		SoftwareVersion: buildinfo.Version, Channel: c.Channel, UpdateMethod: c.UpdateMethod,
 	}
+}
+
+func playerFeatures(configured []string) []string {
+	features := slices.Clone(configured)
+	if !slices.Contains(features, release.FeatureGallery) {
+		features = append(features, release.FeatureGallery)
+	}
+	return features
 }
 
 func env(lookup func(string) (string, bool), name string) string {

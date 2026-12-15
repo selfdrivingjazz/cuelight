@@ -16,6 +16,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -78,6 +79,16 @@ func (n *testNodes) UpdateNode(_ context.Context, _ string, name, match string) 
 	n.gotMatch = match
 	n.node.Name = name
 	return n.node, nil
+}
+func (n *testNodes) UpdateScreenPreferences(_ context.Context, _ string, patch protocol.ScreenPreferencesPatch) (protocol.ScreenPreferences, error) {
+	result := protocol.ScreenPreferences{UIScale: "auto"}
+	if patch.GalleryMode != nil {
+		result.GalleryMode = *patch.GalleryMode
+	}
+	if patch.UIScale != nil {
+		result.UIScale = *patch.UIScale
+	}
+	return result, nil
 }
 func (n *testNodes) GetNodeStatus(context.Context, string) (playerclient.NodeReport, error) {
 	return playerclient.NodeReport{Sequence: 1}, nil
@@ -162,6 +173,24 @@ func withHeader(h http.Handler, method, path, token string, body io.Reader, head
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	return w
+}
+
+func TestScreenPreferencesRequireNodeWriteAndValidScale(t *testing.T) {
+	const path = "/nodes/screen/screen-preferences"
+	handler := NewHandler(Dependencies{Nodes: &testNodes{}, Auth: testAuth{scopes: []string{ScopeNodeRead}}})
+	if response := request(handler, http.MethodPatch, path, "viewer", strings.NewReader(`{"galleryMode":true}`)); response.Code != http.StatusForbidden {
+		t.Fatalf("viewer can edit preferences: %d", response.Code)
+	}
+	handler = NewHandler(Dependencies{Nodes: &testNodes{}, Auth: testAuth{scopes: []string{ScopeNodeWrite}}})
+	for _, body := range []string{`{}`, `{"uiScale":"16px"}`} {
+		if response := request(handler, http.MethodPatch, path, "editor", strings.NewReader(body)); response.Code != http.StatusBadRequest {
+			t.Fatalf("invalid preference accepted: %s: %d", body, response.Code)
+		}
+	}
+	response := request(handler, http.MethodPatch, path, "editor", strings.NewReader(`{"galleryMode":true,"uiScale":"large"}`))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"galleryMode":true`) || !strings.Contains(response.Body.String(), `"uiScale":"large"`) {
+		t.Fatalf("could not set display preferences: %d %s", response.Code, response.Body)
+	}
 }
 
 func TestOperatorAuthAndScopeAndSecretBoundary(t *testing.T) {

@@ -133,6 +133,22 @@ export interface paths {
         patch: operations["updateNode"];
         trace?: never;
     };
+    "/nodes/{nodeId}/screen-preferences": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch: operations["updateScreenPreferences"];
+        trace?: never;
+    };
     "/nodes/{nodeId}/status": {
         parameters: {
             query?: never;
@@ -1982,6 +1998,32 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
         };
+        /** @enum {string} */
+        ScreenUIScale: "auto" | "compact" | "normal" | "large" | "extra-large";
+        ScreenPreferences: {
+            galleryMode: boolean;
+            uiScale: components["schemas"]["ScreenUIScale"];
+        };
+        DisplayMetrics: {
+            /** @description Logical viewport width in CSS pixels. */
+            viewportWidth: number;
+            /** @description Logical viewport height in CSS pixels. */
+            viewportHeight: number;
+            devicePixelRatio: number;
+            /** @description Physical output width in pixels when known. */
+            outputWidth?: number;
+            /** @description Physical output height in pixels when known. */
+            outputHeight?: number;
+            /** @enum {string} */
+            deviceClass: "browser" | "electron" | "android" | "native";
+        };
+        /** @description Signed now-playing attribution. Requires the gallery-v1 player feature. */
+        DisplayMetadata: {
+            title?: string;
+            artist?: string;
+            credit?: string;
+            source?: string;
+        };
         Node: {
             id: components["schemas"]["Id"];
             name: string;
@@ -1993,6 +2035,7 @@ export interface components {
             desiredGeneration?: number;
             /** Format: int64 */
             observedGeneration?: number;
+            screenPreferences?: components["schemas"]["ScreenPreferences"];
         };
         BrowserNode: {
             id: components["schemas"]["Id"];
@@ -2097,6 +2140,8 @@ export interface components {
             title?: string;
             description?: string;
             artist?: string;
+            credit?: string;
+            source?: string;
             tags?: string[];
             artworkAssetId?: components["schemas"]["Id"];
             playback?: components["schemas"]["MediaPlayback"];
@@ -2110,6 +2155,8 @@ export interface components {
             title?: string;
             description?: string;
             artist?: string;
+            credit?: string;
+            source?: string;
             tags?: string[];
             artworkAssetId?: components["schemas"]["Id"];
             playback?: components["schemas"]["MediaPlayback"];
@@ -2138,6 +2185,8 @@ export interface components {
             title: string;
             description?: string;
             artist?: string;
+            credit?: string;
+            source?: string;
             tags: string[];
             artworkAssetId?: components["schemas"]["Id"];
             /** @description File media only. */
@@ -2202,6 +2251,7 @@ export interface components {
             imageDurationSeconds?: number;
             /** @enum {integer} */
             orientation: 0 | 90 | 180 | 270;
+            display?: components["schemas"]["DisplayMetadata"];
             allowedDeliveryModes: ("stream" | "cache_then_play")[];
         };
         MediaPresentation: {
@@ -2234,6 +2284,7 @@ export interface components {
             imageDurationSeconds?: number;
             /** @enum {integer} */
             orientation?: 0 | 90 | 180 | 270;
+            display?: components["schemas"]["DisplayMetadata"];
         };
         MediaSchedulePresentation: {
             timezone: string;
@@ -2342,6 +2393,7 @@ export interface components {
             /** @enum {string} */
             presentationKind?: "media" | "media-schedule" | "web" | "composition";
             software?: components["schemas"]["SoftwareTarget"];
+            screenPreferences?: components["schemas"]["ScreenPreferences"];
         };
         /** @description The version control wants the node to run; absent means stay put. Nodes never install a version at or below the one they run. URLs are absolute when CUELIGHT_CONTROL_PUBLIC_URL is set and origin-relative otherwise. */
         SoftwareTarget: {
@@ -2554,6 +2606,7 @@ export interface components {
             healthyReleaseDigest?: string | null;
             lastKnownGoodReleaseDigest?: string | null;
             currentContent?: components["schemas"]["CurrentContent"];
+            display?: components["schemas"]["DisplayMetrics"];
             /** Format: date-time */
             reportedAt?: string;
             conditions: components["schemas"]["Condition"][];
@@ -2858,6 +2911,36 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Node"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateScreenPreferences: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    galleryMode?: boolean;
+                    uiScale?: components["schemas"]["ScreenUIScale"];
+                };
+            };
+        };
+        responses: {
+            /** @description Updated screen preferences. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScreenPreferences"];
                 };
             };
             default: components["responses"]["Problem"];

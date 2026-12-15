@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
 	operator "github.com/selfdrivingjazz/cuelight/internal/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	"io"
 	"mime"
 	"net/http"
@@ -396,9 +397,78 @@ func runRecovery(ctx context.Context, args []string, options globalOptions, stre
 	return exitOK
 }
 
+func runScreenPreferences(ctx context.Context, args []string, options globalOptions, streams commandIO) int {
+	flags := commandFlags("node preferences")
+	gallery := flags.String("gallery", "", "on or off")
+	scale := flags.String("ui-scale", "", "auto, compact, normal, large, or extra-large")
+	// Like the other flag-based commands, accept flags before positional arguments.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") && len(args) > 1 {
+		node := args[0]
+		args = append(append([]string{}, args[1:]...), node)
+	}
+	if code := parseCommand(flags, args, streams); code != exitOK {
+		return code
+	}
+	if flags.NArg() != 1 {
+		return usageError(streams.stderr, "usage: cuelight node preferences NODE_ID [--gallery on|off] [--ui-scale SCALE]")
+	}
+	var patch protocol.ScreenPreferencesPatch
+	if *gallery != "" {
+		switch *gallery {
+		case "on", "off":
+			enabled := *gallery == "on"
+			patch.GalleryMode = &enabled
+		default:
+			return usageError(streams.stderr, "--gallery must be on or off")
+		}
+	}
+	if *scale != "" {
+		patch.UIScale = scale
+		if !patch.Valid() {
+			return usageError(streams.stderr, "--ui-scale must be auto, compact, normal, large, or extra-large")
+		}
+	}
+	api, code := configuredClient(options, streams)
+	if code != exitOK {
+		return code
+	}
+	var prefs *protocol.ScreenPreferences
+	if patch.Valid() {
+		result, err := api.UpdateScreenPreferences(ctx, flags.Arg(0), patch)
+		if err != nil {
+			return renderAPIError(streams, options.json, err)
+		}
+		prefs = &result
+	} else {
+		node, err := api.GetNode(ctx, flags.Arg(0))
+		if err != nil {
+			return renderAPIError(streams, options.json, err)
+		}
+		prefs = node.ScreenPreferences
+		if prefs == nil {
+			return renderFailure(streams, options.json, exitAPI, errors.New("control does not provide screen preferences"))
+		}
+	}
+	if options.output == outputJSONL {
+		writeJSONL(streams.stdout, prefs)
+	} else if options.json {
+		writeJSON(streams.stdout, prefs)
+	} else {
+		gallery := "Off"
+		if prefs.GalleryMode {
+			gallery = "On"
+		}
+		fmt.Fprintf(streams.stdout, "Gallery mode: %s\nUI scale: %s\n", gallery, prefs.UIScale)
+	}
+	return exitOK
+}
+
 func runNode(ctx context.Context, args []string, options globalOptions, streams commandIO) int {
 	if len(args) == 0 {
-		return usageError(streams.stderr, "usage: cuelight node <list|show|remote-link>")
+		return usageError(streams.stderr, "usage: cuelight node <list|show|preferences|remote-link>")
+	}
+	if args[0] == "preferences" {
+		return runScreenPreferences(ctx, args[1:], options, streams)
 	}
 	flags := commandFlags("node " + args[0])
 	if code := parseCommand(flags, args[1:], streams); code != exitOK {
@@ -1553,7 +1623,7 @@ var commandUsage = map[string][]string{
 	"token":            {"cuelight token list", "cuelight token revoke [--idempotency-key KEY] TOKEN_ID"},
 	"enrollment-token": {"cuelight enrollment-token create [--idempotency-key KEY]"},
 	"recovery-token":   {"cuelight recovery-token create [--idempotency-key KEY] NODE_ID"},
-	"node":             {"cuelight node list", "cuelight node show NODE_ID", "cuelight node remote-link NODE_ID"},
+	"node":             {"cuelight node list", "cuelight node show NODE_ID", "cuelight node preferences NODE_ID [--gallery on|off] [--ui-scale auto|compact|normal|large|extra-large]", "cuelight node remote-link NODE_ID"},
 	"media": {
 		"cuelight media list [--kind file|web] [--limit N]",
 		"cuelight media upload [--name NAME] [--media-type TYPE] [--idempotency-key KEY] FILE",

@@ -66,7 +66,7 @@ type Target struct {
 // target. Exactly one of mediaID, playlistID, and compositionID is set. The
 // idempotency key scopes replay of the publication itself.
 type Publisher interface {
-	PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string) (canonical.EnvelopeV1, error)
+	PublishTarget(ctx context.Context, actorID, idempotencyKey, mediaID, playlistID, compositionID string, gallery bool) (canonical.EnvelopeV1, error)
 }
 
 type Assignment struct {
@@ -166,7 +166,14 @@ func (s Service) AssignTarget(ctx context.Context, mutation Mutation, nodeID str
 	if err != nil {
 		return PutResult{}, err
 	}
-	envelope, err := s.Releases.PublishTarget(ctx, mutation.ActorID, "assignment:"+nodeID+":"+mutation.IdempotencyKey, target.MediaID, target.PlaylistID, target.CompositionID)
+	var features []string
+	if s.Features != nil {
+		features, _, err = s.Features.NodeFeatures(ctx, nodeID)
+		if err != nil {
+			return PutResult{}, err
+		}
+	}
+	envelope, err := s.Releases.PublishTarget(ctx, mutation.ActorID, "assignment:"+nodeID+":"+mutation.IdempotencyKey, target.MediaID, target.PlaylistID, target.CompositionID, slices.Contains(features, canonical.FeatureGallery))
 	if err != nil {
 		return PutResult{}, err
 	}
