@@ -1020,6 +1020,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/remote/sessions/{sessionId}/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["readPhoneControls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app/remote/controls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["setAppControls"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/remote/sessions/{sessionId}/events": {
         parameters: {
             query?: never;
@@ -2354,11 +2386,42 @@ export interface components {
             apkUrl?: string;
             apkSha256?: string;
         };
+        ControlSnapshot: {
+            revision: string;
+            controls: null | components["schemas"]["ControlSet"];
+        };
+        ControlSet: {
+            /** @enum {integer} */
+            version: 1;
+            title: string;
+            status?: string;
+            widgets: components["schemas"]["ControlWidget"][];
+        };
+        ControlOption: {
+            id: string;
+            label: string;
+        };
+        /** @description IDs are unique within a set or options list. Buttons send true. Choice and select require options and send an option ID. Select, toggle, range and text require a current value. Range requires min < max and step (at most one million steps). Text requires maxLength. Only fields for the selected widget type are accepted. */
+        ControlWidget: {
+            id: string;
+            label: string;
+            /** @enum {string} */
+            type: "button" | "choice" | "select" | "toggle" | "range" | "text";
+            options?: components["schemas"]["ControlOption"][];
+            min?: number;
+            max?: number;
+            step?: number;
+            maxLength?: number;
+            value?: boolean | number | string;
+        };
         RemoteEvent: {
             /** Format: int64 */
             sequence: number;
             /** @enum {string} */
-            type: "key" | "text" | "pointer" | "wheel";
+            type: "key" | "text" | "pointer" | "wheel" | "control";
+            revision?: string;
+            controlId?: string;
+            value?: boolean | number | string;
             /** @enum {string} */
             key?: "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight" | "Enter" | "Escape" | "Backspace" | "Tab" | "VolumeUp" | "VolumeDown" | "Mute" | "ChannelUp" | "ChannelDown" | "Guide" | "Info" | "Delete" | "Home" | "End" | "PageUp" | "PageDown" | "Space" | "BrowserBack" | "BrowserForward" | "BrowserReload";
             text?: string;
@@ -4811,6 +4874,67 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    readPhoneControls: {
+        parameters: {
+            query?: {
+                after?: string;
+                waitSeconds?: number;
+            };
+            header: {
+                Authorization: string;
+            };
+            path: {
+                sessionId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current app controls. Null controls and an empty revision mean no active app controls. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlSnapshot"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    setAppControls: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description At most 16 KiB. Use a new random revision per change, renew unchanged within 65 seconds, or send null controls with the current revision to clear. */
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ControlSnapshot"] & {
+                    revision?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Replaced or cleared controls for this assignment. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description A newer revision is active; the late clear was ignored. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     postRemoteEvent: {
         parameters: {
             query?: never;
@@ -4830,6 +4954,13 @@ export interface operations {
         responses: {
             /** @description Remote input accepted. */
             202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Stale control revision. Read the latest controls before sending another action. */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };

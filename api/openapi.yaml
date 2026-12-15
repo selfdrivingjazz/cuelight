@@ -56,7 +56,7 @@ tags:
       returns a successor. Pages authenticate /app/* with `Authorization: Bearer <token>`
       (media content and thumbnails also accept the access_token query parameter). /app/*
       responses carry `Access-Control-Allow-Origin: *`, allow OPTIONS preflight, use no
-      cookies, and are read-only except token renewal. Nodes do not inject native remote input
+      cookies, and are read-only except token renewal and /app/remote/controls. Nodes do not inject native remote input
       into app pages and do not show their own remote QR overlay for them; the page polls
       /app/remote/events and renders the phone-remote QR itself from the remote field.
 paths:
@@ -1538,6 +1538,42 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/PlacementSnapshot"}
         default: {$ref: "#/components/responses/Problem"}
+  /remote/sessions/{sessionId}/controls:
+    get:
+      tags: [remote]
+      operationId: readPhoneControls
+      security: []
+      parameters:
+        - {name: sessionId, in: path, required: true, schema: {type: string}}
+        - {name: Authorization, in: header, required: true, schema: {type: string, pattern: "^Bearer .+$"}}
+        - {name: after, in: query, schema: {type: string, maxLength: 64}}
+        - {name: waitSeconds, in: query, schema: {type: integer, minimum: 0, maximum: 25}}
+      responses:
+        "200":
+          description: Current app controls. Null controls and an empty revision mean no active app controls.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ControlSnapshot"}
+        default: {$ref: "#/components/responses/Problem"}
+  /app/remote/controls:
+    post:
+      tags: [app]
+      operationId: setAppControls
+      security: [{appToken: []}]
+      requestBody:
+        required: true
+        description: At most 16 KiB. Use a new random revision per change, renew unchanged within 65 seconds, or send null controls with the current revision to clear.
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: "#/components/schemas/ControlSnapshot"}
+                - properties:
+                    revision: {type: string, pattern: '^[a-zA-Z0-9_-]{16,64}$'}
+      responses:
+        "204": {description: Replaced or cleared controls for this assignment.}
+        "412": {description: A newer revision is active; the late clear was ignored.}
+        default: {$ref: "#/components/responses/Problem"}
   /remote/sessions/{sessionId}/events:
     parameters:
       - name: sessionId
@@ -1560,6 +1596,7 @@ paths:
             schema: {$ref: "#/components/schemas/RemoteEvent"}
       responses:
         "202": {description: Remote input accepted.}
+        "412": {description: Stale control revision. Read the latest controls before sending another action.}
         default: {$ref: "#/components/responses/Problem"}
   /player/remote-sessions:
     post:
@@ -3275,13 +3312,68 @@ components:
         artifactsBaseUrl: {type: string, description: "Append an artifact's sha256 to download it (mTLS, Range)."}
         apkUrl: {type: string, description: "Browser nodes in the Android shell (updateMethod android): public APK URL."}
         apkSha256: {type: string, pattern: "^[a-f0-9]{64}$"}
+    ControlSnapshot:
+      type: object
+      required: [revision, controls]
+      additionalProperties: false
+      properties:
+        revision: {type: string, maxLength: 64}
+        controls:
+          oneOf:
+            - {type: 'null'}
+            - {$ref: '#/components/schemas/ControlSet'}
+    ControlSet:
+      type: object
+      additionalProperties: false
+      required: [version, title, widgets]
+      properties:
+        version: {type: integer, enum: [1]}
+        title: {type: string, minLength: 1, maxLength: 64}
+        status: {type: string, maxLength: 240}
+        widgets:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/ControlWidget'}
+    ControlOption:
+      type: object
+      additionalProperties: false
+      required: [id, label]
+      properties:
+        id: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
+        label: {type: string, minLength: 1, maxLength: 80}
+    ControlWidget:
+      type: object
+      additionalProperties: false
+      required: [id, type, label]
+      description: >-
+        IDs are unique within a set or options list. Buttons send true. Choice and select require options and send an option ID.
+        Select, toggle, range and text require a current value. Range requires min < max and step (at most one million steps).
+        Text requires maxLength. Only fields for the selected widget type are accepted.
+      properties:
+        id: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
+        label: {type: string, minLength: 1, maxLength: 80}
+        type: {type: string, enum: [button, choice, select, toggle, range, text]}
+        options:
+          type: array
+          minItems: 1
+          maxItems: 16
+          items: {$ref: '#/components/schemas/ControlOption'}
+        min: {type: number, minimum: -1000000, maximum: 1000000}
+        max: {type: number, minimum: -1000000, maximum: 1000000}
+        step: {type: number, minimum: 0.000001}
+        maxLength: {type: integer, minimum: 1, maximum: 256}
+        value: {type: [boolean, number, string]}
     RemoteEvent:
       type: object
       additionalProperties: false
       required: [sequence, type]
       properties:
         sequence: {type: integer, format: int64, minimum: 1}
-        type: {type: string, enum: [key, text, pointer, wheel]}
+        type: {type: string, enum: [key, text, pointer, wheel, control]}
+        revision: {type: string, pattern: '^[a-zA-Z0-9_-]{16,64}$'}
+        controlId: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
+        value: {type: [boolean, number, string]}
         key: {type: string, enum: [ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Enter, Escape, Backspace, Tab, VolumeUp, VolumeDown, Mute, ChannelUp, ChannelDown, Guide, Info, Delete, Home, End, PageUp, PageDown, Space, BrowserBack, BrowserForward, BrowserReload]}
         text: {type: string, minLength: 1, maxLength: 4096}
         x: {type: number, minimum: 0, maximum: 1}

@@ -35,9 +35,9 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 func (s *Store) AppGrant(ctx context.Context, hash []byte, now time.Time) (appaccess.Grant, error) {
 	var grant appaccess.Grant
 	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at
+		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at, n.desired_generation
 		FROM app_tokens t JOIN nodes n ON n.id = t.node_id
-		WHERE t.token_hash = $1 AND t.expires_at > $2 AND `+nodeActiveClause("$2"), hash, now).Scan(&grant.NodeID, &grant.NodeName, &grant.MediaID, &grant.ExpiresAt)
+		WHERE t.token_hash = $1 AND t.expires_at > $2 AND `+nodeActiveClause("$2"), hash, now).Scan(&grant.NodeID, &grant.NodeName, &grant.MediaID, &grant.ExpiresAt, &grant.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return appaccess.Grant{}, appaccess.ErrUnauthorized
 	}
