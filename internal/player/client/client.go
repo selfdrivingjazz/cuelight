@@ -419,7 +419,11 @@ func (c *Client) GetArtifact(ctx context.Context, digest string, byteRange *Byte
 	if err != nil {
 		return ArtifactContent{}, err
 	}
-	headers := make(http.Header)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return ArtifactContent{}, &RequestError{Method: http.MethodGet, Path: path, Err: err}
+	}
+	headers := request.Header
 	headers.Set("Accept", "application/octet-stream, application/problem+json")
 	headers.Set("Accept-Encoding", "identity")
 	if byteRange != nil {
@@ -432,23 +436,21 @@ func (c *Client) GetArtifact(ctx context.Context, digest string, byteRange *Byte
 	if ifRange != "" {
 		headers.Set("If-Range", ifRange)
 	}
-	response, cancel, err := c.do(ctx, http.MethodGet, path, nil, nil, headers, "", 0)
+	response, err := DoMedia(c.httpClient, request, c.requestTimeout)
 	if err != nil {
-		return ArtifactContent{}, err
+		return ArtifactContent{}, &RequestError{Method: http.MethodGet, Path: path, Err: err}
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
-		defer cancel()
 		defer response.Body.Close()
 		return ArtifactContent{}, responseError(response, http.MethodGet, path)
 	}
 	etag := response.Header.Get("ETag")
 	if etag == "" {
-		cancel()
 		response.Body.Close()
 		return ArtifactContent{}, &ProtocolError{Method: http.MethodGet, Path: path, Reason: "missing ETag"}
 	}
 	return ArtifactContent{
-		Body:         &cancelReadCloser{ReadCloser: response.Body, cancel: cancel},
+		Body:         response.Body,
 		Size:         response.ContentLength,
 		ETag:         etag,
 		AcceptRanges: response.Header.Get("Accept-Ranges"),
@@ -699,15 +701,4 @@ func decodeJSON(reader io.Reader, output any) error {
 		return errors.New("response contains more than one JSON value")
 	}
 	return nil
-}
-
-type cancelReadCloser struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (r *cancelReadCloser) Close() error {
-	err := r.ReadCloser.Close()
-	r.cancel()
-	return err
 }
