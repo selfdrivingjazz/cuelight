@@ -59,22 +59,15 @@ func NewBrowserHandler(service *Service, player http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		mux.ServeHTTP(w, r)
 	})
 }
 
-// Identity resolves a browser credential for the player API. Media elements
-// cannot set headers, so artifact content requests may carry the token as
-// the access_token query parameter instead.
+// Identity accepts enrollment credentials only in the Authorization header.
+// A media URL is never a player identity.
 func (s *Service) Identity(r *http.Request) (string, error) {
-	token := bearer(r)
-	if token == "" && isArtifactRead(r) {
-		token = r.URL.Query().Get("access_token")
-		if strings.HasPrefix(token, mediaPrefix) {
-			return s.Repository.BrowserMediaNode(r.Context(), Hash(token), s.now())
-		}
-	}
-	credential, err := s.Authenticate(r.Context(), token)
+	credential, err := s.Authenticate(r.Context(), bearer(r))
 	if err != nil {
 		return "", err
 	}

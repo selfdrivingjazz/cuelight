@@ -392,15 +392,22 @@ iframe grant. Skylight still requires working WebGL on the actual TV/player.
   placements and in-flight downloads. If the batch cannot fit, the player
   rejects it rather than evicting live content.
 - **Hosted browsers, smart TVs and Android WebView:** use online playback.
-  Page-scoped media URLs survive routine credential renewal. Each grant
-  expires after two hours without renewal and depends on a valid parent
-  credential and current assignment. There is no persistent offline mode:
+  Each media URL expires within two hours. Rotating or revoking the parent
+  credential invalidates it immediately for new requests. The page refreshes
+  URLs and resumes the same video at its previous position. Browser media
+  responses prohibit storage. There is no persistent offline mode:
   a disconnected browser cannot check revocation. Use a native player with
   `cache_then_play` for offline files.
 - **Replacing files:** upload the new bytes and publish the updated selection.
   Artifact URLs and ETags identify the bytes, not the filename or login.
   Cable can pass `?v=<SHA-256>` on media content requests; a stale revision
-  returns 404. Private HTTP caches must revalidate before reuse.
+  returns 404. Native players and Cable revalidate cached responses.
+
+**Before deploying on Saturn:** strip query strings, authorization headers
+and referrers at the first ingress and in every downstream access log, trace
+and error collector. Verify redaction before allowing media traffic. Rotate
+any browser credentials used in older media URLs and reload those players.
+The full node credential is accepted only as a bearer header.
 
 For fast MP4 startup and joining in progress, move the `moov` index ahead
 of the video data **before** upload or local registration. This remux copies

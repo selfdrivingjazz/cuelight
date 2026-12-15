@@ -165,12 +165,8 @@ func (s *Store) RotateBrowserCredential(ctx context.Context, previousID string, 
 		if rows, _ := result.RowsAffected(); rows != 1 {
 			return webnode.ErrUnauthorized
 		}
-		if err := insertBrowserCredential(txCtx, tx, next, now); err != nil {
-			return err
-		}
-		// Move the page's URL grants atomically, without extending their TTLs.
-		_, err = tx.ExecContext(txCtx, `UPDATE browser_media_tokens SET credential_id = $2 WHERE credential_id = $1`, previousID, next.ID)
-		return wrap("rotate browser media grants", err)
+		// URL grants stay bound to the revoked credential.
+		return insertBrowserCredential(txCtx, tx, next, now)
 	})
 }
 

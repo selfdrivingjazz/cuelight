@@ -152,35 +152,40 @@ func (s *Store) LoadRelease(ctx context.Context, releaseID string) (canonical.En
 // rollback. Browser media URLs must stop working on reassignment.
 func (s *Store) AuthorizeArtifact(ctx context.Context, nodeID, digest string) (bool, error) {
 	var authorized bool
-	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT EXISTS (
-			SELECT 1
-			FROM node_release_authorizations nra
-			JOIN release_artifacts ra
-			  ON ra.release_id = nra.release_id
-			JOIN artifacts a ON a.digest = ra.artifact_digest
-			WHERE nra.node_id = $1
-			  AND ra.artifact_digest = $2
-			  AND (nra.role = 'desired' OR (
-			    nra.role IN ('candidate', 'rendering', 'healthy', 'lkg')
-			    AND EXISTS (SELECT 1 FROM nodes WHERE id = $1 AND node_class = 'native')))
-			  AND a.state = 'ready'
-		) OR EXISTS (
-			SELECT 1
-			FROM node_placements p
-			JOIN artifacts a ON a.digest = p.artifact_digest
-			WHERE p.node_id = $1
-			  AND p.artifact_digest = $2
-			  AND p.expires_at > now()
-			  AND p.assignment_id = (
-			    SELECT id FROM assignments WHERE node_id = $1 ORDER BY desired_generation DESC LIMIT 1)
-			  AND a.state = 'ready'
-		)`, nodeID, digest).Scan(&authorized)
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM nodes n WHERE n.id = $1 AND (`+artifactClosure+`)
+	)`, nodeID, digest).Scan(&authorized)
 	if err != nil {
 		return false, wrap("authorize player artifact", err)
 	}
 	return authorized, nil
 }
+
+// Both native and browser admission evaluate this predicate in the query
+// that identifies node n. $2 is always the requested artifact digest.
+const artifactClosure = `
+		EXISTS (
+			SELECT 1
+			FROM node_release_authorizations nra
+			JOIN release_artifacts ra
+			  ON ra.release_id = nra.release_id
+			JOIN artifacts a ON a.digest = ra.artifact_digest
+			WHERE nra.node_id = n.id
+			  AND ra.artifact_digest = $2
+			  AND (nra.role = 'desired' OR (n.node_class = 'native'
+			    AND nra.role IN ('candidate', 'rendering', 'healthy', 'lkg')))
+			  AND a.state = 'ready'
+		) OR EXISTS (
+			SELECT 1
+			FROM node_placements p
+			JOIN artifacts a ON a.digest = p.artifact_digest
+			WHERE p.node_id = n.id
+			  AND p.artifact_digest = $2
+			  AND p.expires_at > now()
+			  AND p.assignment_id = (
+			    SELECT id FROM assignments WHERE node_id = n.id ORDER BY desired_generation DESC LIMIT 1)
+			  AND a.state = 'ready'
+		)`
 
 // RecordReport converts the wire report to the assignment observation model.
 // Stale reports are successful no-ops; only a newer sequence in the current

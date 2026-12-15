@@ -28,6 +28,17 @@ func TestSPAServesFilesAndFallsBackToIndex(t *testing.T) {
 	}
 }
 
+func TestWebsiteNodeSuppressesReferrers(t *testing.T) {
+	handler := spaHandler(WebsiteNode, fstest.MapFS{"index.html": {Data: []byte("<html>player</html>")}})
+	for _, path := range []string{"/", "/index.html", "/screen"} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != 200 || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("player page %s: %d %v", path, w.Code, w.Header())
+		}
+	}
+}
+
 func TestSPAWithoutBuiltAssetsExplainsHowToBuild(t *testing.T) {
 	handler := spaHandler(WebsiteNode, fstest.MapFS{})
 	response := httptest.NewRecorder()

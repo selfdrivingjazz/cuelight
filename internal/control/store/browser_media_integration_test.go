@@ -1,7 +1,10 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -65,8 +68,9 @@ func TestPostgresBrowserMediaLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	player.Identity = s.Identity
+	player.BrowserArtifact = s.AdmitArtifact
 	handler := webnode.NewBrowserHandler(s, playerapi.NewHandler(player))
-	request := func(method, path, bearer, body string, want int) *httptest.ResponseRecorder {
+	request := func(method, path, bearer, body string, want int, headers ...string) *httptest.ResponseRecorder {
 		t.Helper()
 		r := httptest.NewRequest(method, path, strings.NewReader(body))
 		if bearer != "" {
@@ -75,70 +79,179 @@ func TestPostgresBrowserMediaLease(t *testing.T) {
 		if method == "GET" {
 			r.Header.Set("Range", "bytes=-2")
 		}
+		for i := 0; i < len(headers); i += 2 {
+			r.Header.Set(headers[i], headers[i+1])
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		if w.Code != want {
 			t.Fatalf("%s %s = %d, want %d", method, r.URL.Path, w.Code, want)
 		}
+		if strings.HasPrefix(r.URL.Path, "/player/artifacts/") {
+			if w.Header().Get("Cache-Control") != "private, no-store" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+				t.Fatalf("unsafe artifact caching/referrer policy on %d response", want)
+			}
+		}
 		return w
 	}
-	lease := func(previous string) string {
+	lease := func(previous string, wantSeconds int) string {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"token": previous})
 		w := request("POST", "/media-tokens", parent, string(body), 200)
 		var media struct {
-			Token string `json:"token"`
+			Token            string `json:"token"`
+			ExpiresInSeconds int    `json:"expiresInSeconds"`
 		}
 		if err := json.Unmarshal(w.Body.Bytes(), &media); err != nil || len(media.Token) < 43 || media.Token == parent || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("invalid media lease response")
 		}
+		if media.ExpiresInSeconds != wantSeconds {
+			t.Fatalf("grant lifetime %d, want %d", media.ExpiresInSeconds, wantSeconds)
+		}
 		return media.Token
 	}
-	token := lease("")
-	path := "/player/artifacts/" + obj.Digest + "/content?access_token=" + token
-	request("HEAD", path, "", "", 200)
+	token := lease("", 7200)
+	base := "/player/artifacts/" + obj.Digest + "/content"
+	path := base + "?access_token=" + token
+	request("HEAD", base, parent, "", 200)
+	request("HEAD", base+"?access_token="+parent, "", "", 401)
+	request("GET", base+"?access_token="+parent, "", "", 401)
+	request("GET", path+"&access_token="+parent, "", "", 401)
+	request("GET", path, parent, "", 401)
+	request("GET", base, token, "", 401)
+	tag := request("HEAD", path, "", "", 200).Header().Get("ETag")
+	request("GET", path, "", "", 200, "Range", "")
+	request("GET", path, "", "", 304, "If-None-Match", tag)
+	request("GET", path, "", "", 416, "Range", "bytes=99-")
+	if w := request("GET", path, "", "", 206); w.Body.String() != "ie" {
+		t.Fatal("suffix range failed")
+	}
 	request("GET", strings.Replace(path, obj.Digest, strings.Repeat("0", 64), 1), "", "", 403)
 	request("GET", "/player/assignment?access_token="+token, "", "", 401)
 	request("POST", "/player/reports", token, "{}", 401)
 	request("POST", "/media-tokens", token, "{}", 401)
 	request("POST", "/credentials:renew", token, "", 401)
 	now = now.Add(time.Hour)
+	if lease(token, 3600) != token {
+		t.Fatal("valid same-parent token replaced")
+	}
 	renewed, err := s.Renew(ctx, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
 	parent = renewed.Token
-	if w := request("GET", path, "", "", 206); w.Body.String() != "ie" {
-		t.Fatal("seek failed after rotation")
+	request("GET", path, "", "", 401, "If-None-Match", tag)
+	next := lease(token, 7200)
+	if next == token {
+		t.Fatal("rotated credential inherited its predecessor's grant")
 	}
-	if lease(token) != token {
-		t.Fatal("live URL token changed on renewal")
-	}
-	now = now.Add(time.Hour)
-	request("HEAD", path, "", "", 200)
-	now = now.Add(time.Hour)
-	request("HEAD", path, "", "", 401)
-	fresh := lease(token)
-	if fresh == token {
-		t.Fatal("resurrected expired token")
-	}
-	path = strings.Replace(path, token, fresh, 1)
+	path = base + "?access_token=" + next
 	request("GET", path, "", "", 206)
-	exec(`UPDATE node_release_authorizations SET role = 'lkg' WHERE node_id = $1 AND role = 'desired'`, node.ID)
-	request("GET", path, "", "", 403)
-	exec(`UPDATE node_release_authorizations SET role = 'desired' WHERE node_id = $1 AND role = 'lkg'`, node.ID)
+	assign := func(generation int64, targetID, key string) {
+		t.Helper()
+		_, err := assigner.AssignTarget(ctx, assignment.Mutation{ActorID: actor, IdempotencyKey: key}, node.ID, assignment.Target{MediaID: targetID, DeliveryMode: assignment.DeliveryStream, ExpectedGeneration: &generation})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	assign(1, insertFileMedia(t, db, actor), "browser-media-assignment-2")
+	request("GET", path, "", "", 403, "If-None-Match", tag)
+	assign(2, mediaID, "browser-media-assignment-3")
+	request("GET", path, "", "", 206)
+
 	now = now.Add(90 * time.Minute)
-	if lease(fresh) != fresh {
-		t.Fatal("early lease expiry")
+	if lease(next, 1800) != next {
+		t.Fatal("grant changed before absolute expiry")
 	}
-	// The media deadline is now later than its parent. Neither parent expiry
-	// nor explicit revocation may leave a usable media URL.
-	now = now.Add(30 * time.Minute)
-	request("GET", path, "", "", 401)
-	now = now.Add(-time.Minute)
-	request("GET", path, "", "", 206)
-	if err := s.RevokeNode(ctx, node.ID); err != nil {
+	credential, err := s.Authenticate(ctx, parent)
+	if err != nil {
 		t.Fatal(err)
 	}
+	// A grant expiring during lock contention must be replaced, not extended.
+	testBlockedMediaLease(t, db, repo, credential, next, now, now.Add(30*time.Minute), false)
+	now = now.Add(30 * time.Minute)
 	request("GET", path, "", "", 401)
+	now = now.Add(30 * time.Minute)
+	fresh := lease(next, 5400)
+	if fresh == next {
+		t.Fatal("resurrected expired media grant")
+	}
+	path = base + "?access_token=" + fresh
+	request("GET", path, "", "", 206)
+	testBlockedMediaLease(t, db, repo, credential, fresh, now, credential.ExpiresAt, false)
+	now = credential.ExpiresAt
+	request("GET", path, "", "", 401)
+	request("POST", "/media-tokens", parent, "{}", 401)
+	now = now.Add(-time.Minute)
+	request("GET", path, "", "", 206)
+	testBlockedMediaLease(t, db, repo, credential, fresh, now, now, true)
+	request("GET", path, "", "", 401)
+}
+
+// Wait until PostgreSQL observes the lock waiter before advancing the clock.
+func testBlockedMediaLease(t *testing.T, db *sql.DB, repo *Store, parent webnode.Credential, grant string, before, after time.Time, revoke bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var blocker int
+	if err := tx.QueryRowContext(ctx, `SELECT pg_backend_pid() FROM browser_node_credentials WHERE id = $1 FOR UPDATE`, parent.ID).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	advanced := make(chan struct{})
+	clock := func() time.Time {
+		select {
+		case <-advanced:
+			return after
+		default:
+			return before
+		}
+	}
+	type result struct {
+		reused  bool
+		expires time.Time
+		err     error
+	}
+	done := make(chan result, 1)
+	go func() {
+		reused, expires, err := repo.LeaseBrowserMedia(ctx, parent.ID, webnode.Hash(grant), webnode.Hash("new-page"), clock, 2*time.Hour)
+		done <- result{reused, expires, err}
+	}()
+	for {
+		var blocked bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))`, blocker).Scan(&blocked); err != nil {
+			t.Fatal(err)
+		}
+		if blocked {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		case <-done:
+			t.Fatal("grant creation bypassed parent lock")
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	close(advanced)
+	if revoke {
+		if err := repo.RevokeBrowserNode(context.WithValue(ctx, transactionContextKey{}, tx), parent.NodeID, after); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	got := <-done
+	if revoke || !after.Before(parent.ExpiresAt) {
+		if !errors.Is(got.err, webnode.ErrUnauthorized) {
+			t.Fatalf("invalid parent accepted: %v", got.err)
+		}
+	} else if got.reused || got.err != nil || !got.expires.Equal(parent.ExpiresAt) {
+		t.Fatalf("grant expiry across lock wait: %+v", got)
+	}
 }

@@ -278,6 +278,7 @@ func (h *operatorHandler) usage(w http.ResponseWriter, r *http.Request) {
 	writeMediaJSON(w, http.StatusOK, value)
 }
 func (h *operatorHandler) content(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	actor, err := h.actor(r, "media_read", r.PathValue("mediaId"))
 	if err != nil {
 		writeMediaError(w, err)
@@ -332,6 +333,7 @@ func (h *operatorHandler) content(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *operatorHandler) thumbnail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	if _, err := h.actor(r, "media_read", r.PathValue("mediaId")); err != nil {
 		writeMediaError(w, err)
 		return

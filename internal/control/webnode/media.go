@@ -11,9 +11,8 @@ const (
 	mediaTTL    = 2 * time.Hour
 )
 
-// A page renews its lease using the node bearer, never just the URL token.
-// An expired lease is replaced, not resurrected. The raw token lives only in
-// the page, not in the browser's persisted enrollment record.
+// Only an enrollment bearer may mint a URL grant. Presenting the same grant
+// can recover its remaining lifetime, never extend its original deadline.
 func (s *Service) mediaToken(w http.ResponseWriter, r *http.Request) {
 	credential, err := s.Authenticate(r.Context(), bearer(r))
 	if err != nil {
@@ -37,8 +36,7 @@ func (s *Service) mediaToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := mediaPrefix + fresh
-	now := s.now()
-	reused, err := s.Repository.LeaseBrowserMedia(r.Context(), credential.ID, previous, Hash(token), now, now.Add(mediaTTL))
+	reused, expires, err := s.Repository.LeaseBrowserMedia(r.Context(), credential.ID, previous, Hash(token), s.now, mediaTTL)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -46,17 +44,32 @@ func (s *Service) mediaToken(w http.ResponseWriter, r *http.Request) {
 	if reused {
 		token = body.Token
 	}
+	remaining := int(expires.Sub(s.now()) / time.Second)
+	if remaining < 1 {
+		writeError(w, ErrUnauthorized)
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Token            string `json:"token"`
 		ExpiresInSeconds int    `json:"expiresInSeconds"`
-	}{token, int(mediaTTL / time.Second)})
+	}{token, remaining})
 }
 
-func isArtifactRead(r *http.Request) bool {
+// AdmitArtifact is mounted only on the artifact GET/HEAD route. Resolve the
+// credential and digest together; no URL token can become a general identity.
+func (s *Service) AdmitArtifact(r *http.Request, digest string) (bool, error) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		return false
+		return false, ErrUnauthorized
 	}
-	path, ok := strings.CutPrefix(r.URL.Path, "/player/artifacts/")
-	digest, content := strings.CutSuffix(path, "/content")
-	return ok && content && digest != "" && !strings.Contains(digest, "/")
+	token := bearer(r)
+	grants, query := r.URL.Query()["access_token"]
+	if query {
+		if len(grants) != 1 || !strings.HasPrefix(grants[0], mediaPrefix) || r.Header.Get("Authorization") != "" {
+			return false, ErrUnauthorized
+		}
+		token = grants[0]
+	} else if token == "" || strings.HasPrefix(token, mediaPrefix) {
+		return false, ErrUnauthorized
+	}
+	return s.Repository.AuthorizeBrowserArtifact(r.Context(), Hash(token), query, digest, s.now())
 }
