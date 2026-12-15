@@ -33,9 +33,6 @@ type Service struct {
 	Blobs      Blobs
 	// Trusted overrides the compiled-in vendor keys; tests only.
 	Trusted map[string]ed25519.PublicKey
-	// PublicURL makes player-facing URLs absolute; empty yields
-	// origin-relative URLs.
-	PublicURL string
 	// ControlVersion is the version of this control binary.
 	ControlVersion string
 	Feed           Feed
@@ -319,10 +316,12 @@ func (s *Service) PlayerTarget(ctx context.Context, nodeID string) (*client.Soft
 	if err != nil || version == "" {
 		return nil, generation, err
 	}
+	// Keep downloads on the origin the player actually reached. The public
+	// address on a join link may be unreachable through its local tunnel.
 	target := &client.SoftwareTarget{
 		Version:          version,
-		ManifestURL:      s.publicURL("/api/v1/player/software/releases/" + url.PathEscape(version)),
-		ArtifactsBaseURL: s.publicURL("/api/v1/player/software/artifacts/"),
+		ManifestURL:      "/api/v1/player/software/releases/" + url.PathEscape(version),
+		ArtifactsBaseURL: "/api/v1/player/software/artifacts/",
 	}
 	if method == MethodAndroid {
 		release, err := s.Repository.GetSoftwareRelease(ctx, version)
@@ -330,15 +329,11 @@ func (s *Service) PlayerTarget(ctx context.Context, nodeID string) (*client.Soft
 			return nil, generation, err
 		}
 		if apk, ok := findReady(release, updates.ComponentAndroid, "android", "any", "apk"); ok {
-			target.APKURL = s.publicURL(downloadPath(version, apk.Name))
+			target.APKURL = downloadPath(version, apk.Name)
 			target.APKSHA256 = apk.SHA256
 		}
 	}
 	return target, generation, nil
-}
-
-func (s *Service) publicURL(path string) string {
-	return strings.TrimRight(s.PublicURL, "/") + path
 }
 
 // downloadPath is the public mirror path of a release artifact.

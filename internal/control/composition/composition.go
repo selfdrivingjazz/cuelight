@@ -134,7 +134,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	}
 	playerService.Placements = placementService
 	softwareService := &software.Service{
-		Repository: repository, Blobs: cas, PublicURL: config.PublicURL, ControlVersion: buildinfo.Version,
+		Repository: repository, Blobs: cas, ControlVersion: buildinfo.Version,
 		Feed: software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
 	}
 	playerService.Software = softwareService

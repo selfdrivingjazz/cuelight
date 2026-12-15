@@ -41,7 +41,7 @@ func newSoftwareFixture(t *testing.T) softwareFixture {
 	}
 	fixture := softwareFixture{
 		repository: repository,
-		service:    &software.Service{Repository: repository, Blobs: cas, Trusted: map[string]ed25519.PublicKey{"test-key": public}, PublicURL: "https://control.example", ControlVersion: "0.3.0"},
+		service:    &software.Service{Repository: repository, Blobs: cas, Trusted: map[string]ed25519.PublicKey{"test-key": public}, ControlVersion: "0.3.0"},
 		key:        private, actorID: "00000000-0000-4000-8000-000000000061", nodeID: "00000000-0000-4000-8000-000000000062",
 	}
 	ctx := context.Background()
@@ -240,7 +240,10 @@ func TestPostgresSoftwareTargetChangesAssignmentETag(t *testing.T) {
 		t.Fatal(err)
 	}
 	software040 := first.Assignment.Software
-	if software040 == nil || software040.Version != "0.4.0" || software040.APKURL != "https://control.example/updates/0.4.0/Cuelight-0.4.0-android.apk" || len(software040.APKSHA256) != 64 || first.Assignment.ReleaseID != "" {
+	if software040 == nil || software040.Version != "0.4.0" || first.Assignment.ReleaseID != "" ||
+		software040.ManifestURL != "/api/v1/player/software/releases/0.4.0" ||
+		software040.ArtifactsBaseURL != "/api/v1/player/software/artifacts/" ||
+		software040.APKURL != "/updates/0.4.0/Cuelight-0.4.0-android.apk" || len(software040.APKSHA256) != 64 {
 		t.Fatalf("software-only assignment = %#v", first.Assignment)
 	}
 	if again, err := player.GetAssignment(ctx, f.nodeID, first.ETag, 0); err != nil || !again.NotModified {
