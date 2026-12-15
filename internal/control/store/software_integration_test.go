@@ -215,6 +215,41 @@ func TestPostgresSoftwareTargetNeverBelowRunning(t *testing.T) {
 	}
 }
 
+func TestPostgresSoftwareInstallerFailureForCurrentTarget(t *testing.T) {
+	for _, method := range []string{software.MethodAndroid, software.MethodDesktop} {
+		t.Run(method, func(t *testing.T) {
+			f := newSoftwareFixture(t)
+			ctx := context.Background()
+			if _, err := f.service.ImportDir(ctx, software.SourceCLI, f.writeRelease(t, "0.4.0", nil, f.key)); err != nil {
+				t.Fatal(err)
+			}
+			f.report(t, "0.3.0", method)
+			if _, err := f.service.SetTarget(ctx, f.actorID, f.nodeID, "0.4.0"); err != nil {
+				t.Fatal(err)
+			}
+			// A delayed failure for another target must not hide the current one.
+			for i, version := range []string{"0.4.0", "0.3.1"} {
+				event := playerclient.NodeEvent{
+					ID: []string{f.nodeID, f.actorID}[i], Epoch: f.nodeID, Sequence: int64(i + 1),
+					Type: software.EventUpdateFailed, OccurredAt: time.Now(),
+					Data: map[string]any{"version": version, "error": "installer denied " + version},
+				}
+				if _, err := f.repository.AppendEvents(ctx, f.nodeID, playerclient.EventBatch{Epoch: f.nodeID, Events: []playerclient.NodeEvent{event}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			status, err := f.service.NodeStatus(ctx, f.nodeID)
+			if err != nil || status.Status != software.StatusFailed || status.Detail != "installer denied 0.4.0" {
+				t.Fatalf("failure not visible to fleet: %+v, %v", status, err)
+			}
+			f.report(t, "0.4.0", method)
+			if current, err := f.service.NodeStatus(ctx, f.nodeID); err != nil || current.Status != software.StatusCurrent || current.Detail != "" {
+				t.Fatalf("stale failure after update: %+v, %v", current, err)
+			}
+		})
+	}
+}
+
 func TestPostgresSoftwareTargetChangesAssignmentETag(t *testing.T) {
 	f := newSoftwareFixture(t)
 	ctx := context.Background()

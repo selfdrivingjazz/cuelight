@@ -90,6 +90,7 @@ object UpdateInstaller {
     private var active: String? = null
     private var awaitingPermission: Pair<UpdateRequest, File>? = null
     private var lastFailure: Pair<String, Long>? = null
+    private var lastFailureMessage: String? = null
 
     /** Returns true when the request was accepted and an install started. */
     fun request(context: Context, json: String): Boolean {
@@ -97,7 +98,11 @@ object UpdateInstaller {
         if (req == null) { emit(null, "ignored", reason = "invalid", message = "expected {version, apkUrl, apkSha256}"); return false }
         synchronized(this) {
             val reason = UpdateRequest.ignoreReason(req.version, BuildConfig.VERSION_NAME, active, lastFailure, System.currentTimeMillis())
-            if (reason != null) { emit(req.version, "ignored", reason = reason); return false }
+            if (reason != null) {
+                // A WebView reload can miss the original PackageInstaller callback.
+                emit(req.version, "ignored", reason, if (reason == "recently-failed") lastFailureMessage else null)
+                return false
+            }
             active = req.version
         }
         val app = context.applicationContext
@@ -152,7 +157,10 @@ object UpdateInstaller {
     internal fun failed(version: String?, message: String) {
         synchronized(this) {
             active = null
-            if (version != null) lastFailure = version to System.currentTimeMillis()
+            if (version != null) {
+                lastFailure = version to System.currentTimeMillis()
+                lastFailureMessage = message
+            }
         }
         emit(version, "failed", message = message)
     }

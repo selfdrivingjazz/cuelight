@@ -534,6 +534,15 @@ own loopback renderer endpoint and token. A pre-multi-network install migrates i
 `identity/`, `state/`, `logs/` into `networks/default` on first launch. Removing a
 network stops its sidecar and deletes its directory (after confirmation).
 
+**Local HTTPS tunnels.** For an existing SSH forward, add `tunnel` to just that
+network in `settings.json` and restart the app. Set `host` to the original DNS name,
+`port` to the HTTPS port, `localPort` to the port on `127.0.0.1`, and `spkiSha256`
+to the standard base64 SHA-256 digest of the verified leaf certificate's DER
+SubjectPublicKeyInfo. This preserves the site's origin on each launch, including
+installer restarts. Only that network's web views use the forward and host pin.
+Explicit Chromium `--host-resolver-rules` and `--ignore-certificate-errors-spki-list`
+flags override the corresponding settings app-wide. Keep the forward running separately.
+
 **Desired state.** `enabled` records whether a network should run: Start/Stop in the
 setup window toggle it, newly joined networks are enabled, and every app launch —
 including the restart after an update — starts all enabled networks. *Open Cuelight at
@@ -605,7 +614,8 @@ download the signed envelope and artifacts from `/api/v1/player/software/*` over
 Browser nodes load the website-node build control serves and reload when control's
 `X-Cuelight-Version` response header differs from their build (once per version, never
 while showing a pairing code); in the Android shell they also hand a newer signed APK to
-`CuelightAndroid.installUpdate`. A banner on every controller page announces an imported
+`CuelightAndroid.installUpdate`. Desktop and Android installer errors appear under
+**Software** for the targeted version. A banner on every controller page announces an imported
 release newer than the server itself.
 
 **Get the app.** `/updates/{version}/{name}` serves the artifacts of imported releases

@@ -74,6 +74,10 @@ Each step is reported to the page as
 `permission-required`, `confirming`, `installing`, `installed`, `failed`. `installUpdate` returns
 `true` if an install started. The process is replaced by the install; the new version relaunches
 (see the boot/relaunch note above) and its page reports the new `appVersion()`.
+The node page sends installation errors and refusals to control as
+`software.update.failed`. **Software** shows the reason for the current target.
+Permission and confirmation screens aren't failures; Android can still require
+operator approval on unmanaged devices.
 
 ## JS bridge: `window.CuelightAndroid`
 

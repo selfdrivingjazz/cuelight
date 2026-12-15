@@ -5,6 +5,7 @@ import {
   type CompositionSpec, type LayerContent, type LayerSpec, type PlacementSpec,
 } from "./composition-model";
 import { webURL } from "./remote-input";
+import type { NetworkTunnel } from "./tunnel";
 
 type ViewRole = "web" | "surface";
 
@@ -22,6 +23,7 @@ interface LayerSlot {
 /** What the stage needs from its renderer endpoint. */
 export interface StageHost {
   webPartition: string;
+  tunnel?: NetworkTunnel;
   /** Physical Escape on any layer. */
   returnToControls(): void;
 }
@@ -52,6 +54,8 @@ export class CompositionStage {
       const content = slot.spec.content;
       if (!content) continue;
       if (content.kind === "web") {
+        if (this.delegate.tunnel) await this.delegate.tunnel.prepare(this.partition("web", slot.spec.id, false));
+        if (this.closed) return;
         slot.base = this.createView("web", slot.spec.id, false);
         loads.push(slot.base.webContents.loadURL(content.url!));
       } else {
@@ -109,6 +113,14 @@ export class CompositionStage {
   /** Replaces the complete placement set. Unchanged placements keep playing untouched. */
   async setPlacements(placements: PlacementSpec[]): Promise<void> {
     const live = livePlacements(placements, Date.now());
+    if (this.delegate.tunnel) {
+      for (const slot of this.slots) {
+        if (live.get(slot.spec.id)?.content.kind === "web" && !slot.placementWeb) {
+          await this.delegate.tunnel.prepare(this.partition("web", slot.spec.id, true));
+          if (this.closed) return;
+        }
+      }
+    }
     const loads: Promise<void>[] = [];
     let created = false;
     for (const slot of this.slots) {
@@ -220,17 +232,21 @@ export class CompositionStage {
     }, Math.min(delay, maxTimerDelay));
   }
 
-  private createView(role: ViewRole, zoneId: string, temporary: boolean): WebContentsView {
+  private partition(role: ViewRole, zoneId: string, temporary: boolean): string {
     // Chromium zoom is shared by origin within a session. Isolate each zone
     // from ordinary pages and other zones, while retaining its logins on restart.
     const identity = createHash("sha256").update(JSON.stringify([this.spec.id, this.spec.width, this.spec.height, zoneId, role, temporary])).digest("hex");
+    return `${this.delegate.webPartition}-composition-${identity}`;
+  }
+
+  private createView(role: ViewRole, zoneId: string, temporary: boolean): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
         webSecurity: true,
-        partition: `${this.delegate.webPartition}-composition-${identity}`,
+        partition: this.partition(role, zoneId, temporary),
       },
     });
     // Transparent like an iframe: empty areas show the layers beneath.

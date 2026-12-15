@@ -248,6 +248,46 @@ describe("BrowserNodeController", () => {
     expect(controller.snapshot.view.phase).toBe("idle");
   });
 
+  it("relays the targeted Android installer failure, replaying an unacknowledged event across restart", async () => {
+    const events = new EventTarget();
+    vi.stubGlobal("window", events);
+    const software = { version: "0.3.0", apkUrl: "/updates/app.apk", apkSha256: "a".repeat(64) };
+    const send = (status: string, version: string, message = "") =>
+      events.dispatchEvent(new CustomEvent("cuelight-android-update", { detail: { status, version, message } }));
+    const installUpdate = vi.fn(() => true);
+    let attempts = 0;
+    const { controller, storage, calls } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": (init) => installUpdate.mock.calls.length ? hang(init) : json(200, { software }),
+      "POST /player/events:append": () => ++attempts === 1 ? json(503) : json(200, { epoch: credential.eventEpoch, acknowledgedThrough: 1 }),
+    }, undefined, undefined, { android: { appVersion: () => "0.2.0", installUpdate } });
+    try {
+      storage.save(credential);
+      controller.start();
+      await vi.waitFor(() => expect(installUpdate).toHaveBeenCalledOnce());
+      send("confirming", software.version);
+      send("failed", "0.2.1", "wrong version");
+      send("failed", software.version, "package signature mismatch");
+      await vi.waitFor(() => expect(attempts).toBe(1));
+      controller.stop();
+      send("failed", software.version, "after stop");
+      expect(storage.loadEvents()?.pending).toHaveLength(1);
+      controller.start();
+      await vi.waitFor(() => expect(storage.loadEvents()?.pending).toHaveLength(0));
+      const posts = calls.filter((call) => call.key === "POST /player/events:append");
+      expect(posts).toHaveLength(2);
+      expect(posts[0]).toEqual(posts[1]);
+      expect(posts[0]?.auth).toBe("Bearer tok-1");
+      expect(JSON.parse(String(posts[0]?.body))).toMatchObject({ epoch: "epoch", events: [{
+        id: expect.stringMatching(/^[0-9a-f-]{36}$/), epoch: "epoch", sequence: 1,
+        type: "software.update.failed", data: { version: "0.3.0", error: "package signature mismatch" },
+      }] });
+    } finally {
+      controller.stop();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("polls placements for a composition, expires overlays locally while offline, and leaves the presentation untouched", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {

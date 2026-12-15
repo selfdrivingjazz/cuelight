@@ -6,6 +6,7 @@ import { createServer, type Server } from "node:http";
 import path from "node:path";
 import type { UpdateStatus } from "../shared/contracts";
 import { compareVersions } from "../shared/version";
+import { atomicJSON } from "./layout";
 
 /** Time between a staged update and the restart that installs it, shown as a countdown. */
 const installGraceMs = 10_000;
@@ -19,10 +20,10 @@ const installGraceMs = 10_000;
  */
 export class DesktopUpdater {
   private state: UpdateStatus = { appVersion: app.getVersion(), state: "idle" };
-  private requested?: string;
-  private staged?: string;
+  private requested?: { version: string; resultPaths: Set<string> };
   private feed?: { server: Server; directory: string; url: string };
   private rollback?: () => void;
+  private marking?: Promise<void>;
   private countdown?: NodeJS.Timeout;
 
   /**
@@ -37,39 +38,73 @@ export class DesktopUpdater {
     // The feed is local disk; differential (Range) downloads would only add failure modes.
     autoUpdater.disableDifferentialDownload = true;
     autoUpdater.on("checking-for-update", () => this.set({ state: "checking" }));
-    autoUpdater.on("update-not-available", (info: UpdateInfo) => this.set({ state: "idle", version: undefined, detail: `feed offers ${info.version}, nothing newer than ${app.getVersion()}` }));
+    autoUpdater.on("update-not-available", (info: UpdateInfo) => this.fail(`feed offers ${info.version}, nothing newer than ${app.getVersion()}`));
     autoUpdater.on("download-progress", (progress: { percent: number }) => this.set({ state: "downloading", percent: Math.round(progress.percent) }));
     autoUpdater.on("update-downloaded", (info: UpdateInfo) => {
-      this.staged = info.version;
-      this.scheduleInstall(info.version);
+      if (this.requested?.version === info.version) this.scheduleInstall(info.version);
+      else this.fail(`downloaded version ${info.version} does not match the target`);
     });
-    autoUpdater.on("error", (error: Error) => {
-      const rollback = this.rollback;
-      if (rollback) {
-        // The installer failed after we stopped everything: resume, and do not retry this download.
-        this.rollback = undefined;
-        this.staged = undefined;
-        this.countdown = undefined;
-        rollback();
-      }
-      this.set({ state: "error", detail: error.message });
-    });
+    autoUpdater.on("error", (error: Error) => this.fail(error.message));
+    autoUpdater.on("update-cancelled", () => this.fail("Update download cancelled"));
   }
 
   status(): UpdateStatus { return this.state; }
 
   /** Queues `version` from `feedDir`; returns an error message when the request is malformed. */
   request(version: string, feedDir: string): string | undefined {
-    const floor = [app.getVersion(), this.staged, this.requested].filter((value): value is string => Boolean(value));
-    // Not an error for the sidecar: it is simply not newer than what runs or is queued,
-    // or a restart is already under way (the restarted app re-evaluates the target).
-    if (this.countdown || floor.some((current) => compareVersions(version, current) <= 0)) {
+    if (compareVersions(version, app.getVersion()) <= 0) return undefined;
+    // Electron has one updater. Coalesce identical requests, but never attribute
+    // a previous download's asynchronous error to a different version or network.
+    const resultPath = path.join(path.dirname(feedDir), "result.json");
+    if (this.requested) {
+      if (version !== this.requested.version) return "another desktop update is in progress";
+      this.requested.resultPaths.add(resultPath);
       return undefined;
     }
-    this.requested = version;
+    this.requested = { version, resultPaths: new Set([resultPath]) };
     this.set({ state: "checking", version, percent: undefined, detail: undefined });
     void this.check(version, feedDir);
     return undefined;
+  }
+
+  /** Same atomic result format as the appliance updater. The sidecar may be
+   * stopped by now, so record failures before rollback starts it again. */
+  private async record(status: "installing" | "failed", error?: string): Promise<void> {
+    const request = this.requested;
+    if (!request) return;
+    const result = { version: request.version, status, error, at: new Date().toISOString() };
+    await Promise.all([...request.resultPaths].map((file) => atomicJSON(file, result)));
+  }
+
+  private fail(detail: string): void {
+    if (!this.requested || this.state.state === "error") return;
+    clearInterval(this.countdown);
+    this.countdown = undefined;
+    this.set({ state: "error", installAt: undefined, percent: undefined, detail });
+    const message = detail.replace(/https?:\/\/\S+/gi, "[URL]").slice(0, 1024);
+    const report = () => this.record("failed", message);
+    void Promise.resolve(this.marking).then(report, report).catch((error) => console.error("Recording installer failure:", error)).finally(() => {
+      const rollback = this.rollback;
+      this.rollback = undefined;
+      this.marking = undefined;
+      this.requested = undefined;
+      rollback?.();
+    });
+  }
+
+  private async install(): Promise<void> {
+    try {
+      const rollback = await this.prepareInstall();
+      if (this.state.state === "error") return rollback();
+      this.rollback = rollback;
+      // An external installer may exit without sending Electron an error.
+      // The next sidecar checks whether the app actually changed version.
+      this.marking = this.record("installing");
+      await this.marking;
+      if (this.status().state === "installing") autoUpdater.quitAndInstall(true, true);
+    } catch (error) {
+      this.fail(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /**
@@ -84,10 +119,7 @@ export class DesktopUpdater {
     this.countdown = setInterval(() => {
       if (Date.now() < installAt) return this.onChange();
       clearInterval(this.countdown);
-      void this.prepareInstall().then((rollback) => {
-        this.rollback = rollback;
-        autoUpdater.quitAndInstall(true, true);
-      });
+      void this.install();
     }, 1_000);
     this.set({ state: "installing", version, percent: undefined, installAt, detail: undefined });
   }
@@ -106,13 +138,14 @@ export class DesktopUpdater {
     try {
       if (!(await stat(feedDir)).isDirectory()) throw new Error("feedDir is not a directory");
       const url = await this.serve(feedDir);
-      if (this.requested !== version) return;
+      if (this.requested?.version !== version) return;
       autoUpdater.setFeedURL({ provider: "generic", url });
       if (!autoUpdater.isUpdaterActive()) throw new Error("updates apply only to packaged builds");
-      await autoUpdater.checkForUpdates();
+      const update = await autoUpdater.checkForUpdates();
+      if (!update) return this.fail("Desktop updater did not start");
+      await update.downloadPromise;
     } catch (error) {
-      if (this.requested === version) this.requested = undefined;
-      this.set({ state: "error", version, detail: error instanceof Error ? error.message : String(error) });
+      if (this.requested?.version === version) this.fail(error instanceof Error ? error.message : String(error));
     }
   }
 

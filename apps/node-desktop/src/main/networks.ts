@@ -11,6 +11,7 @@ import { readJSON, type Layout } from "./layout";
 import { OutputWindows } from "./output-windows";
 import { nextSequence, RendererServer } from "./renderer-server";
 import { runPlayer, Sidecar } from "./sidecar";
+import { NetworkTunnel } from "./tunnel";
 import { DesktopUpdater } from "./updates";
 
 interface Runtime {
@@ -301,6 +302,13 @@ export class NetworkManager {
   private async addRuntime(membership: Membership, node?: ProvisionedNode): Promise<void> {
     const id = membership.id;
     await Promise.all([this.layout.identity(id), this.layout.state(id), this.layout.logs(id)].map((directory) => mkdir(directory, { recursive: true, mode: 0o700 })));
+    // The original single network keeps its web logins; new networks get isolated web storage.
+    const partition = id === "default" ? "persist:web-pages" : `persist:web-pages-${id}`;
+    const tunnel = membership.tunnel && new NetworkTunnel(membership.tunnel);
+    if (tunnel) {
+      await tunnel.start();
+      await tunnel.prepare(partition);
+    }
     const runtime: Runtime = {
       membership,
       node: node ?? await readJSON<ProvisionedNode>(path.join(this.layout.identity(id), "node.json")),
@@ -318,15 +326,14 @@ export class NetworkManager {
         standby: () => this.arbitration.standby.has(id),
         softwareUpdate: (version, feedDir) => {
           const resolved = path.resolve(feedDir);
-          if (!resolved.startsWith(this.layout.state(id) + path.sep)) return "feedDir must be inside this network's state directory";
+          if (resolved !== path.join(this.layout.state(id), "updates", version)) return "feedDir must be this network's staged version";
           return this.updater.request(version, resolved);
         },
         returnToControls: () => {
           this.windows.hide(runtime.displayId);
           this.showControls();
         },
-      // The original single network keeps its web logins; new networks get isolated web storage.
-      }, id === "default" ? "persist:web-pages" : `persist:web-pages-${id}`),
+      }, partition, tunnel),
     };
     this.runtimes.set(id, runtime);
   }

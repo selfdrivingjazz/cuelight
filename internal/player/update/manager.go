@@ -65,7 +65,7 @@ type Config struct {
 	FreeBytes    func(path string) (int64, error)
 	RetryMinimum time.Duration
 	RetryMaximum time.Duration
-	// ResultPoll is how often an appliance looks for an updater result.
+	// ResultPoll is how often the player looks for an installer result.
 	ResultPoll time.Duration
 	Logf       func(format string, args ...any)
 }
@@ -180,17 +180,15 @@ func (m *Manager) target() playerclient.SoftwareTarget {
 
 // Run processes offered targets until ctx ends.
 func (m *Manager) Run(ctx context.Context) error {
-	var resultTicks <-chan time.Time
-	if m.config.Method == MethodAppliance {
-		ticker := time.NewTicker(m.config.ResultPoll)
-		defer ticker.Stop()
-		resultTicks = ticker.C
-		m.collectApplyResult()
-	}
+	ticker := time.NewTicker(m.config.ResultPoll)
+	defer ticker.Stop()
+	// Rollback may have just restarted this sidecar. Do not immediately
+	// reinstall the same broken build in an endless restart loop.
+	handled := m.collectApplyResult()
 	retry := time.NewTimer(time.Hour)
 	retry.Stop()
 	defer retry.Stop()
-	var handled, attempting, lastFailure string
+	var attempting, lastFailure string
 	retryPending := false
 	backoff := m.config.RetryMinimum
 	for {
@@ -200,7 +198,7 @@ func (m *Manager) Run(ctx context.Context) error {
 		case <-m.wake:
 		case <-retry.C:
 			retryPending = false
-		case <-resultTicks:
+		case <-ticker.C:
 			m.collectApplyResult()
 			continue
 		}
@@ -416,28 +414,37 @@ func (m *Manager) pruneStaging(keep string) {
 	}
 }
 
-// collectApplyResult reports the root updater's last result once. A failed
-// version is remembered so the node does not request it again.
-func (m *Manager) collectApplyResult() {
+// collectApplyResult reports the appliance or desktop installer's result once.
+// An appliance also remembers a failed version to avoid a rollback loop.
+func (m *Manager) collectApplyResult() string {
 	path := filepath.Join(m.config.Dir, ResultFileName)
 	document, err := os.ReadFile(path)
 	if err != nil {
-		return
+		return ""
 	}
 	var result Result
 	if err := json.Unmarshal(document, &result); err != nil || result.Version == "" {
 		_ = os.Remove(path)
-		return
+		return ""
+	}
+	if m.config.Method == MethodDesktop && result.Status == "installing" {
+		// Electron writes this only after stopping the sidecar. If the new
+		// process is still older, the external installer never finished.
+		if order, err := updates.CompareVersions(result.Version, m.config.RunningVersion); err == nil && order > 0 {
+			result.Status = StatusFailed
+			result.Error = "desktop installer restarted without applying the update"
+		}
 	}
 	if result.Status != StatusFailed {
 		_ = os.Remove(path)
-		return
+		return ""
 	}
-	if strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
+	if m.config.Method == MethodDesktop || strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
 		_ = os.Remove(path)
 	}
 	m.config.Logf("software update %s failed to apply: %s", result.Version, result.Error)
 	m.emit(EventFailed, map[string]any{"version": result.Version, "error": result.Error})
+	return result.Version
 }
 
 func failedRecordPath(dir, version string) string {

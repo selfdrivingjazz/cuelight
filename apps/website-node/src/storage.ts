@@ -1,4 +1,8 @@
 import type { BrowserCredential } from "./types";
+import type { UpdateFailure } from "./api";
+
+export type EventJournal = { epoch: string; sequence: number; pending: UpdateFailure[] };
+const EVENTS_KEY = "cuelight.browser-node.events";
 
 export const STORAGE_KEY = "cuelight.browser-node.credential";
 
@@ -6,9 +10,11 @@ export interface CredentialStorage {
   load(): BrowserCredential | null;
   save(credential: BrowserCredential): void;
   clear(): void;
+  loadEvents(): EventJournal | null;
+  saveEvents(journal: EventJournal): void;
 }
 
-/** Persists only the scoped browser credential; assignments and media are never stored. */
+/** Only the scoped credential and unacknowledged installer events survive reload. */
 export class LocalCredentialStorage implements CredentialStorage {
   constructor(private readonly storage: Storage = window.localStorage) {}
 
@@ -34,6 +40,16 @@ export class LocalCredentialStorage implements CredentialStorage {
 
   clear(): void {
     this.storage.removeItem(STORAGE_KEY);
+    this.storage.removeItem(EVENTS_KEY);
+  }
+
+  loadEvents(): EventJournal | null {
+    const raw = this.storage.getItem(EVENTS_KEY);
+    return raw ? JSON.parse(raw) as EventJournal : null;
+  }
+
+  saveEvents(journal: EventJournal): void {
+    this.storage.setItem(EVENTS_KEY, JSON.stringify(journal));
   }
 }
 
@@ -41,5 +57,8 @@ export class MemoryCredentialStorage implements CredentialStorage {
   private value: BrowserCredential | null = null;
   load(): BrowserCredential | null { return this.value ? { ...this.value } : null; }
   save(credential: BrowserCredential): void { this.value = { ...credential }; }
-  clear(): void { this.value = null; }
+  private events: EventJournal | null = null;
+  clear(): void { this.value = null; this.events = null; }
+  loadEvents(): EventJournal | null { return this.events; }
+  saveEvents(journal: EventJournal): void { this.events = journal; }
 }

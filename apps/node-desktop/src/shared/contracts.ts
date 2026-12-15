@@ -6,12 +6,23 @@ export const membershipIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/);
 export const displayBindingSchema = z.union([z.literal("shared"), z.number().int()]);
 export type DisplayBinding = z.infer<typeof displayBindingSchema>;
 
+const port = z.number().int().min(1).max(65535);
+const tunnelSchema = z.strictObject({
+  host: z.hostname().toLowerCase().refine((host) => /^[a-z0-9.-]+$/.test(host) && /[a-z]/.test(host.split(".").at(-1)!)),
+  port,
+  localPort: port,
+  // Canonical standard base64 of exactly 32 bytes.
+  spkiSha256: z.string().regex(/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/),
+});
+
 export const membershipSchema = z.object({
   id: membershipIdSchema,
   name: z.string().trim().min(1).max(120),
   controlUrl: z.string().url(),
   displayBinding: displayBindingSchema.default("shared"),
   pinned: z.boolean().optional(),
+  /** Local settings only. Never populated from a join link, IPC or a presentation. */
+  tunnel: tunnelSchema.optional(),
   /** Desired state: the app starts enabled networks at launch (including after an update restart). */
   enabled: z.boolean().default(true),
 });

@@ -164,6 +164,7 @@ const softwareNodeQuery = `
 	LEFT JOIN LATERAL (
 		SELECT e.event FROM node_events e
 		WHERE e.node_id = n.id AND e.event->>'type' = '` + software.EventUpdateFailed + `'
+		  AND e.event->'data'->>'version' = t.version
 		ORDER BY e.created_at DESC LIMIT 1
 	) f ON true`
 

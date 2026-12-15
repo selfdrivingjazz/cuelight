@@ -5,7 +5,7 @@ import type { Overlay } from "./placements";
 import { MediaLease } from "./media-lease";
 import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
-import type { CredentialStorage } from "./storage";
+import type { CredentialStorage, EventJournal } from "./storage";
 import type { Assignment, BrowserCredential, ClaimStarted, ContentState, DisplayMetrics, NodeReport, ReleaseEnvelope, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
 
 export type NodeView =
@@ -70,6 +70,9 @@ export class BrowserNodeController {
   private readonly android: AndroidBridge | undefined;
   private reloadTimer: ReturnType<typeof setTimeout> | undefined;
   private installRequested = "";
+  private journal?: EventJournal;
+  private sending?: AbortSignal;
+  private rejectionTimer?: ReturnType<typeof setTimeout>;
 
   constructor(private readonly api: BrowserNodeApi, private readonly storage: CredentialStorage, private readonly options: ControllerOptions = {}) {
     this.sleep = options.sleep || abortableSleep;
@@ -98,11 +101,14 @@ export class BrowserNodeController {
   start(): void {
     this.stop();
     this.abort = new AbortController();
+    if (this.android?.installUpdate && typeof window !== "undefined") window.addEventListener("cuelight-android-update", this.androidUpdate);
     void this.main(this.abort.signal);
   }
 
   stop(): void {
     this.abort.abort();
+    if (this.android?.installUpdate && typeof window !== "undefined") window.removeEventListener("cuelight-android-update", this.androidUpdate);
+    clearTimeout(this.rejectionTimer);
     this.stopRemote();
     this.stopPlacements();
     clearTimeout(this.reloadTimer);
@@ -144,14 +150,74 @@ export class BrowserNodeController {
     const reported = this.software().softwareVersion;
     if (this.installRequested === target.version || compareVersions(target.version, reported) <= 0) return;
     this.installRequested = target.version;
-    const apkUrl = typeof location === "undefined" ? target.apkUrl : new URL(target.apkUrl, location.href).toString();
-    android.installUpdate(JSON.stringify({ version: target.version, apkUrl, apkSha256: target.apkSha256 }));
+    clearTimeout(this.rejectionTimer);
+    try {
+      const apkUrl = typeof location === "undefined" ? target.apkUrl : new URL(target.apkUrl, location.href).toString();
+      if (!android.installUpdate(JSON.stringify({ version: target.version, apkUrl, apkSha256: target.apkSha256 }))) {
+        // A refusal normally posts an asynchronous `ignored` event with the reason.
+        this.rejectionTimer = setTimeout(() => this.installFailure("Android rejected the update"), 1000);
+      }
+    } catch (error) {
+      this.installFailure(error instanceof Error ? error.message : "Android installer unavailable");
+    }
+  }
+
+  private readonly androidUpdate = (event: Event): void => {
+    const detail = (event as CustomEvent).detail;
+    if (!this.installRequested || !detail || (detail.version != null && detail.version !== this.installRequested)) return;
+    if (detail.status !== "failed" && detail.status !== "ignored") return;
+    clearTimeout(this.rejectionTimer);
+    if (detail.status === "ignored" && detail.reason === "in-progress") return;
+    const message = detail.message || detail.reason;
+    this.installFailure(typeof message === "string" && message ? message : "Android installation failed");
+  };
+
+  private installFailure(message: string): void {
+    const journal = this.journal;
+    if (!journal || !this.installRequested) return;
+    // WebView on a LAN origin may have getRandomValues but not randomUUID.
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6]! & 15) | 64;
+    bytes[8] = (bytes[8]! & 63) | 128;
+    const id = Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + byte.toString(16).padStart(2, "0")).join("");
+    const error = message.replace(/https?:\/\/\S+/gi, "[URL]").slice(0, 1024);
+    journal.pending.push({
+      epoch: journal.epoch, sequence: ++journal.sequence, id, occurredAt: new Date(this.now()).toISOString(),
+      type: "software.update.failed", data: { version: this.installRequested, error },
+    });
+    this.storage.saveEvents(journal);
+    void this.flushFailures();
+  }
+
+  /** Control requires a gap-free sequence per credential epoch. Replay the exact
+   * event until acknowledged, including after a lost reply or WebView reload. */
+  private async flushFailures(): Promise<void> {
+    const journal = this.journal;
+    const signal = this.abort.signal;
+    if (!journal?.pending.length || this.sending === signal) return;
+    this.sending = signal;
+    try {
+      while (journal.pending.length && this.credential?.eventEpoch === journal.epoch && !signal.aborted) {
+        const event = journal.pending[0]!;
+        const ack = await this.api.appendFailure(this.credential.token, event, signal);
+        if (signal.aborted || this.journal !== journal || ack.epoch !== journal.epoch || ack.acknowledgedThrough < event.sequence) return;
+        journal.pending.shift();
+        this.storage.saveEvents(journal);
+      }
+    } catch (error) {
+      if (!signal.aborted && !(error instanceof ApiError)) throw error;
+      // Retry with the current credential on the next assignment poll.
+    } finally {
+      if (this.sending === signal) this.sending = undefined;
+    }
   }
 
   /** Forget the credential locally and show a fresh pairing code. */
   unpair(): void {
     this.storage.clear();
     this.credential = null;
+    this.journal = undefined;
+    this.installRequested = "";
     this.start();
   }
 
@@ -269,6 +335,11 @@ export class BrowserNodeController {
   private async serve(signal: AbortSignal): Promise<void> {
     const credential = this.credential;
     if (!credential) return;
+    if (this.android?.installUpdate && this.journal?.epoch !== credential.eventEpoch) {
+      const stored = this.storage.loadEvents();
+      this.journal = stored?.epoch === credential.eventEpoch ? stored : { epoch: credential.eventEpoch, sequence: 0, pending: [] };
+      this.installRequested = "";
+    }
     if (this.snapshotValue.view.phase === "starting" || this.snapshotValue.view.phase === "pairing") {
       this.update({ view: { phase: "idle", nodeId: credential.nodeId } });
     }
@@ -281,6 +352,7 @@ export class BrowserNodeController {
       try {
         await this.renewIfDue();
         const token = this.credential.token;
+        if (this.journal?.pending.length) void this.flushFailures();
         if (!capabilitiesSent) {
           await this.api.putCapabilities(token, { ...capabilities(), ...this.software() });
           capabilitiesSent = true;
@@ -352,6 +424,9 @@ export class BrowserNodeController {
         if (isUnauthorized(error)) {
           this.storage.clear();
           this.credential = null;
+          this.journal = undefined;
+          this.installRequested = "";
+          clearTimeout(this.rejectionTimer);
           this.stopRemote();
           this.stopPlacements();
           this.update({ view: { phase: "starting" }, remote: null, offline: false });

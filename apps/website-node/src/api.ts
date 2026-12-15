@@ -14,6 +14,15 @@ import type {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
+export type UpdateFailure = {
+  epoch: string;
+  id: string;
+  sequence: number;
+  occurredAt: string;
+  type: "software.update.failed";
+  data: { version: string; error: string };
+};
+
 /** Raised for HTTP failures; status 0 means the network request itself failed. */
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -65,6 +74,10 @@ export class BrowserNodeApi {
 
   report(token: string, report: NodeReport): Promise<void> {
     return this.json<void>("POST", "/player/reports", token, report);
+  }
+
+  appendFailure(token: string, event: UpdateFailure, signal: AbortSignal): Promise<{ epoch: string; acknowledgedThrough: number }> {
+    return this.json("POST", "/player/events:append", token, { epoch: event.epoch, events: [event] }, signal);
   }
 
   createRemoteSession(token: string, desiredGeneration: number): Promise<RemoteSession> {

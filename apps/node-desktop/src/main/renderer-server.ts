@@ -7,6 +7,7 @@ import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
 import { parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
+import type { NetworkTunnel } from "./tunnel";
 import { PointerGlow } from "./pointer-glow";
 import { mapRemoteEvent, parseInputBody, parseRemoteBody, webURL, type InputAction, type Point } from "./remote-input";
 
@@ -77,7 +78,7 @@ export class RendererServer {
   /** Set while a closed output's frame is held for a replacement (see handoverMs). */
   private handover?: NodeJS.Timeout;
 
-  constructor(private readonly delegate: OutputHost, private readonly webPartition: string) {}
+  constructor(private readonly delegate: OutputHost, private readonly webPartition: string, private readonly tunnel?: NetworkTunnel) {}
 
   async start(): Promise<string> {
     if (this.baseUrl) return this.baseUrl;
@@ -185,6 +186,7 @@ export class RendererServer {
     this.destroyView();
     this.closeStage();
     this.glow.close();
+    this.tunnel?.close();
     if (this.overlay) {
       if (this.host && !this.host.isDestroyed()) this.host.contentView.removeChildView(this.overlay);
       if (!this.overlay.webContents.isDestroyed()) this.overlay.webContents.close();
@@ -226,7 +228,7 @@ export class RendererServer {
     if (typeof spec === "string") return this.problem(response, 400, spec);
     this.endHandover();
     this.output = { id, kind: "composition", origin: "" };
-    const stage = new CompositionStage(spec, { webPartition: this.webPartition, returnToControls: () => this.delegate.returnToControls() });
+    const stage = new CompositionStage(spec, { webPartition: this.webPartition, tunnel: this.tunnel, returnToControls: () => this.delegate.returnToControls() });
     const window = this.delegate.window();
     if (this.host !== window || window.isDestroyed()) this.attach(window);
     stage.attach(window);

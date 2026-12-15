@@ -229,6 +229,43 @@ func TestDesktopUpdateStagesVerifiedFeedAndHandsItOff(t *testing.T) {
 	}
 }
 
+func TestDesktopInstallerFailureAfterHandoff(t *testing.T) {
+	key, trusted := testKeys(t)
+	control := newFakeControl(t, desktopRelease(t, key, "1.2.0"))
+	config := Config{
+		Method: MethodDesktop, RunningVersion: "1.1.0", OS: "darwin", Arch: "arm64", Dir: t.TempDir(),
+		HTTP: control.server.Client(), ControlURL: control.server.URL, Trusted: trusted, ResultPoll: time.Millisecond,
+		Handoff: func(_ context.Context, version, feedDir string) error {
+			return atomicWrite(filepath.Join(filepath.Dir(feedDir), ResultFileName), []byte(`{"status":"failed","version":"1.2.0","error":"signature mismatch"}`), 0o600)
+		},
+	}
+	events := runManager(t, config, control.target("1.2.0"), hasEvent(EventFailed))
+	if len(events) != 2 || events[0].Type != EventStaged || events[1].Data["version"] != "1.2.0" || events[1].Data["error"] != "signature mismatch" {
+		t.Fatalf("installer events: %+v", events)
+	}
+}
+
+func TestDesktopInstallerRestartChecksActualVersion(t *testing.T) {
+	for _, running := range []string{"1.1.0", "1.2.0", "1.3.0"} {
+		t.Run(running, func(t *testing.T) {
+			m := Manager{config: Config{Method: MethodDesktop, RunningVersion: running, Dir: t.TempDir(), Logf: t.Logf}}
+			if err := atomicWrite(filepath.Join(m.config.Dir, ResultFileName), []byte(`{"status":"installing","version":"1.2.0"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			m.collectApplyResult()
+			m.collectApplyResult()
+			events := m.DrainEvents()
+			if running == "1.1.0" {
+				if len(events) != 1 || events[0].Type != EventFailed || events[0].Data["version"] != "1.2.0" {
+					t.Fatalf("rollback events: %+v", events)
+				}
+			} else if len(events) != 0 {
+				t.Fatalf("successful install reported failure: %+v", events)
+			}
+		})
+	}
+}
+
 func TestUntrustedManifestStopsUpdateBeforeDownloading(t *testing.T) {
 	_, trusted := testKeys(t)
 	otherKey, _ := testKeys(t)
