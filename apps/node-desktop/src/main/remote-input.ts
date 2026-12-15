@@ -20,6 +20,7 @@ export type InputAction =
   | { kind: "mouse"; type: "mouseMove" | "mouseDown" | "mouseUp"; x: number; y: number; button: MouseButton; clickCount: number }
   | { kind: "wheel"; x: number; y: number; deltaX: number; deltaY: number }
   | { kind: "key"; type: "keyDown" | "keyUp" | "char"; keyCode: string }
+  | { kind: "text"; text: string }
   | { kind: "navigate"; action: "back" | "forward" | "reload" };
 
 export interface ViewSize { width: number; height: number }
@@ -27,7 +28,7 @@ export interface Point { x: number; y: number }
 
 export const maxInputEvents = 256;
 const wheelUnit = 100;
-const maxText = 1024;
+const maxText = 4096;
 
 const keyCodes: Record<string, string> = {
   ArrowUp: "Up",
@@ -70,7 +71,7 @@ export function parseInputBody(body: Record<string, unknown>): RemoteEvent[] | s
     if (!value || typeof value !== "object" || Array.isArray(value)) return "event must be an object";
     const event = value as Record<string, unknown>;
     if (event.type !== "key" && event.type !== "text" && event.type !== "pointer" && event.type !== "wheel") return "event type is invalid";
-    if (event.text !== undefined && (typeof event.text !== "string" || event.text.length > maxText)) return "event text is invalid";
+    if (event.text !== undefined && (typeof event.text !== "string" || [...event.text].length > maxText)) return "event text is invalid";
     if (event.key !== undefined && typeof event.key !== "string") return "event key is invalid";
     for (const field of ["x", "y", "deltaX", "deltaY"] as const) {
       if (event[field] !== undefined && !finite(event[field])) return `event ${field} is invalid`;
@@ -114,11 +115,12 @@ export function mapRemoteEvent(event: RemoteEvent, size: ViewSize, cursor: Point
     }
     case "text": {
       const actions: InputAction[] = [];
-      for (const char of event.text ?? "") {
-        if (char === "\n" || char === "\r") {
+      for (const text of (event.text ?? "").split(/(\r\n?|\n)/)) {
+        if (!text) continue;
+        if (text.startsWith("\n") || text.startsWith("\r")) {
           actions.push({ kind: "key", type: "keyDown", keyCode: "Return" }, { kind: "key", type: "char", keyCode: "\r" }, { kind: "key", type: "keyUp", keyCode: "Return" });
         } else {
-          actions.push({ kind: "key", type: "char", keyCode: char });
+          actions.push({ kind: "text", text });
         }
       }
       return actions;

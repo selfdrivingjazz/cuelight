@@ -327,20 +327,22 @@ function WebView({ url, title, focus = false, report }: { url: string; title: st
   // Sites that send X-Frame-Options/frame-ancestors refuse to load here; the
   // browser does not expose that failure, so "playing" means the frame loaded.
   // App access pages take focus so local remote keys reach them.
-  return <iframe className="web" src={url} title={title} allow="autoplay; fullscreen; encrypted-media" referrerPolicy="no-referrer" onLoad={(event) => { if (focus) event.currentTarget.contentWindow?.focus(); report({ state: "playing" }); }} />;
+  return <iframe className="web" src={url} title={title} allow="autoplay; fullscreen; encrypted-media" referrerPolicy={focus ? "no-referrer" : "origin"} onLoad={(event) => { if (focus) event.currentTarget.contentWindow?.focus(); report({ state: "playing" }); }} />;
 }
 
 function handleRemoteEvent(event: RemoteEvent, snapshot: NodeSnapshot, video: HTMLVideoElement | null): void {
   const view = snapshot.view;
   if (view.phase !== "presenting") return;
-  if (view.presentation.kind === "web" || view.presentation.kind === "composition") {
+  const frame = document.querySelector<HTMLIFrameElement>("iframe.web");
+  if (view.presentation.kind === "web" || view.presentation.kind === "composition" || frame) {
     // App access pages poll the remote session themselves.
     if (view.presentation.kind === "web" && view.presentation.appAccess) return;
-    // Cross-origin frames cannot receive synthetic input from this page. The
-    // Android shell exposes a native injector; plain browsers drop the event.
+    // Prefer Android's native injector. Other browsers can deliver input to
+    // cooperating sites only, and only at the assigned origin.
     // In a composition only the base layer takes input: decorative zones ignore pointers.
     const bridge = window.CuelightAndroid;
     if (bridge && bridge.isAvailable()) bridge.injectInput(JSON.stringify({ events: [event] }));
+    else if (frame) frame.contentWindow?.postMessage({ type: "cuelight:input", version: 1, event }, new URL(frame.src).origin);
     return;
   }
   if (!video || event.type !== "key") return;

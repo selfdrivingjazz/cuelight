@@ -119,8 +119,8 @@ type RemoteEvent struct {
 	Type     string  `json:"type"`
 	Key      string  `json:"key,omitempty"`
 	Text     string  `json:"text,omitempty"`
-	X        float64 `json:"x,omitempty"`
-	Y        float64 `json:"y,omitempty"`
+	X        float64 `json:"x"`
+	Y        float64 `json:"y"`
 	DeltaX   float64 `json:"deltaX,omitempty"`
 	DeltaY   float64 `json:"deltaY,omitempty"`
 	Button   string  `json:"button,omitempty"`

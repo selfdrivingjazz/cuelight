@@ -319,6 +319,9 @@ export class RendererServer {
           case "wheel":
             contents.sendInputEvent({ type: "mouseWheel", x: action.x, y: action.y, deltaX: action.deltaX, deltaY: action.deltaY, canScroll: true });
             break;
+          case "text":
+            void contents.insertText(action.text);
+            break;
           case "key":
             contents.sendInputEvent({ type: action.type, keyCode: action.keyCode });
             break;
