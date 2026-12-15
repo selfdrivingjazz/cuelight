@@ -16,6 +16,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/page"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -160,11 +161,28 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 func (a *OperatorAdapter) GetNode(ctx context.Context, id string) (operatorapi.Node, error) {
 	s := a.Store
 	var node operatorapi.Node
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, observed_generation FROM nodes WHERE id = $1`, id).Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ObservedGeneration)
+	var prefs protocol.ScreenPreferences
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, observed_generation, gallery_mode, ui_scale FROM nodes WHERE id = $1`, id).
+		Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ObservedGeneration, &prefs.GalleryMode, &prefs.UIScale)
+	node.ScreenPreferences = &prefs
 	if errors.Is(err, sql.ErrNoRows) {
 		return operatorapi.Node{}, pkiNotFound()
 	}
 	return node, wrap("read node", err)
+}
+
+func (a *OperatorAdapter) UpdateScreenPreferences(ctx context.Context, id string, patch protocol.ScreenPreferencesPatch) (protocol.ScreenPreferences, error) {
+	var prefs protocol.ScreenPreferences
+	err := a.Store.q(ctx).QueryRowContext(ctx, `
+		UPDATE nodes SET gallery_mode = COALESCE($2, gallery_mode), ui_scale = COALESCE($3, ui_scale),
+			screen_preferences_revision = screen_preferences_revision +
+				CASE WHEN gallery_mode <> COALESCE($2, gallery_mode) OR ui_scale <> COALESCE($3, ui_scale) THEN 1 ELSE 0 END
+		WHERE id = $1 AND credential_state <> 'revoked' RETURNING gallery_mode, ui_scale`, id, patch.GalleryMode, patch.UIScale).
+		Scan(&prefs.GalleryMode, &prefs.UIScale)
+	if errors.Is(err, sql.ErrNoRows) {
+		return prefs, pkiNotFound()
+	}
+	return prefs, wrap("update screen preferences", err)
 }
 
 func (a *OperatorAdapter) UpdateNode(ctx context.Context, id, name, match string) (operatorapi.Node, error) {

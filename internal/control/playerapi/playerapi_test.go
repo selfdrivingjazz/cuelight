@@ -12,22 +12,25 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
 const testDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 type fakeRepository struct {
-	assignment      assignment.Assignment
-	hasAssignment   bool
-	capabilities    []string
-	authorized      map[string]bool
-	report          client.NodeReport
-	reportAccepted  bool
-	events          client.EventBatch
-	acknowledgement client.EventAcknowledgement
-	eventErr        error
-	wait            func(context.Context) error
+	assignment          assignment.Assignment
+	hasAssignment       bool
+	capabilities        []string
+	authorized          map[string]bool
+	report              client.NodeReport
+	reportAccepted      bool
+	events              client.EventBatch
+	acknowledgement     client.EventAcknowledgement
+	eventErr            error
+	wait                func(context.Context) error
+	preferences         protocol.ScreenPreferences
+	preferencesRevision int64
 }
 
 func (f *fakeRepository) PutCapabilities(_ context.Context, node string, _ client.CapabilityReport) error {
@@ -40,7 +43,10 @@ func (f *fakeRepository) CurrentAssignment(_ context.Context, node string) (assi
 	}
 	return f.assignment, true, nil
 }
-func (f *fakeRepository) WaitForAssignment(ctx context.Context, _ string, _, _ int64, _ time.Duration) error {
+func (f *fakeRepository) ScreenPreferences(context.Context, string) (protocol.ScreenPreferences, int64, error) {
+	return f.preferences, f.preferencesRevision, nil
+}
+func (f *fakeRepository) WaitForAssignment(ctx context.Context, _ string, _, _, _ int64, _ time.Duration) error {
 	if f.wait != nil {
 		return f.wait(ctx)
 	}
@@ -81,7 +87,10 @@ func (f fakeCAS) Open(_ context.Context, _ string) (io.ReadCloser, error) {
 }
 
 func testService(repo *fakeRepository) *Service {
-	service, err := NewService(repo, fakeLoader{envelope: canonical.EnvelopeV1{ID: "release-a", Digest: testDigest}}, fakeCAS{body: "abcdef"}, Limits{MaxBodyBytes: 128, MaxEvents: 3, MaxWait: 30 * time.Second})
+	service, err := NewService(repo, fakeLoader{envelope: canonical.EnvelopeV1{
+		ID: "release-a", Digest: testDigest,
+		Payload: canonical.PayloadV1{Playback: canonical.PlaybackPayload{AssetID: "asset-a"}},
+	}}, fakeCAS{body: "abcdef"}, Limits{MaxBodyBytes: 128, MaxEvents: 3, MaxWait: 30 * time.Second})
 	if err != nil {
 		panic(err)
 	}
@@ -119,6 +128,42 @@ func TestAssignmentConditional304AndLongPollCancellation(t *testing.T) {
 	_, err = service.GetAssignment(ctx, "node-a", `"assignment-4"`, time.Second)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled long poll error = %v", err)
+	}
+}
+
+func TestChangedScreenPreferencesReturnTheSameAssignment(t *testing.T) {
+	repo := &fakeRepository{assignment: validAssignment(), hasAssignment: true}
+	service := testService(repo)
+	repo.wait = func(context.Context) error {
+		repo.preferences = protocol.ScreenPreferences{GalleryMode: true, UIScale: "large"}
+		repo.preferencesRevision++
+		return nil
+	}
+	result, err := service.GetAssignment(context.Background(), "node-a", `"assignment-4"`, time.Second)
+	if err != nil || result.NotModified || result.ETag == `"assignment-4"` ||
+		result.Assignment.ID != repo.assignment.ID || result.Assignment.DesiredGeneration != repo.assignment.DesiredGeneration ||
+		result.Assignment.ScreenPreferences == nil || *result.Assignment.ScreenPreferences != repo.preferences {
+		t.Fatalf("preferences were not delivered without replacing playback: %+v %v", result, err)
+	}
+}
+
+func TestReportSeparatesDisplayFromMediaDimensions(t *testing.T) {
+	repo := &fakeRepository{}
+	service := testService(repo)
+	report := client.NodeReport{EventEpoch: "epoch", Sequence: 1, Display: &protocol.DisplayMetrics{
+		ViewportWidth: 1920, ViewportHeight: 1080, DevicePixelRatio: 2,
+		OutputWidth: 3840, OutputHeight: 2160, DeviceClass: "electron",
+	}}
+	if accepted, err := service.Report(context.Background(), "node-a", report); !accepted || err != nil || repo.report.CurrentContent != nil ||
+		repo.report.Display == nil || *repo.report.Display != *report.Display {
+		t.Fatalf("display-only report rejected or mixed with content: %+v %v", repo.report, err)
+	}
+	report.Sequence++
+	invalid := *report.Display
+	invalid.OutputHeight = 0
+	report.Display = &invalid
+	if _, err := service.Report(context.Background(), "node-a", report); !errors.Is(err, ErrInvalidRequest) || repo.report.Sequence == report.Sequence {
+		t.Fatalf("partially reported physical resolution was accepted: %v", err)
 	}
 }
 

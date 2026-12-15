@@ -23,6 +23,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
 // OperationScopes is exported for clients that want to mount individual
@@ -31,7 +32,8 @@ var OperationScopes = map[string]string{
 	"createEnrollmentToken": ScopeNodeEnroll, "listAdminTokens": ScopeSecurityAdmin,
 	"revokeAdminToken": ScopeSecurityAdmin, "listNodes": ScopeNodeRead,
 	"getNode": ScopeNodeRead, "updateNode": ScopeNodeWrite, "unregisterNode": ScopeSecurityAdmin,
-	"getNodeStatus": ScopeNodeRead, "getNodeCapabilities": ScopeNodeRead, "createNodeRecoveryToken": ScopeSecurityAdmin,
+	"updateScreenPreferences": ScopeNodeWrite,
+	"getNodeStatus":           ScopeNodeRead, "getNodeCapabilities": ScopeNodeRead, "createNodeRecoveryToken": ScopeSecurityAdmin,
 	"createNodeRemoteLink": ScopeAssignmentWrite,
 	"getNodeAssignment":    ScopeAssignmentRead, "putNodeAssignment": ScopeAssignmentWrite,
 	"listNodeEvents": ScopeNodeRead, "createUpload": ScopeMediaWrite,
@@ -71,6 +73,7 @@ func NewHandler(deps Dependencies) http.Handler {
 	mux.Handle("GET /nodes", h.authorized(ScopeNodeRead, h.listNodes))
 	mux.Handle("GET /nodes/{nodeId}", h.authorized(ScopeNodeRead, h.getNode))
 	mux.Handle("PATCH /nodes/{nodeId}", h.authorized(ScopeNodeWrite, h.updateNode))
+	mux.Handle("PATCH /nodes/{nodeId}/screen-preferences", h.authorized(ScopeNodeWrite, h.updateScreenPreferences))
 	mux.Handle("DELETE /nodes/{nodeId}", h.authorized(ScopeSecurityAdmin, h.unregisterNode))
 	mux.Handle("GET /nodes/{nodeId}/status", h.authorized(ScopeNodeRead, h.getNodeStatus))
 	mux.Handle("GET /nodes/{nodeId}/capabilities", h.authorized(ScopeNodeRead, h.getNodeCapabilities))
@@ -404,6 +407,28 @@ func (h *Handler) getNode(w http.ResponseWriter, r *http.Request) {
 	setNodeETag(w, v)
 	writeJSON(w, http.StatusOK, v)
 }
+func (h *Handler) updateScreenPreferences(w http.ResponseWriter, r *http.Request) {
+	var input protocol.ScreenPreferencesPatch
+	if err := decodeJSON(w, r, h.jsonLimit(), &input); err != nil {
+		writeError(w, err)
+		return
+	}
+	if !input.Valid() {
+		writeError(w, fmt.Errorf("%w: set galleryMode or a valid uiScale", ErrInvalidRequest))
+		return
+	}
+	if h.deps.Nodes == nil {
+		writeError(w, errors.New("node service is not configured"))
+		return
+	}
+	prefs, err := h.deps.Nodes.UpdateScreenPreferences(r.Context(), r.PathValue("nodeId"), input)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, prefs)
+}
+
 func (h *Handler) updateNode(w http.ResponseWriter, r *http.Request) {
 	match := strings.TrimSpace(r.Header.Get("If-Match"))
 	if match == "" {

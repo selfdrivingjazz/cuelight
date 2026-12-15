@@ -44,6 +44,7 @@ type ScheduleItem struct {
 	Muted               bool
 	Volume              int
 	ImageDurationSecond int
+	Display             *release.DisplayMetadata
 	Orientation         int
 	// WebURL is set for web schedule items, which render a live page for the
 	// item's duration instead of a media Source.
@@ -63,6 +64,7 @@ type Candidate struct {
 	Volume              int
 	ImageDurationSecond int
 	Orientation         int
+	Display             *release.DisplayMetadata
 	Timezone            string
 	WindowStart         time.Time
 	WindowEnd           time.Time
@@ -122,6 +124,8 @@ type MPV struct {
 	Now            func() time.Time
 	requestID      atomic.Uint64
 	current        atomic.Pointer[Candidate]
+	galleryMu      sync.Mutex
+	gallery        mpvGallery
 	scheduleMu     sync.Mutex
 	scheduleStop   context.CancelFunc
 	scheduleErr    error
@@ -247,7 +251,7 @@ func (m *MPV) Start(ctx context.Context, candidate Candidate) error {
 		}
 		m.scheduleMu.Unlock()
 		go m.runSchedule(scheduleCtx, candidate)
-	} else if err := m.playItem(ctx, ScheduleItem{AssetID: candidate.AssetID, MediaID: candidate.MediaID, Source: candidate.Source, Fit: candidate.Fit, Loop: candidate.Loop, Muted: candidate.Muted, Volume: candidate.Volume, ImageDurationSecond: candidate.ImageDurationSecond, Orientation: candidate.Orientation}); err != nil {
+	} else if err := m.playItem(ctx, ScheduleItem{AssetID: candidate.AssetID, MediaID: candidate.MediaID, Source: candidate.Source, Fit: candidate.Fit, Loop: candidate.Loop, Muted: candidate.Muted, Volume: candidate.Volume, ImageDurationSecond: candidate.ImageDurationSecond, Orientation: candidate.Orientation, Display: candidate.Display}); err != nil {
 		return err
 	}
 	copy := candidate
@@ -261,6 +265,7 @@ func (m *MPV) Start(ctx context.Context, candidate Candidate) error {
 }
 
 func (m *MPV) playItem(ctx context.Context, item ScheduleItem) error {
+	m.updateGallery(ctx, nil)
 	if _, err := m.command(ctx, []any{"loadfile", item.Source, "replace"}); err != nil {
 		return err
 	}
@@ -269,6 +274,7 @@ func (m *MPV) playItem(ctx context.Context, item ScheduleItem) error {
 			return fmt.Errorf("set mpv property %s: %w", property.name, err)
 		}
 	}
+	m.updateGallery(ctx, item.Display)
 	return nil
 }
 
@@ -282,6 +288,7 @@ func (m *MPV) runSchedule(ctx context.Context, candidate Candidate) {
 			continue
 		}
 		if !now.Before(candidate.WindowEnd) {
+			m.updateGallery(ctx, nil)
 			_, err := m.command(ctx, []any{"stop"})
 			m.setScheduleState("", err)
 			return
@@ -440,6 +447,7 @@ func (m *MPV) Commit(_ context.Context, candidate Candidate) error {
 }
 
 func (m *MPV) Stop(ctx context.Context) error {
+	defer m.updateGallery(ctx, nil)
 	m.scheduleMu.Lock()
 	if m.scheduleStop != nil {
 		m.scheduleStop()

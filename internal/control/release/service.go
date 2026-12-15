@@ -112,6 +112,10 @@ type Service struct {
 }
 
 func (s Service) Publish(ctx context.Context, mutation Mutation, input PublishInput) (PublishResult, error) {
+	return s.publish(ctx, mutation, input, nil)
+}
+
+func (s Service) publish(ctx context.Context, mutation Mutation, input PublishInput, display *canonical.DisplayMetadata) (PublishResult, error) {
 	if mutation.ActorID == "" || mutation.IdempotencyKey == "" {
 		return PublishResult{}, ErrInvalidMutation
 	}
@@ -129,11 +133,11 @@ func (s Service) Publish(ctx context.Context, mutation Mutation, input PublishIn
 		RequestDigest:  requestDigest,
 	}
 	return signAndPublish(ctx, s.Releases, s.Signer, publication, func() (PreparedPublication, error) {
-		return s.prepare(ctx, input)
+		return s.prepare(ctx, input, display)
 	})
 }
 
-func (s Service) prepare(ctx context.Context, input PublishInput) (PreparedPublication, error) {
+func (s Service) prepare(ctx context.Context, input PublishInput, display *canonical.DisplayMetadata) (PreparedPublication, error) {
 	artifacts, err := s.Artifacts.ArtifactsForAsset(ctx, input.Playback.AssetID)
 	if err != nil {
 		return PreparedPublication{}, err
@@ -161,6 +165,11 @@ func (s Service) prepare(ctx context.Context, input PublishInput) (PreparedPubli
 		return PreparedPublication{}, err
 	}
 
+	features := slices.Clone(profile.RequiredFeatures)
+	if display != nil {
+		input.Playback.Display = display
+		features = append(features, canonical.FeatureGallery)
+	}
 	payload := canonical.PayloadV1{
 		SchemaVersion:          canonical.SchemaVersion,
 		MinimumProtocolVersion: profile.MinimumProtocolVersion,
@@ -169,7 +178,7 @@ func (s Service) prepare(ctx context.Context, input PublishInput) (PreparedPubli
 			Media: &canonical.MediaPresentation{Playback: input.Playback},
 		},
 		Artifacts:        canonicalArtifacts,
-		RequiredFeatures: slices.Clone(profile.RequiredFeatures),
+		RequiredFeatures: features,
 	}
 	digest, _, err := canonical.Digest(payload)
 	if err != nil {

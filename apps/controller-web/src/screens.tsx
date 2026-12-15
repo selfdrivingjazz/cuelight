@@ -368,9 +368,49 @@ function NowPlayingPanel({ node }: { node: Node }) {
   const [capture, setCapture] = React.useState<NodeCapture>();
   const onCapture = React.useCallback((next: NodeCapture) => setCapture(next), []);
   React.useEffect(() => () => disposeNodeCapture(capture), [capture?.url]);
-  if (status.isPending) return <LoadingCard />;
-  if (status.isError) return <QueryError error={status.error} retry={() => void status.refetch()} />;
-  return <ScreenVisual node={node} report={status.data ?? undefined} capture={capture} actions={<NodeScreenshotControl nodeId={node.id} onCapture={onCapture} />} render={(visual) => <NodePlaybackView {...visual} />} />;
+  return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]">
+    {status.isPending ? <LoadingCard /> : status.isError ? <QueryError error={status.error} retry={() => void status.refetch()} /> :
+      <ScreenVisual node={node} report={status.data ?? undefined} capture={capture} actions={<NodeScreenshotControl nodeId={node.id} onCapture={onCapture} />} render={(visual) => <NodePlaybackView {...visual} />} />}
+    <ScreenDisplayPanel node={node} display={status.data?.display} />
+  </div>;
+}
+
+const screenScales: { value: components["schemas"]["ScreenUIScale"]; label: string }[] = [
+  { value: "auto", label: "Auto" },
+  { value: "compact", label: "Compact" },
+  { value: "normal", label: "Normal" },
+  { value: "large", label: "Large" },
+  { value: "extra-large", label: "Extra large" },
+];
+
+const displayClassNames = { browser: "Browser", electron: "Desktop", android: "Android", native: "Native" };
+
+function ScreenDisplayPanel({ node, display }: { node: Node; display?: components["schemas"]["DisplayMetrics"] }) {
+  const auth = useAuth();
+  const queryClient = useQueryClient();
+  const prefs = node.screenPreferences;
+  const update = useMutation({
+    mutationFn: async (body: Partial<components["schemas"]["ScreenPreferences"]>) =>
+      readApiResult(await api.PATCH("/nodes/{nodeId}/screen-preferences", { params: { path: { nodeId: node.id } }, body })),
+    onSuccess: (screenPreferences) => queryClient.setQueryData<Node>(queryKeys.node(node.id), (current) => current && { ...current, screenPreferences }),
+  });
+  return <Card><CardHeader><CardTitle>Display</CardTitle></CardHeader>
+    <CardContent className="space-y-5">
+      {prefs && <fieldset className="grid gap-4" disabled={update.isPending || !hasScope(auth.operator, "node_write")}>
+        <label className="flex items-center gap-2 text-sm font-medium"><input className="h-4 w-4 accent-primary" type="checkbox" checked={prefs.galleryMode} onChange={(event) => update.mutate({ galleryMode: event.currentTarget.checked })} />Gallery mode</label>
+        <label className="text-sm font-medium">App UI scale<select className={fieldClass} value={prefs.uiScale} onChange={(event) => update.mutate({ uiScale: event.currentTarget.value as components["schemas"]["ScreenUIScale"] })}>
+          {screenScales.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        </select></label>
+      </fieldset>}
+      {update.isError && <ErrorState title="Could not save display settings" description={update.error.message} />}
+      {display ? <Facts items={[
+        { label: "Device", value: displayClassNames[display.deviceClass] },
+        { label: "Pixel ratio", value: `${display.devicePixelRatio}×` },
+        { label: "Viewport", value: `${display.viewportWidth} × ${display.viewportHeight} CSS px` },
+        ...(display.outputWidth && display.outputHeight ? [{ label: "Output", value: `${display.outputWidth} × ${display.outputHeight} px` }] : []),
+      ]} /> : <p className="text-sm text-muted-foreground">No display metrics reported.</p>}
+    </CardContent>
+  </Card>;
 }
 
 function AssignmentPanel({ node }: { node: Node }) {

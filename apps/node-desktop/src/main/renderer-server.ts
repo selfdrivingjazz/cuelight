@@ -12,10 +12,13 @@ import { mapRemoteEvent, parseInputBody, parseRemoteBody, webURL, type InputActi
 
 type OutputKind = "bridge" | "web" | "composition";
 
+type ScreenPreferences = { galleryMode: boolean; uiScale: string };
+
 interface ManagedOutput {
   id: string;
   kind: OutputKind;
   origin: string;
+  appContext?: boolean;
   qr?: string;
 }
 
@@ -23,6 +26,7 @@ interface ManagedOutput {
 export interface OutputHost {
   /** Window for this membership's display, created on demand. */
   window(): BrowserWindow;
+  display(): Electron.Display;
   /** The output was created, replaced, or removed. */
   outputChanged(): void;
   /** The sidecar accepted a new assignment (`changedAt` in ms). */
@@ -68,6 +72,8 @@ export class RendererServer {
   private readonly cursor: Point = { x: 0, y: 0 };
   private output?: ManagedOutput;
   private onAir = false;
+  private preferences: ScreenPreferences = { galleryMode: false, uiScale: "auto" };
+  private sentScreenContext?: string;
   /** Set while a closed output's frame is held for a replacement (see handoverMs). */
   private handover?: NodeJS.Timeout;
 
@@ -132,6 +138,32 @@ export class RendererServer {
     this.view?.setBounds({ x: 0, y: 0, width, height });
     this.overlay?.setBounds({ x: Math.max(0, width - qrSize - qrMargin), y: Math.max(0, height - qrSize - qrMargin), width: qrSize, height: qrSize });
     this.stage?.layout();
+    this.publishScreenContext();
+  }
+
+  private displayMetrics() {
+    const output = this.delegate.display();
+    const bounds = this.host && !this.host.isDestroyed() ? this.host.getContentBounds() : output.bounds;
+    return {
+      viewportWidth: bounds.width,
+      viewportHeight: bounds.height,
+      devicePixelRatio: output.scaleFactor,
+      outputWidth: Math.round(output.size.width * output.scaleFactor),
+      outputHeight: Math.round(output.size.height * output.scaleFactor),
+      deviceClass: "electron",
+    };
+  }
+
+  publishScreenContext(force = false): void {
+    const output = this.output;
+    const contents = this.view?.webContents;
+    if (!output?.appContext || !contents || contents.isDestroyed()) return;
+    const context = JSON.stringify({ version: 1, ...this.preferences, display: this.displayMetrics() });
+    if (!force && this.sentScreenContext === context) return;
+    this.sentScreenContext = context;
+    const origin = JSON.stringify(output.origin);
+    // Only the assigned origin receives context, even during a redirect.
+    void contents.executeJavaScript(`if (location.origin === ${origin}) window.postMessage({type:"cuelight:screen-context",context:${context}}, ${origin});`).catch(() => {});
   }
 
   /** The sidecar stopped: drop its output. */
@@ -246,6 +278,7 @@ export class RendererServer {
       if (kind === "web" && webURL(url)) void view.webContents.loadURL(url);
       return { action: "deny" };
     });
+    if (kind === "web") view.webContents.on("did-finish-load", () => this.publishScreenContext(true));
     view.webContents.on("will-navigate", (event, destination) => {
       if (kind === "web") {
         if (!webURL(destination)) event.preventDefault();
@@ -347,6 +380,20 @@ export class RendererServer {
     if (request.method === "GET" && url.pathname === "/v1/output") {
       return this.json(response, 200, { standby: this.delegate.standby() });
     }
+    if (request.method === "GET" && url.pathname === "/v1/display") {
+      return this.json(response, 200, this.displayMetrics());
+    }
+    if (request.method === "POST" && url.pathname === "/v1/screen-preferences") {
+      const body = await this.readJSON(request, response);
+      if (!body) return;
+      if (typeof body.galleryMode !== "boolean" || typeof body.uiScale !== "string" || !["auto", "compact", "normal", "large", "extra-large"].includes(body.uiScale)) {
+        return this.problem(response, 400, "invalid screen preferences");
+      }
+      this.preferences = { galleryMode: body.galleryMode, uiScale: body.uiScale };
+      this.publishScreenContext();
+      response.writeHead(204).end();
+      return;
+    }
     if (request.method === "POST" && url.pathname === "/v1/assignment") {
       const body = await this.readJSON(request, response);
       if (!body) return;
@@ -390,7 +437,8 @@ export class RendererServer {
       const id = randomUUID();
       // A replacement arriving during handover takes over the held frame in place.
       this.endHandover();
-      this.output = { id, kind, origin: target.origin };
+      const appContext = kind === "web" && target.searchParams.has("cuelightScreenContext");
+      this.output = { id, kind, origin: target.origin, appContext };
       const view = this.ensureView(kind);
       this.cursor.x = 0;
       this.cursor.y = 0;

@@ -23,6 +23,7 @@ import (
 	controlrelease "github.com/selfdrivingjazz/cuelight/internal/control/release"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -281,8 +282,45 @@ func TestPostgresMigrationsRoundTrip(t *testing.T) {
 
 type fixedReleasePublisher struct{ envelope canonical.EnvelopeV1 }
 
-func (p fixedReleasePublisher) PublishTarget(context.Context, string, string, string, string, string) (canonical.EnvelopeV1, error) {
+func (p fixedReleasePublisher) PublishTarget(context.Context, string, string, string, string, string, bool) (canonical.EnvelopeV1, error) {
 	return p.envelope, nil
+}
+
+func TestPostgresScreenPreferencesAreIndependentOfAssignment(t *testing.T) {
+	repository, db := newPostgresTestStore(t)
+	ctx := context.Background()
+	const nodeID = "00000000-0000-4000-8000-000000000070"
+	const otherID = "00000000-0000-4000-8000-000000000071"
+	for _, id := range []string{nodeID, otherID} {
+		if _, err := db.ExecContext(ctx, `INSERT INTO nodes (id, name, credential_state, event_epoch) VALUES ($1, 'screen', 'active', $1)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	operator := NewOperatorAdapter(repository)
+	gallery, scale := true, "extra-large"
+	if _, err := operator.UpdateScreenPreferences(ctx, nodeID, protocol.ScreenPreferencesPatch{GalleryMode: &gallery}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := operator.UpdateScreenPreferences(ctx, nodeID, protocol.ScreenPreferencesPatch{UIScale: &scale}); err != nil {
+		t.Fatal(err)
+	}
+	prefs, revision, err := repository.ScreenPreferences(ctx, nodeID)
+	if err != nil || prefs != (protocol.ScreenPreferences{GalleryMode: true, UIScale: "extra-large"}) || revision != 2 {
+		t.Fatalf("partial edits did not merge: %+v revision=%d err=%v", prefs, revision, err)
+	}
+	updated, err := operator.GetNode(ctx, nodeID)
+	if err != nil || updated.ScreenPreferences == nil || *updated.ScreenPreferences != prefs || updated.DesiredGeneration != 0 {
+		t.Fatalf("preferences mutated playback or disappeared from detail: %+v err=%v", updated, err)
+	}
+	other, revision, err := repository.ScreenPreferences(ctx, otherID)
+	if err != nil || other != (protocol.ScreenPreferences{UIScale: "auto"}) || revision != 0 {
+		t.Fatalf("preferences leaked to another node: %+v revision=%d err=%v", other, revision, err)
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := repository.WaitForAssignment(waitCtx, nodeID, 0, 0, 1, 2*time.Second); err != nil {
+		t.Fatalf("preferences revision did not wake the assignment poll: %v", err)
+	}
 }
 
 func TestPostgresPlayerAPIRepositoryContracts(t *testing.T) {
@@ -379,7 +417,7 @@ func TestPostgresPlayerAPIRepositoryContracts(t *testing.T) {
 
 	cancelCtx, cancel := context.WithCancel(ctx)
 	waitDone := make(chan error, 1)
-	go func() { waitDone <- repository.WaitForAssignment(cancelCtx, nodeOne, 1, 0, time.Second) }()
+	go func() { waitDone <- repository.WaitForAssignment(cancelCtx, nodeOne, 1, 0, 0, time.Second) }()
 	time.Sleep(20 * time.Millisecond)
 	cancel()
 	if err := <-waitDone; !errors.Is(err, context.Canceled) {
@@ -390,7 +428,7 @@ func TestPostgresPlayerAPIRepositoryContracts(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := repository.WaitForAssignment(ctx, nodeOne, 1, 0, time.Second); err != nil {
+	if err := repository.WaitForAssignment(ctx, nodeOne, 1, 0, 0, time.Second); err != nil {
 		t.Fatalf("assignment wait after update = %v", err)
 	}
 

@@ -347,6 +347,8 @@ export function MediaLibraryPage() {
 interface MediaFormState {
   title: string;
   artist: string;
+  credit: string;
+  source: string;
   description: string;
   tags: string;
   fit: "fit" | "fill";
@@ -360,6 +362,8 @@ function formFromMedia(media: Media): MediaFormState {
   return {
     title: media.title,
     artist: media.artist ?? "",
+    credit: media.credit ?? "",
+    source: media.source ?? "",
     description: media.description ?? "",
     tags: media.tags.join(", "),
     ...media.playback!,
@@ -397,6 +401,8 @@ function MediaEditor({ media, etag }: { media: Media; etag: string }) {
         mutation.mutate({
           title: form.title.trim(),
           artist: form.artist.trim(),
+          credit: form.credit.trim(),
+          source: form.source.trim(),
           description: form.description.trim(),
           tags: form.tags.split(",").map((tag) => tag.trim()).filter(Boolean),
           playback: { fit: form.fit, loop: form.loop, muted: form.muted, volume: form.muted ? 0 : form.volume, orientation: form.orientation },
@@ -405,6 +411,8 @@ function MediaEditor({ media, etag }: { media: Media; etag: string }) {
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="text-sm font-medium">Title<input className={fieldClass} required value={form.title} onChange={(event) => set("title", event.currentTarget.value)} /></label>
           <label className="text-sm font-medium">Artist<input className={fieldClass} value={form.artist} onChange={(event) => set("artist", event.currentTarget.value)} /></label>
+          <label className="text-sm font-medium">Credit<input className={fieldClass} value={form.credit} maxLength={255} onChange={(event) => set("credit", event.currentTarget.value)} /></label>
+          <label className="text-sm font-medium">Source<input className={fieldClass} value={form.source} maxLength={1024} onChange={(event) => set("source", event.currentTarget.value)} /></label>
         </div>
         <label className="block text-sm font-medium">Description<textarea className={textareaClass} value={form.description} onChange={(event) => set("description", event.currentTarget.value)} /></label>
         <label className="block text-sm font-medium">Tags<input className={fieldClass} value={form.tags} onChange={(event) => set("tags", event.currentTarget.value)} placeholder="lobby, seasonal, portrait" /><span className="mt-1 block text-xs font-normal text-muted-foreground">Separate tags with commas.</span></label>

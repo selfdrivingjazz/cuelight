@@ -1,5 +1,16 @@
 /** Wire types for the browser-node API (see api/openapi.yaml, tag browser-node). */
 
+export type ScreenPreferences = { galleryMode: boolean; uiScale: "auto" | "compact" | "normal" | "large" | "extra-large" };
+export type DisplayMetrics = {
+  viewportWidth: number;
+  viewportHeight: number;
+  devicePixelRatio: number;
+  outputWidth?: number;
+  outputHeight?: number;
+  deviceClass: "browser" | "electron" | "android" | "native";
+};
+export type DisplayMetadata = { title?: string; artist?: string; credit?: string; source?: string };
+
 export type BrowserCredential = {
   nodeId: string;
   token: string;
@@ -33,6 +44,7 @@ export type Assignment = {
   presentationKind?: PresentationKind;
   remoteInput?: boolean;
   showQr?: boolean;
+  screenPreferences?: ScreenPreferences;
   /** The version control wants this node on; absent means stay put. */
   software?: SoftwareTarget;
 };
@@ -48,12 +60,14 @@ export type SoftwareTarget = {
 };
 
 export type PlaybackPayload = {
+  assetId?: string;
   fit: "fit" | "fill";
   loop: boolean;
   muted: boolean;
   volume: number;
   imageDurationSeconds?: number;
   orientation: number;
+  display?: DisplayMetadata;
 };
 
 /** A schedule entry: a media artifact, or (with `web`) a live page shown for its duration. */
@@ -178,10 +192,12 @@ export type NodeReport = {
     state: ContentState;
     transitionedAt: string;
     itemId?: string;
+    assetId?: string;
     positionMs?: number;
     width?: number;
     height?: number;
   };
+  display?: DisplayMetrics;
   reportedAt: string;
   conditions: { type: string; status: boolean; reason: string; message?: string }[];
 };

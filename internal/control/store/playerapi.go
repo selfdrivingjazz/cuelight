@@ -16,6 +16,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -54,10 +55,21 @@ func (s *Store) CurrentAssignment(ctx context.Context, nodeID string) (assignmen
 		ORDER BY desired_generation DESC LIMIT 1`, nodeID)
 }
 
+func (s *Store) ScreenPreferences(ctx context.Context, nodeID string) (protocol.ScreenPreferences, int64, error) {
+	var prefs protocol.ScreenPreferences
+	var revision int64
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT gallery_mode, ui_scale, screen_preferences_revision FROM nodes WHERE id = $1`, nodeID).
+		Scan(&prefs.GalleryMode, &prefs.UIScale, &revision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return prefs, 0, pki.ErrNodeNotFound
+	}
+	return prefs, revision, wrap("read screen preferences", err)
+}
+
 // WaitForAssignment uses bounded polling rather than holding a PostgreSQL
 // connection open for the duration of a long poll. Every query observes the
 // caller context, making cancellation safe even while a request is waiting.
-func (s *Store) WaitForAssignment(ctx context.Context, nodeID string, generation, softwareGeneration int64, wait time.Duration) error {
+func (s *Store) WaitForAssignment(ctx context.Context, nodeID string, generation, softwareGeneration, preferencesRevision int64, wait time.Duration) error {
 	if err := s.requirePlayerNode(ctx, nodeID); err != nil {
 		return err
 	}
@@ -82,16 +94,16 @@ func (s *Store) WaitForAssignment(ctx context.Context, nodeID string, generation
 		case <-timer.C:
 			return nil
 		case <-ticker.C:
-			var current, currentSoftware int64
-			err := s.q(ctx).QueryRowContext(ctx,
-				`SELECT desired_generation, software_generation FROM nodes WHERE id = $1`, nodeID).Scan(&current, &currentSoftware)
+			var current, currentSoftware, currentPreferences int64
+			err := s.q(ctx).QueryRowContext(ctx, `SELECT desired_generation, software_generation, screen_preferences_revision FROM nodes WHERE id = $1`, nodeID).
+				Scan(&current, &currentSoftware, &currentPreferences)
 			if errors.Is(err, sql.ErrNoRows) {
 				return pki.ErrNodeNotFound
 			}
 			if err != nil {
 				return wrap("poll assignment generation", err)
 			}
-			if current > generation || currentSoftware > softwareGeneration {
+			if current > generation || currentSoftware > softwareGeneration || currentPreferences > preferencesRevision {
 				return nil
 			}
 		}

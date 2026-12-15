@@ -12,6 +12,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
 const maxErrorBody = 1 << 20
@@ -168,6 +170,12 @@ func (c *Client) GetNode(ctx context.Context, nodeID string) (Node, error) {
 
 	var result Node
 	err := c.doJSON(ctx, http.MethodGet, "/nodes/"+url.PathEscape(nodeID), nil, "", "", &result, http.StatusOK)
+	return result, err
+}
+
+func (c *Client) UpdateScreenPreferences(ctx context.Context, nodeID string, patch protocol.ScreenPreferencesPatch) (protocol.ScreenPreferences, error) {
+	var result protocol.ScreenPreferences
+	err := c.doJSON(ctx, http.MethodPatch, "/nodes/"+url.PathEscape(nodeID)+"/screen-preferences", patch, "", "", &result, http.StatusOK)
 	return result, err
 }
 

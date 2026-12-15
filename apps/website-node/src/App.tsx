@@ -8,7 +8,8 @@ import type { Overlay } from "./placements";
 import { isWebItem, nextScheduleChange, scheduledItem } from "./presentation";
 import type { CompositionView, ContentView, LayerView, MediaItem, Presentation, ScheduleItem } from "./presentation";
 import { LocalCredentialStorage } from "./storage";
-import type { ClaimStarted, RemoteEvent, RemoteSession } from "./types";
+import type { ClaimStarted, DisplayMetadata, RemoteEvent, RemoteSession } from "./types";
+import { appScreenURL, useDisplay, type ScreenContext } from "./screen-context";
 
 type Report = (render: RenderState) => void;
 
@@ -17,6 +18,9 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
   const [snapshot, setSnapshot] = useState<NodeSnapshot>(controller.snapshot);
   const [soundBlocked, setSoundBlocked] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const display = useDisplay();
+  const view = snapshot.view;
+  useEffect(() => { controller.reportDisplay(display); }, [controller, display, view.phase]);
 
   useEffect(() => {
     const unsubscribe = controller.subscribe(setSnapshot);
@@ -45,7 +49,6 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
     return () => { window.removeEventListener("keydown", unlock); window.removeEventListener("pointerdown", unlock); };
   }, []);
 
-  const view = snapshot.view;
   const report: Report = (render) => { void controller.reportRender(render); };
   return (
     <main className="node-shell">
@@ -56,6 +59,7 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
         <PresentationView
           key={`${view.assignment.desiredGeneration}`}
           presentation={view.presentation}
+          context={{ version: 1, galleryMode: false, uiScale: "auto", ...view.assignment.screenPreferences, display }}
           overlays={snapshot.overlays}
           report={report}
           videoRef={videoRef}
@@ -101,16 +105,17 @@ function RemoteBadge({ session }: { session: RemoteSession }) {
   return <div className="remote-badge"><img src={qr} alt="Remote control QR code" /><span>Scan for remote</span></div>;
 }
 
-function PresentationView({ presentation, overlays, report, videoRef, onSoundBlocked }: {
+function PresentationView({ presentation, context, overlays, report, videoRef, onSoundBlocked }: {
   presentation: Presentation;
+  context: ScreenContext;
   overlays: Overlay[];
   report: Report;
   videoRef: React.MutableRefObject<HTMLVideoElement | null>;
   onSoundBlocked: (blocked: boolean) => void;
 }) {
-  if (presentation.kind === "media") return <MediaView item={presentation.item} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
-  if (presentation.kind === "media-schedule") return <ScheduleView items={presentation.items} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
-  if (presentation.kind === "web") return <WebView url={presentation.url} title={presentation.appAccess ? "Assigned app" : "Assigned website"} focus={presentation.appAccess} report={report} />;
+  if (presentation.kind === "media") return <MediaView item={presentation.item} gallery={context.galleryMode} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
+  if (presentation.kind === "media-schedule") return <ScheduleView items={presentation.items} gallery={context.galleryMode} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
+  if (presentation.kind === "web") return <WebView url={presentation.url} title={presentation.appAccess ? "Assigned app" : "Assigned website"} focus={presentation.appAccess} context={presentation.appAccess ? context : undefined} report={report} />;
   if (presentation.kind === "composition") return <CompositionStage composition={presentation.composition} overlays={overlays} report={report} onSoundBlocked={onSoundBlocked} />;
   return <Message title="This screen can't show the assigned content" detail={presentation.reason} small={`Presentation: ${presentation.presentationKind}`} />;
 }
@@ -268,7 +273,7 @@ function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { cont
   );
 }
 
-function ScheduleView({ items, report, videoRef, onSoundBlocked }: { items: ScheduleItem[]; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
+function ScheduleView({ items, gallery, report, videoRef, onSoundBlocked }: { items: ScheduleItem[]; gallery: boolean; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const delay = nextScheduleChange(items, now);
@@ -281,16 +286,24 @@ function ScheduleView({ items, report, videoRef, onSoundBlocked }: { items: Sche
   useEffect(() => { if (!item) report({ state: "off_air" }); }, [item ? item.id : ""]);
   if (!item) return <Message title="Off air" detail="Nothing is scheduled right now." />;
   if (isWebItem(item)) return <WebView key={item.id} url={item.webUrl} title="Scheduled website" report={(state) => report({ ...state, itemId: item.id })} />;
-  return <MediaView key={item.id} item={item} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
+  return <MediaView key={item.id} item={item} gallery={gallery} report={report} videoRef={videoRef} onSoundBlocked={onSoundBlocked} />;
 }
 
-function MediaView({ item, report, videoRef, onSoundBlocked }: { item: MediaItem; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
+function GalleryCredit({ display }: { display: DisplayMetadata }) {
+  const attribution = [display.artist, display.credit, display.source].filter(Boolean).join(" · ");
+  if (!display.title && !attribution) return null;
+  return <aside className="gallery-credit" aria-label="Now playing">
+    {display.title && <strong>{display.title}</strong>}
+    {attribution && <span>{attribution}</span>}
+  </aside>;
+}
+
+function MediaView({ item, gallery, report, videoRef, onSoundBlocked }: { item: MediaItem; gallery: boolean; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
   const style = mediaStyle(item);
-  const failed = (message: string) => report({ state: "off_air", itemId: item.id, error: message });
-  if (item.element === "image") {
-    return <img className="media" style={style} src={item.url} alt="" onLoad={(event) => report({ state: "playing", itemId: item.id, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => failed("image failed to load")} />;
-  }
-  return (
+  const reportMedia = (render: RenderState) => report({ ...render, itemId: item.id, assetId: item.assetId });
+  const failed = (message: string) => reportMedia({ state: "off_air", error: message });
+  return <>
+    {item.element === "image" ? <img className="media" style={style} src={item.url} alt="" onLoad={(event) => reportMedia({ state: "playing", width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} onError={() => failed("image failed to load")} /> :
     <video
       className="media"
       style={style}
@@ -316,18 +329,27 @@ function MediaView({ item, report, videoRef, onSoundBlocked }: { item: MediaItem
           void video.play().catch(() => failed("autoplay blocked"));
         });
       }}
-      onPlaying={(event) => report({ state: "playing", itemId: item.id, width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight, positionMs: Math.round(event.currentTarget.currentTime * 1000) })}
-      onPause={(event) => { if (!event.currentTarget.ended) report({ state: "paused", itemId: item.id, positionMs: Math.round(event.currentTarget.currentTime * 1000) }); }}
+      onPlaying={(event) => reportMedia({ state: "playing", width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight, positionMs: Math.round(event.currentTarget.currentTime * 1000) })}
+      onPause={(event) => { if (!event.currentTarget.ended) reportMedia({ state: "paused", positionMs: Math.round(event.currentTarget.currentTime * 1000) }); }}
       onError={() => failed("video failed to load or decode")}
-    />
-  );
+    />}
+    {gallery && item.display && <GalleryCredit display={item.display} />}
+  </>;
 }
 
-function WebView({ url, title, focus = false, report }: { url: string; title: string; focus?: boolean; report: Report }) {
-  // Sites that send X-Frame-Options/frame-ancestors refuse to load here; the
-  // browser does not expose that failure, so "playing" means the frame loaded.
-  // App access pages take focus so local remote keys reach them.
-  return <iframe className="web" src={url} title={title} allow="autoplay; fullscreen; encrypted-media" referrerPolicy="no-referrer" onLoad={(event) => { if (focus) event.currentTarget.contentWindow?.focus(); report({ state: "playing" }); }} />;
+function WebView({ url, title, focus = false, context, report }: { url: string; title: string; focus?: boolean; context?: ScreenContext; report: Report }) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [src] = useState(() => context ? appScreenURL(url, context) : url);
+  const sendContext = () => {
+    if (context) frame.current?.contentWindow?.postMessage({ type: "cuelight:screen-context", context }, new URL(url).origin);
+  };
+  useEffect(sendContext, [context, url]);
+  // Sites that deny framing don't expose that failure to their parent.
+  return <iframe ref={frame} className="web" src={src} title={title} allow="autoplay; fullscreen; encrypted-media" referrerPolicy="no-referrer" onLoad={(event) => {
+    if (focus) event.currentTarget.contentWindow?.focus();
+    sendContext();
+    report({ state: "playing" });
+  }} />;
 }
 
 function handleRemoteEvent(event: RemoteEvent, snapshot: NodeSnapshot, video: HTMLVideoElement | null): void {

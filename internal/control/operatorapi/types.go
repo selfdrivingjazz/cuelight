@@ -14,6 +14,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	playerclient "github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 	"sync"
 	"time"
@@ -59,12 +60,13 @@ type Problem struct {
 // Node is the stable operator representation. Desired and observed generations
 // are optional because some repositories only expose node identity metadata.
 type Node struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	CredentialState    string `json:"credentialState"`
-	NodeClass          string `json:"nodeClass"`
-	DesiredGeneration  int64  `json:"desiredGeneration,omitempty"`
-	ObservedGeneration int64  `json:"observedGeneration,omitempty"`
+	ID                 string                      `json:"id"`
+	Name               string                      `json:"name"`
+	CredentialState    string                      `json:"credentialState"`
+	NodeClass          string                      `json:"nodeClass"`
+	DesiredGeneration  int64                       `json:"desiredGeneration,omitempty"`
+	ObservedGeneration int64                       `json:"observedGeneration,omitempty"`
+	ScreenPreferences  *protocol.ScreenPreferences `json:"screenPreferences,omitempty"`
 }
 
 type Assignment struct {
@@ -145,6 +147,7 @@ type NodeService interface {
 	ListNodes(context.Context) ([]Node, error)
 	GetNode(context.Context, string) (Node, error)
 	UpdateNode(context.Context, string, string, string) (Node, error)
+	UpdateScreenPreferences(context.Context, string, protocol.ScreenPreferencesPatch) (protocol.ScreenPreferences, error)
 	GetNodeStatus(context.Context, string) (playerclient.NodeReport, error)
 	ListNodeEvents(context.Context, string, string) ([]playerclient.NodeEvent, *string, error)
 }

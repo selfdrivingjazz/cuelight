@@ -5,7 +5,7 @@ import type { Overlay } from "./placements";
 import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
 import type { CredentialStorage } from "./storage";
-import type { Assignment, BrowserCredential, ClaimStarted, ContentState, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
+import type { Assignment, BrowserCredential, ClaimStarted, ContentState, DisplayMetrics, NodeReport, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
 
 export type NodeView =
   | { phase: "starting" }
@@ -23,7 +23,7 @@ export type NodeSnapshot = {
 };
 
 /** What the renderer observed; reported to the control plane as currentContent. */
-export type RenderState = { state: ContentState; itemId?: string; positionMs?: number; width?: number; height?: number; error?: string };
+export type RenderState = { state: ContentState; itemId?: string; assetId?: string; positionMs?: number; width?: number; height?: number; error?: string };
 
 /** The Android shell's bridge (apps/node-android); update calls are absent in older shells. */
 export type AndroidBridge = { appVersion?: () => string; installUpdate?: (json: string) => boolean };
@@ -59,6 +59,8 @@ export class BrowserNodeController {
   private overlayTimer: ReturnType<typeof setTimeout> | undefined;
   private credential: BrowserCredential | null = null;
   private reportSequence: number;
+  private display?: DisplayMetrics;
+  private latestReport?: Omit<NodeReport, "display" | "sequence" | "eventEpoch" | "reportedAt">;
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>;
   private readonly now: () => number;
   private readonly monotonicNow: () => number;
@@ -152,33 +154,60 @@ export class BrowserNodeController {
     this.start();
   }
 
+  reportDisplay(display: DisplayMetrics): void {
+    this.display = display;
+    if (this.snapshotValue.view.phase === "idle" || this.latestReport?.desiredGenerationSeen ===
+        (this.snapshotValue.view.phase === "presenting" ? this.snapshotValue.view.assignment.desiredGeneration : undefined)) {
+      void this.sendReport();
+    }
+  }
+
   /** Called by the renderer whenever playback state changes. */
   async reportRender(render: RenderState): Promise<void> {
-    const credential = this.credential;
     const view = this.snapshotValue.view;
-    if (!credential || view.phase !== "presenting") return;
+    if (view.phase !== "presenting") return;
     const { assignment, presentation } = view;
     const rendering = presentation.kind !== "unsupported" && !render.error;
     const presentationKind = presentation.kind === "unsupported" ? presentation.presentationKind : presentation.kind;
     const digest = rendering ? presentation.releaseDigest : null;
+    const previous = this.latestReport?.currentContent;
+    const sameItem = previous?.releaseDigest === presentation.releaseDigest && previous.itemId === render.itemId;
+    this.latestReport = {
+      desiredGenerationSeen: assignment.desiredGeneration,
+      observedGeneration: rendering ? assignment.desiredGeneration : 0,
+      presentationKind,
+      renderingReleaseDigest: digest,
+      candidateReleaseDigest: presentation.releaseDigest,
+      healthyReleaseDigest: digest,
+      lastKnownGoodReleaseDigest: digest,
+      currentContent: {
+        releaseDigest: presentation.releaseDigest, presentationKind, state: render.state,
+        transitionedAt: sameItem && previous.state === render.state ? previous.transitionedAt : new Date(this.now()).toISOString(),
+        itemId: render.itemId, assetId: render.assetId, positionMs: render.positionMs,
+        width: render.width ?? (sameItem ? previous.width : undefined),
+        height: render.height ?? (sameItem ? previous.height : undefined),
+      },
+      conditions: [rendering
+        ? { type: "Rendering", status: true, reason: "BrowserPlayback" }
+        : { type: "Rendering", status: false, reason: presentation.kind === "unsupported" ? "UnsupportedPresentation" : "PlaybackFailed", message: presentation.kind === "unsupported" ? presentation.reason : render.error }],
+    };
+    await this.sendReport();
+  }
+
+  private async sendReport(): Promise<void> {
+    const credential = this.credential;
+    if (!credential) return;
+    const report = this.snapshotValue.view.phase === "idle" ? {
+      desiredGenerationSeen: 0, observedGeneration: 0, presentationKind: null,
+      renderingReleaseDigest: null, candidateReleaseDigest: null, healthyReleaseDigest: null, lastKnownGoodReleaseDigest: null,
+      conditions: [],
+    } : this.latestReport;
+    if (!report) return;
     this.reportSequence = Math.max(this.reportSequence + 1, this.now());
-    const reportedAt = new Date(this.now()).toISOString();
     try {
       await this.api.report(credential.token, {
-        eventEpoch: credential.eventEpoch,
-        sequence: this.reportSequence,
-        desiredGenerationSeen: assignment.desiredGeneration,
-        observedGeneration: rendering ? assignment.desiredGeneration : 0,
-        presentationKind,
-        renderingReleaseDigest: digest,
-        candidateReleaseDigest: presentation.releaseDigest,
-        healthyReleaseDigest: digest,
-        lastKnownGoodReleaseDigest: digest,
-        currentContent: { releaseDigest: presentation.releaseDigest, presentationKind, state: render.state, transitionedAt: reportedAt, itemId: render.itemId, positionMs: render.positionMs, width: render.width, height: render.height },
-        reportedAt,
-        conditions: [rendering
-          ? { type: "Rendering", status: true, reason: "BrowserPlayback" }
-          : { type: "Rendering", status: false, reason: presentation.kind === "unsupported" ? "UnsupportedPresentation" : "PlaybackFailed", message: presentation.kind === "unsupported" ? presentation.reason : render.error }],
+        ...report, eventEpoch: credential.eventEpoch, sequence: this.reportSequence,
+        display: this.display, reportedAt: new Date(this.now()).toISOString(),
       });
     } catch (error) {
       if (isUnauthorized(error)) this.unpair();
@@ -272,6 +301,14 @@ export class BrowserNodeController {
           this.stopRemote();
           this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
+          continue;
+        }
+        const current = this.snapshotValue.view;
+        if (current.phase === "presenting" && current.assignment.id === poll.assignment.id &&
+            current.assignment.desiredGeneration === poll.assignment.desiredGeneration &&
+            current.assignment.releaseDigest === poll.assignment.releaseDigest) {
+          etag = poll.etag;
+          this.update({ view: { ...current, assignment: poll.assignment } });
           continue;
         }
         const release = await this.api.release(token, poll.assignment.releaseId);
@@ -512,7 +549,7 @@ function capabilities() {
     protocolVersion: "1.0",
     rendererVersion: RENDERER_VERSION,
     profileId: "browser",
-    features: ["media", "media-schedule", "web", "composition", ...(supportsWebPlacements() ? ["web-placements"] : [])],
+    features: ["media", "media-schedule", "web", "composition", "gallery-v1", ...(supportsWebPlacements() ? ["web-placements"] : [])],
     acceptedMediaTypes: accepted,
     outputReady: true,
     clockReliable: true,
