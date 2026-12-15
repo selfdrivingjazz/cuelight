@@ -270,23 +270,18 @@ func (c *Client) Claim(ctx context.Context, id string) (preview.ScreenshotJob, e
 }
 
 // CompletePNG uploads the exact PNG bytes and atomically completes the
-// controller job. The body is bounded by the declared size and maxJSONBody.
-func (c *Client) CompletePNG(ctx context.Context, id, digest, mediaType string, size int64, body io.Reader) (preview.ScreenshotJob, error) {
-	if strings.TrimSpace(id) == "" || len(digest) != 64 || strings.ToLower(digest) != digest || mediaType != "image/png" || size <= 0 || body == nil {
+// controller job. The controller checks the digest before accepting the upload.
+func (c *Client) CompletePNG(ctx context.Context, id, digest string, data []byte) (preview.ScreenshotJob, error) {
+	if strings.TrimSpace(id) == "" || release.ValidateDigest(digest) != nil || len(data) == 0 {
 		return preview.ScreenshotJob{}, errors.New("invalid screenshot completion")
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxScreenshotBody+1))
-	if err != nil {
-		return preview.ScreenshotJob{}, err
-	}
-	if int64(len(data)) != size || int64(len(data)) > maxScreenshotBody {
+	if len(data) > maxScreenshotBody {
 		return preview.ScreenshotJob{}, errors.New("screenshot body size exceeds client limit")
 	}
 	path := "/player/screenshots/" + url.PathEscape(id) + "/complete"
 	headers := make(http.Header)
-	headers.Set("Content-Type", mediaType)
+	headers.Set("Content-Type", "image/png")
 	headers.Set("X-Artifact-Digest", digest)
-	headers.Set("Content-Length", strconv.FormatInt(size, 10))
 	response, cancel, err := c.do(ctx, http.MethodPost, path, nil, data, headers, "", 0)
 	if err != nil {
 		return preview.ScreenshotJob{}, err

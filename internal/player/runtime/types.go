@@ -107,18 +107,14 @@ type Config struct {
 	MaxMessageRunes    int
 }
 type Dependencies struct {
-	Controller      Controller
-	Journal         Journal
-	CAS             CAS
-	ScreenshotCache interface {
-		Put(io.Reader, string) (localcas.Object, error)
-		Open(string) (io.ReadCloser, error)
-	}
-	Capacity Capacity
-	Streamer StreamSource
-	Renderer renderer.Adapter
-	Clock    Clock
-	Hooks    Hooks
+	Controller Controller
+	Journal    Journal
+	CAS        CAS
+	Capacity   Capacity
+	Streamer   StreamSource
+	Renderer   renderer.Adapter
+	Clock      Clock
+	Hooks      Hooks
 }
 
 // Hooks observes controller traffic for node concerns outside release

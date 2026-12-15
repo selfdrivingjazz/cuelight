@@ -101,9 +101,9 @@ func New(config Config, dependencies Dependencies) (*Reconciler, error) {
 		config: config, deps: dependencies, epoch: epoch, reportSeq: reportSequence,
 		watermark: watermark, eventSeq: watermark, conditions: make(map[string]playerclient.Condition),
 	}
-	if jobs, ok := dependencies.Controller.(screenshot.Jobs); ok && dependencies.ScreenshotCache != nil && strings.TrimSpace(config.NodeID) != "" {
+	if jobs, ok := dependencies.Controller.(screenshot.Jobs); ok && strings.TrimSpace(config.NodeID) != "" {
 		if capturer, captureOK := dependencies.Renderer.(screenshot.Capturer); captureOK {
-			reconciler.screenshot, _ = screenshot.New(screenshot.Config{NodeID: config.NodeID}, jobs, capturer, dependencies.ScreenshotCache)
+			reconciler.screenshot, _ = screenshot.New(screenshot.Config{NodeID: config.NodeID}, jobs, capturer)
 		}
 	}
 	return reconciler, nil

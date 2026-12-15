@@ -9,11 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"image/png"
-	"io"
 	"strings"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
-	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
 
 var (
@@ -27,17 +25,12 @@ const DefaultMaxBytes int64 = 16 << 20
 type Jobs interface {
 	Next(context.Context) (preview.ScreenshotJob, bool, error)
 	Claim(context.Context, string) (preview.ScreenshotJob, error)
-	CompletePNG(context.Context, string, string, string, int64, io.Reader) (preview.ScreenshotJob, error)
+	CompletePNG(context.Context, string, string, []byte) (preview.ScreenshotJob, error)
 	Complete(context.Context, string, preview.Completion) (preview.ScreenshotJob, error)
 }
 
 type Capturer interface {
 	Capture(context.Context) ([]byte, error)
-}
-
-type Cache interface {
-	Put(io.Reader, string) (localcas.Object, error)
-	Open(string) (io.ReadCloser, error)
 }
 
 type Config struct {
@@ -47,14 +40,13 @@ type Config struct {
 type Executor struct {
 	Jobs     Jobs
 	Renderer Capturer
-	Cache    Cache
 	NodeID   string
 	MaxBytes int64
 }
 
-func New(config Config, jobs Jobs, renderer Capturer, cache Cache) (*Executor, error) {
-	if jobs == nil || renderer == nil || cache == nil {
-		return nil, errors.New("screenshot jobs, renderer, and cache are required")
+func New(config Config, jobs Jobs, renderer Capturer) (*Executor, error) {
+	if jobs == nil || renderer == nil {
+		return nil, errors.New("screenshot jobs and renderer are required")
 	}
 	if strings.TrimSpace(config.NodeID) == "" {
 		return nil, errors.New("screenshot node ID is required")
@@ -63,11 +55,11 @@ func New(config Config, jobs Jobs, renderer Capturer, cache Cache) (*Executor, e
 	if limit <= 0 {
 		limit = DefaultMaxBytes
 	}
-	return &Executor{Jobs: jobs, Renderer: renderer, Cache: cache, NodeID: config.NodeID, MaxBytes: limit}, nil
+	return &Executor{Jobs: jobs, Renderer: renderer, NodeID: config.NodeID, MaxBytes: limit}, nil
 }
 
 func (e *Executor) RunOnce(ctx context.Context) (bool, error) {
-	if e == nil || e.Jobs == nil || e.Renderer == nil || e.Cache == nil {
+	if e == nil || e.Jobs == nil || e.Renderer == nil {
 		return false, errors.New("screenshot executor is not configured")
 	}
 	job, ok, err := e.Jobs.Next(ctx)
@@ -114,18 +106,6 @@ func (e *Executor) RunOnce(ctx context.Context) (bool, error) {
 	}
 	digestBytes := sha256.Sum256(image)
 	digest := hex.EncodeToString(digestBytes[:])
-	object, err := e.Cache.Put(bytes.NewReader(image), digest)
-	if err != nil {
-		return true, fmt.Errorf("cache screenshot: %w", err)
-	}
-	body, err := e.Cache.Open(object.Digest)
-	if err != nil {
-		return true, fmt.Errorf("open cached screenshot: %w", err)
-	}
-	defer body.Close()
-	if object.Digest != digest || object.Size != int64(len(image)) {
-		return true, fmt.Errorf("%w: cached screenshot metadata mismatch", ErrInvalidPNG)
-	}
-	_, err = e.Jobs.CompletePNG(ctx, claimed.ID, digest, "image/png", object.Size, body)
+	_, err = e.Jobs.CompletePNG(ctx, claimed.ID, digest, image)
 	return true, err
 }
