@@ -28,6 +28,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/mcpapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
@@ -158,7 +159,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	}}
 	mediaThumbnails := &media.ThumbnailService{Repository: repository, CAS: cas, Content: media.NewLocalCASContent(cas)}
 	runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { mediaThumbnails.Backfill(context.Background(), slog.Default()) })
-	authoredMediaHandler := media.NewOperatorHandler(media.OperatorDependencies{
+	mediaDependencies := media.OperatorDependencies{
 		Service:    authoredMediaService,
 		Content:    media.NewLocalCASContent(cas),
 		Thumbnails: mediaThumbnails,
@@ -167,7 +168,8 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 			return mediaScopeAuthorizer.Authorize(actor, action, resourceType, resourceID)
 		},
 		MaxJSONBytes: config.MaxBodyBytes,
-	})
+	}
+	authoredMediaHandler := media.NewOperatorHandler(mediaDependencies)
 	var joinLinks operatorapi.JoinLinks
 	if config.PublicURL != "" {
 		chainPEM, err := os.ReadFile(config.TLSCertificatePath)
@@ -293,6 +295,11 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	api.Handle("/browser-nodes/", browserNodeOperator)
 	api.Handle("/", operator)
 	root := http.NewServeMux()
+	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, operatorDependencies, mediaDependencies)
+	if err != nil {
+		return nil, fmt.Errorf("configure MCP: %w", err)
+	}
+	root.Handle("/mcp", tools)
 	root.Handle("/api/v1/", http.StripPrefix("/api/v1", api))
 	root.Handle("/updates/", software.NewPublicHandler(softwareService))
 	root.Handle("/node/", http.StripPrefix("/node", webui.Handler(webui.WebsiteNode)))

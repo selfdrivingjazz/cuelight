@@ -30,7 +30,9 @@ func (s *WebCaptureRepository) WebCaptureTarget(ctx context.Context, id string) 
 		return webitem.Item{}, media.ErrNotFound
 	}
 	var item webitem.Item
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, url FROM media WHERE id = $1 AND kind = 'web' AND url IS NOT NULL`, id).Scan(&item.ID, &item.URL)
+	// A delegated URL may redirect. Never hand it to the controller's browser.
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, url FROM media WHERE id = $1 AND kind = 'web' AND url IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM actors WHERE id = media.created_by AND mcp_issuer IS NOT NULL)`, id).Scan(&item.ID, &item.URL)
 	if errors.Is(err, sql.ErrNoRows) {
 		return webitem.Item{}, media.ErrNotFound
 	}
@@ -113,6 +115,7 @@ func (s *WebCaptureRepository) WebDueForCapture(ctx context.Context, before time
 	// except a never-captured item retries after 10 minutes.
 	rows, err := s.q(ctx).QueryContext(ctx, `SELECT id::text, url FROM media
 		WHERE kind = 'web' AND url IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM actors WHERE id = media.created_by AND mcp_issuer IS NOT NULL)
 		  AND (thumbnail_captured_at IS NULL OR thumbnail_captured_at < $1 OR thumbnail_attempted_at IS NULL)
 		  AND (thumbnail_attempted_at IS NULL
 		       OR (thumbnail_captured_at IS NULL AND thumbnail_attempted_at < now() - interval '10 minutes')

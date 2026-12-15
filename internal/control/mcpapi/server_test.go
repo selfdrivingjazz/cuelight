@@ -1,0 +1,282 @@
+package mcpapi
+
+import (
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
+	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/media"
+	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
+	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
+	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
+	"github.com/selfdrivingjazz/cuelight/internal/control/release"
+	"github.com/selfdrivingjazz/cuelight/internal/control/store"
+	"github.com/selfdrivingjazz/cuelight/migrations"
+)
+
+type args = map[string]any
+
+func TestCatalog(t *testing.T) {
+	ops, err := operations(operatorapi.Dependencies{}, media.OperatorDependencies{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	member := principal{grant: &grant{}, actor: auth.Actor{Scopes: scopes}, role: "member"}
+	for _, name := range []string{"activateProfile", "rolloutSoftware", "createEnrollmentToken", "clearNodePlacements", "createPlacementToken", "refreshMedia", "registerLocalAsset", "createNodeRemoteLink"} {
+		if op, ok := ops[name]; ok && op.allowed(member) {
+			t.Fatal(name)
+		}
+	}
+	library := principal{grant: &grant{}, actor: auth.Actor{Scopes: []string{"import"}}, role: "organizer"}
+	for key, op := range ops {
+		if op.allowed(library) != (key == "importMedia") {
+			t.Fatal(key)
+		}
+	}
+	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "body": args{"expectedGeneration": 0.0, "mediaId": randomID()}}) == nil {
+		t.Fatal("accepted missing precondition")
+	}
+	if ops["updateMedia"].validate.Validate(args{"mediaId": randomID(), "body": args{"AppAccess": true}, "ifMatch": "x", "idempotencyKey": randomID()}) == nil {
+		t.Fatal("accepted unknown field")
+	}
+	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "ifMatch": `"generation:0"`, "body": args{"expectedGeneration": 0.0, "mediaId": randomID(), "playlistId": randomID()}}) == nil {
+		t.Fatal("accepted two assignment targets")
+	}
+	if ops["createMedia"].validate.Validate(args{"body": args{"kind": "file", "assetId": randomID(), "title": "File"}}) == nil {
+		t.Fatal("accepted file without idempotency key")
+	}
+	r, _, err := ops["appendUpload"].request(t.Context(), args{"uploadId": randomID(), "uploadOffset": 1500000.0, "data": "YQ=="})
+	if err != nil || r.Header.Get("Upload-Offset") != "1500000" {
+		t.Fatalf("invalid offset: %v", err)
+	}
+}
+func testStore(t *testing.T) (*store.Store, *sql.DB) {
+	t.Helper()
+	dsn := os.Getenv("CUELIGHT_POSTGRES_TEST_DSN")
+	if dsn == "" {
+		t.Skip("needs CUELIGHT_POSTGRES_TEST_DSN")
+	}
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := stdlib.OpenDB(*config)
+	schema := "mcp_" + strings.ReplaceAll(randomID(), "-", "")
+	if _, err = admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
+		t.Fatal(err)
+	}
+	config.RuntimeParams["search_path"] = schema
+	db := stdlib.OpenDB(*config)
+	t.Cleanup(func() { db.Close(); admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); admin.Close() })
+	if err = persistence.ApplyMigrations(t.Context(), db, migrations.FS); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return st, db
+}
+func enc(x any) []byte {
+	data, err := json.Marshal(x)
+	if err != nil {
+		panic(err)
+	}
+	return data
+}
+func TestDelegatedWorkflows(t *testing.T) {
+	st, db := testStore(t)
+	ctx := t.Context()
+	clock := pki.SystemClock()
+	authn := auth.NewService(st, clock, rand.Reader)
+	adminID, node := randomID(), randomID()
+	if err := st.EnsureActor(ctx, adminID, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string, v ...any) {
+		t.Helper()
+		if _, err := db.Exec(query, v...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'QA','active',$1)`, node)
+	exec(`INSERT INTO node_capability_reports(node_id,report,updated_at) VALUES($1,'{"features":["composition"]}',now())`, node)
+	native, err := authn.Create(ctx, adminID, []string{"node_read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, key, _ := ed25519.GenerateKey(nil)
+	der, _ := x509.MarshalPKIXPublicKey(pub)
+	b64 := base64.RawURLEncoding.EncodeToString
+	bearer := randomID() + randomID()
+	g := grant{TokenSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(bearer))), PublicKey: b64(der), Issuer: "https://mount.example", Audience: "https://control.example/mcp", Role: "organizer", Scopes: scopes}
+	adapter := store.NewOperatorAdapter(st)
+	lib, err := media.NewAuthoredService(adapter, randomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, signKey, _ := ed25519.GenerateKey(nil)
+	signer, err := release.NewEd25519Signer("test", signKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := release.TargetPublisher{Catalog: st, Compositions: st, Releases: st, Signer: signer, MinimumProtocolVersion: "1.0"}
+	operator := operatorapi.Dependencies{Auth: authn, Nodes: adapter, Assignments: st, AssignmentPages: st, Playlists: st, Compositions: st, Placements: placement.Service{Repository: st}, Assigner: assignment.Service{Assignments: st, Releases: publisher, Features: st}}
+	handler, err := New("test", string(enc([]grant{g})), st, authn, operator, media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := operatorapi.NewHandler(operator)
+	r := httptest.NewRequest("GET", "/nodes", nil)
+	r.Header.Set("Authorization", "Bearer "+bearer)
+	w := httptest.NewRecorder()
+	rest.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatalf("mount REST status %d", w.Code)
+	}
+	rpc := func(token, sig, method string, params args) args {
+		t.Helper()
+		body := enc(args{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+		r := httptest.NewRequest("POST", g.Audience, bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Accept", "application/json, text/event-stream")
+		r.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		r.Header.Set("Authorization", "Bearer "+token)
+		if sig != "" {
+			r.Header.Set("X-MCP-Delegation", sig)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		var reply args
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reply) != nil || reply["error"] != nil {
+			t.Fatalf("%s: %d %s", method, w.Code, w.Body.String())
+		}
+		return objectValue(reply["result"])
+	}
+	catalog := rpc(native.Secret, "", "tools/list", args{})
+	if !bytes.Contains(enc(catalog), []byte(`"list_nodes"`)) || bytes.Contains(enc(catalog), []byte(`"play"`)) {
+		t.Fatal("wrong operator catalog")
+	}
+	if len(arrayValue(rpc(bearer, "", "tools/list", args{})["tools"])) == 0 {
+		t.Fatal("empty mount")
+	}
+	signature := func(sub, name string, input args) string {
+		role := "member"
+		if sub == "organizer" {
+			role = "organizer"
+		}
+		now := time.Now().Unix()
+		claims := args{"type": "mcp-delegation-v1", "iss": g.Issuer, "aud": g.Audience, "sub": sub, "name": sub, "role": role, "via": "oauth", "jti": randomID(), "op": name, "iat": now, "exp": now + 45, "hash": fmt.Sprintf("%x", sha256.Sum256(enc(input)))}
+		data := b64(enc(claims))
+		return data + "." + b64(ed25519.Sign(key, []byte(data)))
+	}
+	call := func(sub, name string, input args, wantError bool) args {
+		t.Helper()
+		reply := rpc(bearer, signature(sub, name, input), "tools/call", args{"name": name, "arguments": input})
+		msg := text(objectValue(arrayValue(reply["content"])[0])["text"])
+		if (reply["isError"] == true) != wantError {
+			t.Fatalf("%s: %s", name, msg)
+		}
+		if wantError {
+			return nil
+		}
+		var result args
+		if json.Unmarshal([]byte(msg), &result) != nil {
+			t.Fatalf("%s: %s", name, msg)
+		}
+		return result
+	}
+	sig := signature("one", "list_nodes", args{})
+	for i, s := range []string{"", sig, sig} {
+		reply := rpc(bearer, s, "tools/call", args{"name": "list_nodes", "arguments": args{}})
+		if (reply["isError"] == true) != (i != 1) {
+			t.Fatalf("nonce check %d", i)
+		}
+	}
+	set := args{"nodeId": node, "body": args{"galleryMode": true}}
+	call("one", "update_screen_preferences", set, false)
+	if rpc(bearer, signature("one", "update_screen_preferences", set), "tools/call", args{"name": "update_screen_preferences", "arguments": args{"nodeId": node, "body": args{"galleryMode": false}}})["isError"] != true {
+		t.Fatal("digest not checked")
+	}
+	call("one", "create_media", args{"body": args{"kind": "web", "appAccess": true, "url": "https://example.com"}}, true)
+	var actor string
+	if err := db.QueryRow(`SELECT id::text FROM actors WHERE mcp_subject='one'`).Scan(&actor); err != nil {
+		t.Fatal(err)
+	}
+	mediaID := randomID()
+	exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web','https://example.com/?sensitive=1','news',$2,$2)`, mediaID, actor)
+	playlist := args{"name": "News", "items": []any{args{"position": 1, "mediaId": mediaID, "durationSeconds": 30}}}
+	create := args{"body": playlist, "idempotencyKey": randomID()}
+	first := call("one", "create_playlist", create, false)
+	if call("one", "create_playlist", create, false)["id"] != first["id"] {
+		t.Fatal("duplicate creation")
+	}
+	playlist["name"] = "Edition"
+	edit := args{"playlistId": first["id"], "ifMatch": first["etag"], "body": playlist}
+	call("two", "update_playlist", edit, false)
+	call("two", "update_playlist", edit, true)
+	call("one", "delete_media", args{"mediaId": mediaID}, true)
+	layer := args{"id": "banner", "name": "Banner", "x": 0, "y": 0, "width": 640, "height": 480, "zIndex": 0, "allowPlacements": true, "allowedKinds": []string{"text"}, "maxTtlSeconds": 100}
+	layout := args{"name": "Title", "width": 640, "height": 480, "layers": []any{layer}}
+	comp := call("one", "create_composition", args{"idempotencyKey": randomID(), "body": layout}, false)
+	layout["name"] = "Updated"
+	call("two", "update_composition", args{"body": layout, "ifMatch": comp["etag"], "compositionId": comp["id"]}, false)
+	del := args{"compositionId": comp["id"]}
+	call("two", "delete_composition", del, true)
+	assignment := args{"nodeId": node, "body": args{"compositionId": comp["id"], "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}
+	call("one", "put_node_assignment", assignment, false)
+	call("one", "delete_composition", del, true)
+	post := args{"nodeId": node, "zoneId": "banner", "idempotencyKey": randomID(), "body": args{"ttlSeconds": 90, "content": args{"kind": "text", "text": "private revision"}}}
+	placement := call("one", "create_node_placement", post, false)
+	remove := args{"nodeId": node, "placementId": placement["id"], "idempotencyKey": randomID()}
+	call("two", "delete_node_placement", remove, true)
+	call("two", "create_node_placement", post, true)
+	call("two", "clear_node_placements", args{"nodeId": node, "idempotencyKey": randomID()}, true)
+	call("one", "delete_node_placement", remove, false)
+	call("one", "audit_events", args{}, true)
+	audit := rpc(bearer, signature("organizer", "audit_events", args{"resourceId": placement["id"]}), "tools/call", args{"name": "audit_events", "arguments": args{"resourceId": placement["id"]}})
+	if audit["isError"] == true || !bytes.Contains(enc(audit), []byte("denied")) || bytes.Contains(enc(audit), []byte("private revision")) {
+		t.Fatal("organizer history did not provide bounded metadata")
+	}
+	// A profile's media FK cascades. Refuse before any screen is removed.
+	profile := randomID()
+	exec(`INSERT INTO profiles(id,name,created_by,updated_by) VALUES($1,'Profile',$2,$2)`, profile, actor)
+	protected := randomID()
+	exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web','https://example.com/protected','profile',$2,$2)`, protected, actor)
+	exec(`INSERT INTO profile_screens(profile_id,node_id,media_id) VALUES($1,$2,$3)`, profile, node, protected)
+	call("one", "delete_media", args{"mediaId": protected}, true)
+	for i := range 6 {
+		id := randomID()
+		exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web',$2,'sample',$3,$3)`, id, "https://example.com/"+id, actor)
+		call("two", "delete_media", args{"mediaId": id}, true)
+		call("organizer", "delete_media", args{"mediaId": id}, i >= 5)
+	}
+	var successes, refusals int
+	var leaked bool
+	if err := db.QueryRow(`SELECT count(*) FILTER(WHERE action='mcp.create_playlist' AND result->>'outcome'='ok'),count(*) FILTER(WHERE result->>'outcome'='denied' AND result->>'resource'=$1),bool_or(result::text LIKE '%private revision%' OR result::text LIKE '%sensitive%') FROM audit_events`, placement["id"]).Scan(&successes, &refusals, &leaked); err != nil || successes != 1 || refusals == 0 || leaked {
+		t.Fatalf("audit: %d %d %t %v", successes, refusals, leaked, err)
+	}
+	exec(`ALTER TABLE audit_events ADD CONSTRAINT reject_edit CHECK (action <> 'mcp.update_playlist' OR result->>'outcome'<>'ok') NOT VALID`)
+	edit["ifMatch"] = `"v2"`
+	playlist["name"] = "Should roll back"
+	call("two", "update_playlist", edit, true)
+	if call("one", "get_playlist", args{"playlistId": first["id"]}, false)["name"] != "Edition" {
+		t.Fatal("mutation escaped failed audit")
+	}
+}

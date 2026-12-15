@@ -1,0 +1,4911 @@
+{
+  "activateProfile": {
+    "description": "Activate profile.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "profileId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "activate_profile",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "profileId": {
+        "in": "path",
+        "name": "profileId"
+      }
+    },
+    "path": "/profiles/{profileId}/activate",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "appendPlayerEvents": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "append_player_events",
+    "path": "/player/events:append",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "appendUpload": {
+    "contentTypes": [
+      "application/offset+octet-stream"
+    ],
+    "description": "Append base64 data at the current upload offset (up to 750,000 decoded bytes).",
+    "destructiveHint": false,
+    "effect": "edit",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "contentEncoding": "base64",
+          "maxLength": 1000000,
+          "minLength": 4,
+          "type": "string"
+        },
+        "uploadId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "uploadOffset": {
+          "format": "int64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "uploadId",
+        "uploadOffset",
+        "data"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "append_upload",
+    "parameters": {
+      "uploadId": {
+        "in": "path",
+        "name": "uploadId"
+      },
+      "uploadOffset": {
+        "in": "header",
+        "name": "Upload-Offset"
+      }
+    },
+    "path": "/uploads/{uploadId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "checkSoftwareFeed": {
+    "description": "Check software feed.",
+    "destructiveHint": true,
+    "effect": "host",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "check_software_feed",
+    "parameters": {},
+    "path": "/software/check",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "claimBrowserNode": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Claim browser node.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "code": {
+              "description": "Claim code; case, spaces, and dashes are ignored.",
+              "maxLength": 32,
+              "minLength": 8,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "name"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "claim_browser_node",
+    "parameters": {},
+    "path": "/browser-nodes/claims",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_enroll"
+    ]
+  },
+  "claimScreenshot": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "claim_screenshot",
+    "path": "/player/screenshots/{jobId}/claim",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "clearNodePlacements": {
+    "description": "Remove every placement from one screen.",
+    "destructiveHint": true,
+    "effect": "clear",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "clear_node_placements",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placements",
+    "readOnlyHint": false,
+    "role": "organizer",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "clearNodeSoftwareTarget": {
+    "description": "Clear node software target.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "clear_node_software_target",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/software/nodes/{nodeId}/target",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "completeScreenshot": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "complete_screenshot",
+    "path": "/player/screenshots/{jobId}/complete",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "completeUpload": {
+    "description": "Complete upload.",
+    "destructiveHint": false,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "uploadId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "complete_upload",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "uploadId": {
+        "in": "path",
+        "name": "uploadId"
+      }
+    },
+    "path": "/uploads/{uploadId}/complete",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "createAppToken": {
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "create_app_token",
+    "path": "/player/app-tokens",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "createBrowserNodeAppToken": {
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "create_browser_node_app_token",
+    "path": "/browser-node/player/app-tokens",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "createComposition": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create composition.",
+    "destructiveHint": false,
+    "effect": "create",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "height": {
+              "maximum": 7680,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "layers": {
+              "items": {
+                "additionalProperties": false,
+                "description": "One zone of the logical canvas, in logical pixels relative to the canvas, wholly inside it. A layer without content is transparent. allowPlacements requires at least one allowedKinds entry and a positive maxTtlSeconds.",
+                "properties": {
+                  "allowPlacements": {
+                    "type": "boolean"
+                  },
+                  "allowedKinds": {
+                    "items": {
+                      "enum": [
+                        "text",
+                        "web",
+                        "media"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "content": {
+                    "additionalProperties": false,
+                    "description": "Content of a layer default or a zone placement. text is plain text (never HTML), shown white on a translucent dark background unless color/background are set; web is an explicit http(s) URL without userinfo; media names a file media item by mediaId (image/jpeg, image/png, image/webp or video/mp4). Authored content carries mediaId only; published releases and placement snapshots add the resolved original artifactDigest and mediaType, fetched through the player artifact API. Media is muted unless muted is false.",
+                    "properties": {
+                      "artifactDigest": {
+                        "description": "Resolved by the server; ignored on input.",
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "background": {
+                        "description": "Same syntax as color.",
+                        "maxLength": 64,
+                        "type": "string"
+                      },
+                      "color": {
+                        "description": "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r,g,b), rgba(r,g,b,a) or transparent.",
+                        "maxLength": 64,
+                        "type": "string"
+                      },
+                      "fit": {
+                        "enum": [
+                          "fit",
+                          "fill"
+                        ],
+                        "type": "string"
+                      },
+                      "fontSize": {
+                        "description": "Logical pixels; omitted uses the renderer default.",
+                        "maximum": 512,
+                        "minimum": 8,
+                        "type": "number"
+                      },
+                      "kind": {
+                        "enum": [
+                          "text",
+                          "web",
+                          "media"
+                        ],
+                        "type": "string"
+                      },
+                      "mediaId": {
+                        "description": "Required for media.",
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "mediaType": {
+                        "description": "Resolved by the server; ignored on input.",
+                        "enum": [
+                          "image/jpeg",
+                          "image/png",
+                          "image/webp",
+                          "video/mp4"
+                        ],
+                        "type": "string"
+                      },
+                      "muted": {
+                        "description": "Omitted means muted; explicitly false enables sound.",
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "description": "Required for text; 1-2000 characters, no control characters except newline and tab.",
+                        "maxLength": 2000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Required for web.",
+                        "format": "uri",
+                        "maxLength": 2048,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "type": "object"
+                  },
+                  "height": {
+                    "description": "Greater than 0; y + height must not exceed the canvas height.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "id": {
+                    "description": "Stable zone ID, unique within the composition.",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                    "type": "string"
+                  },
+                  "maxTtlSeconds": {
+                    "maximum": 604800,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "maxLength": 120,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "width": {
+                    "description": "Greater than 0; x + width must not exceed the canvas width.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "x": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "y": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "zIndex": {
+                    "maximum": 10000,
+                    "minimum": -10000,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "x",
+                  "y",
+                  "width",
+                  "height",
+                  "zIndex",
+                  "allowPlacements",
+                  "allowedKinds",
+                  "maxTtlSeconds"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "width": {
+              "maximum": 7680,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "width",
+            "height",
+            "layers"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_composition",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/compositions",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "createEnrollmentToken": {
+    "description": "Create enrollment token.",
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_enrollment_token",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/enrollment-tokens",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_enroll"
+    ]
+  },
+  "createMedia": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create media.",
+    "destructiveHint": false,
+    "effect": "create",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "else": {
+        "required": [
+          "idempotencyKey"
+        ]
+      },
+      "if": {
+        "properties": {
+          "body": {
+            "properties": {
+              "kind": {
+                "const": "web"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        }
+      },
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "description": "File media: assetId, title, tags, playback. Web media: kind web, url, optional title (defaults to the URL).",
+          "oneOf": [
+            {
+              "properties": {
+                "kind": {
+                  "const": "web"
+                }
+              },
+              "required": [
+                "kind",
+                "url"
+              ]
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "file"
+                }
+              },
+              "required": [
+                "assetId"
+              ]
+            }
+          ],
+          "properties": {
+            "appAccess": {
+              "default": false,
+              "description": "Web media only: present the page as a Cuelight app with an app token (see the app tag).",
+              "type": "boolean"
+            },
+            "artist": {
+              "maxLength": 255,
+              "type": "string"
+            },
+            "artworkAssetId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "assetId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "credit": {
+              "maxLength": 255,
+              "type": "string"
+            },
+            "description": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "kind": {
+              "default": "file",
+              "enum": [
+                "file",
+                "web"
+              ],
+              "type": "string"
+            },
+            "playback": {
+              "additionalProperties": false,
+              "properties": {
+                "fit": {
+                  "enum": [
+                    "fit",
+                    "fill"
+                  ],
+                  "type": "string"
+                },
+                "loop": {
+                  "type": "boolean"
+                },
+                "muted": {
+                  "type": "boolean"
+                },
+                "orientation": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "type": "integer"
+                },
+                "volume": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "fit",
+                "loop",
+                "muted",
+                "volume",
+                "orientation"
+              ],
+              "type": "object"
+            },
+            "source": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "title": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            },
+            "url": {
+              "description": "Absolute http or https URL without userinfo (web media).",
+              "format": "uri",
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_media",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/media",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "createNodePlacement": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Place content in one screen zone, replacing its active placement.",
+    "destructiveHint": true,
+    "effect": "replace",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "content": {
+              "additionalProperties": false,
+              "description": "Content of a layer default or a zone placement. text is plain text (never HTML), shown white on a translucent dark background unless color/background are set; web is an explicit http(s) URL without userinfo; media names a file media item by mediaId (image/jpeg, image/png, image/webp or video/mp4). Authored content carries mediaId only; published releases and placement snapshots add the resolved original artifactDigest and mediaType, fetched through the player artifact API. Media is muted unless muted is false.",
+              "properties": {
+                "artifactDigest": {
+                  "description": "Resolved by the server; ignored on input.",
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                },
+                "background": {
+                  "description": "Same syntax as color.",
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                "color": {
+                  "description": "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r,g,b), rgba(r,g,b,a) or transparent.",
+                  "maxLength": 64,
+                  "type": "string"
+                },
+                "fit": {
+                  "enum": [
+                    "fit",
+                    "fill"
+                  ],
+                  "type": "string"
+                },
+                "fontSize": {
+                  "description": "Logical pixels; omitted uses the renderer default.",
+                  "maximum": 512,
+                  "minimum": 8,
+                  "type": "number"
+                },
+                "kind": {
+                  "enum": [
+                    "text",
+                    "web",
+                    "media"
+                  ],
+                  "type": "string"
+                },
+                "mediaId": {
+                  "description": "Required for media.",
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "mediaType": {
+                  "description": "Resolved by the server; ignored on input.",
+                  "enum": [
+                    "image/jpeg",
+                    "image/png",
+                    "image/webp",
+                    "video/mp4"
+                  ],
+                  "type": "string"
+                },
+                "muted": {
+                  "description": "Omitted means muted; explicitly false enables sound.",
+                  "type": "boolean"
+                },
+                "text": {
+                  "description": "Required for text; 1-2000 characters, no control characters except newline and tab.",
+                  "maxLength": 2000,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "url": {
+                  "description": "Required for web.",
+                  "format": "uri",
+                  "maxLength": 2048,
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            "ttlSeconds": {
+              "description": "At most the zone's maxTtlSeconds and, for placement tokens, the token's maxTtlSeconds.",
+              "maximum": 604800,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "content",
+            "ttlSeconds"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "zoneId": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "zoneId",
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_node_placement",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      },
+      "zoneId": {
+        "in": "path",
+        "name": "zoneId"
+      }
+    },
+    "path": "/nodes/{nodeId}/zones/{zoneId}/placements",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "createNodeRecoveryToken": {
+    "description": "Create node recovery token.",
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_node_recovery_token",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/recovery-tokens",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "createNodeRemoteLink": {
+    "description": "Mint a phone link for the node's remote-input session, opening one for its current assignment if it has none (as after a control restart).",
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_node_remote_link",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/remote-link",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "createPlacementToken": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create placement token.",
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "allowedKinds": {
+              "items": {
+                "enum": [
+                  "text",
+                  "web",
+                  "media"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "expiresInSeconds": {
+              "maximum": 7776000,
+              "minimum": 60,
+              "type": "integer"
+            },
+            "maxTtlSeconds": {
+              "maximum": 604800,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "zoneIds": {
+              "items": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                "type": "string"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "name",
+            "zoneIds",
+            "allowedKinds",
+            "maxTtlSeconds",
+            "expiresInSeconds"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_placement_token",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placement-tokens",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "createPlayerRemoteSession": {
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "create_player_remote_session",
+    "path": "/player/remote-sessions",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "createPlaylist": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create playlist.",
+    "destructiveHint": false,
+    "effect": "create",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "items": {
+              "items": {
+                "additionalProperties": false,
+                "description": "Exactly one of mediaId (any file or web media item) or assetId (file asset) is required.",
+                "oneOf": [
+                  {
+                    "required": [
+                      "mediaId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "assetId"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "assetId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "durationSeconds": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "mediaId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "position": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "subtitle": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "position",
+                  "durationSeconds"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "items"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_playlist",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/playlists",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "createProfile": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create profile.",
+    "destructiveHint": false,
+    "effect": "edit",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "screens": {
+              "items": {
+                "additionalProperties": false,
+                "description": "One node's saved assignment. Exactly one of mediaId, playlistId, and compositionId is set.",
+                "properties": {
+                  "compositionId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "deliveryMode": {
+                    "description": "Omitted uses the server default for the media.",
+                    "enum": [
+                      "stream",
+                      "cache_then_play"
+                    ],
+                    "type": "string"
+                  },
+                  "mediaId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "nodeId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "playlistId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "remoteInput": {
+                    "type": "boolean"
+                  },
+                  "settings": {
+                    "additionalProperties": true,
+                    "description": "Reserved per-screen settings.",
+                    "type": "object"
+                  },
+                  "showQr": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "nodeId",
+                  "remoteInput",
+                  "showQr"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "screens"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_profile",
+    "parameters": {},
+    "path": "/profiles",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "createScreenshot": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create screenshot.",
+    "destructiveHint": false,
+    "effect": "host",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "expected": {
+              "properties": {
+                "effectiveAt": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "expected": {
+                  "type": "boolean"
+                },
+                "itemId": {
+                  "type": "string"
+                },
+                "releaseDigest": {
+                  "pattern": "^[a-f0-9]{64}$",
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "nodeId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "ttlSeconds": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "nodeId"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_screenshot",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/screenshots",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "createUpload": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Create upload.",
+    "destructiveHint": false,
+    "effect": "create",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "length": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mediaType": {
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "length",
+            "mediaType"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_upload",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/uploads",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "deleteComposition": {
+    "description": "Delete composition.",
+    "destructiveHint": true,
+    "effect": "delete",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "compositionId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "compositionId"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "delete_composition",
+    "parameters": {
+      "compositionId": {
+        "in": "path",
+        "name": "compositionId"
+      },
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      }
+    },
+    "path": "/compositions/{compositionId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "deleteMedia": {
+    "description": "Delete media.",
+    "destructiveHint": true,
+    "effect": "delete",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "delete_media",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "deleteNodePlacement": {
+    "description": "Delete node placement.",
+    "destructiveHint": true,
+    "effect": "delete",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "placementId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "placementId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "delete_node_placement",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      },
+      "placementId": {
+        "in": "path",
+        "name": "placementId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placements/{placementId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "deleteProfile": {
+    "description": "Delete profile.",
+    "destructiveHint": true,
+    "effect": "delete",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "profileId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "delete_profile",
+    "parameters": {
+      "profileId": {
+        "in": "path",
+        "name": "profileId"
+      }
+    },
+    "path": "/profiles/{profileId}",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "downloadSoftwareArtifact": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "download_software_artifact",
+    "path": "/updates/{version}/{name}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "enrollPlayer": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "enroll_player",
+    "path": "/player/enroll",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "getActiveProfile": {
+    "description": "Get active profile.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_active_profile",
+    "parameters": {},
+    "path": "/profiles/active",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "getAppContext": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_app_context",
+    "path": "/app/context",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getAppMedia": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_app_media",
+    "path": "/app/media/{mediaId}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getAppMediaContent": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_app_media_content",
+    "path": "/app/media/{mediaId}/content",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getAppMediaThumbnail": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_app_media_thumbnail",
+    "path": "/app/media/{mediaId}/thumbnail",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getAppPlaylist": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_app_playlist",
+    "path": "/app/playlists/{playlistId}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getAsset": {
+    "description": "Get asset.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "assetId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "assetId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_asset",
+    "parameters": {
+      "assetId": {
+        "in": "path",
+        "name": "assetId"
+      }
+    },
+    "path": "/assets/{assetId}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getBrowserNodePlacements": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_browser_node_placements",
+    "path": "/browser-node/player/placements",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getComposition": {
+    "description": "Get composition.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "compositionId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "compositionId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_composition",
+    "parameters": {
+      "compositionId": {
+        "in": "path",
+        "name": "compositionId"
+      }
+    },
+    "path": "/compositions/{compositionId}",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getHealth": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_health",
+    "path": "/health",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getMedia": {
+    "description": "Get media.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_media",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getMediaContent": {
+    "description": "Get media content.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "ifRange": {
+          "type": "string"
+        },
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "range": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_media_content",
+    "parameters": {
+      "ifRange": {
+        "in": "header",
+        "name": "If-Range"
+      },
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      },
+      "range": {
+        "in": "header",
+        "name": "Range"
+      }
+    },
+    "path": "/media/{mediaId}/content",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getMediaThumbnail": {
+    "description": "Get media thumbnail.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "v": {
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_media_thumbnail",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      },
+      "v": {
+        "in": "query",
+        "name": "v"
+      }
+    },
+    "path": "/media/{mediaId}/thumbnail",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getMediaUsage": {
+    "description": "Get media usage.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_media_usage",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}/usage",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getNextScreenshot": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_next_screenshot",
+    "path": "/player/screenshots/next",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getNode": {
+    "description": "Get node.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getNodeAssignment": {
+    "description": "Get node assignment.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_assignment",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/assignment",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "getNodeCapabilities": {
+    "description": "Get node capabilities.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_capabilities",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/capabilities",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getNodePlacements": {
+    "description": "Get node placements.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_placements",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placements",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "getNodeSoftware": {
+    "description": "Get node software.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_software",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/software/nodes/{nodeId}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getNodeStatus": {
+    "description": "Read the latest screen report. Compare observed generation and release with the assignment.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_status",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/status",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getOpenApiSpec": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_open_api_spec",
+    "path": "/openapi.yaml",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getOperatorMe": {
+    "description": "Get operator me.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_operator_me",
+    "parameters": {},
+    "path": "/operator/me",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": []
+  },
+  "getPlayerArtifact": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_artifact",
+    "path": "/player/artifacts/{digest}/content",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlayerAssignment": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_assignment",
+    "path": "/player/assignment",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlayerPlacements": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_placements",
+    "path": "/player/placements",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlayerRelease": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_release",
+    "path": "/player/releases/{releaseId}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlayerSoftwareArtifact": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_software_artifact",
+    "path": "/player/software/artifacts/{sha256}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlayerSoftwareRelease": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_software_release",
+    "path": "/player/software/releases/{version}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "getPlaylist": {
+    "description": "Get playlist.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "playlistId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "playlistId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_playlist",
+    "parameters": {
+      "playlistId": {
+        "in": "path",
+        "name": "playlistId"
+      }
+    },
+    "path": "/playlists/{playlistId}",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getProfile": {
+    "description": "Get profile.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "profileId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_profile",
+    "parameters": {
+      "profileId": {
+        "in": "path",
+        "name": "profileId"
+      }
+    },
+    "path": "/profiles/{profileId}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "getRelease": {
+    "description": "Get release.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "releaseId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "releaseId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_release",
+    "parameters": {
+      "releaseId": {
+        "in": "path",
+        "name": "releaseId"
+      }
+    },
+    "path": "/releases/{releaseId}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "release_read"
+    ]
+  },
+  "getResourceUsage": {
+    "description": "Get resource usage.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "id": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "media",
+            "playlist",
+            "release",
+            "assignment"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "kind",
+        "id"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_resource_usage",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "id": {
+        "in": "path",
+        "name": "id"
+      },
+      "kind": {
+        "in": "path",
+        "name": "kind"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
+    "path": "/usage/{kind}/{id}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "getScreenshot": {
+    "description": "Get screenshot.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_screenshot",
+    "parameters": {
+      "jobId": {
+        "in": "path",
+        "name": "jobId"
+      }
+    },
+    "path": "/screenshots/{jobId}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getScreenshotContent": {
+    "description": "Get screenshot content.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "jobId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "jobId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_screenshot_content",
+    "parameters": {
+      "jobId": {
+        "in": "path",
+        "name": "jobId"
+      }
+    },
+    "path": "/screenshots/{jobId}/content",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getSoftwareOverview": {
+    "description": "Get software overview.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_software_overview",
+    "parameters": {},
+    "path": "/software",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "getSoftwareRelease": {
+    "description": "Get software release.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_software_release",
+    "parameters": {
+      "version": {
+        "in": "path",
+        "name": "version"
+      }
+    },
+    "path": "/software/releases/{version}",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "headAppMediaContent": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "HEAD",
+    "name": "head_app_media_content",
+    "path": "/app/media/{mediaId}/content",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "headMediaContent": {
+    "description": "Head media content.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "HEAD",
+    "name": "head_media_content",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}/content",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "headPlayerArtifact": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "HEAD",
+    "name": "head_player_artifact",
+    "path": "/player/artifacts/{digest}/content",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "headPlayerSoftwareArtifact": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "HEAD",
+    "name": "head_player_software_artifact",
+    "path": "/player/software/artifacts/{sha256}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "headUpload": {
+    "description": "Head upload.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "uploadId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uploadId"
+      ],
+      "type": "object"
+    },
+    "method": "HEAD",
+    "name": "head_upload",
+    "parameters": {
+      "uploadId": {
+        "in": "path",
+        "name": "uploadId"
+      }
+    },
+    "path": "/uploads/{uploadId}",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "importSoftwareRelease": {
+    "contentTypes": [
+      "multipart/form-data"
+    ],
+    "description": "Import software release.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "artifacts": {
+              "items": {
+                "format": "binary",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "envelope": {
+              "format": "binary",
+              "type": "string"
+            }
+          },
+          "required": [
+            "envelope"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "import_software_release",
+    "parameters": {},
+    "path": "/software/releases",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "leaseBrowserNodeMediaToken": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "lease_browser_node_media_token",
+    "path": "/browser-node/media-tokens",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "listAdminTokens": {
+    "description": "List admin tokens.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_admin_tokens",
+    "parameters": {},
+    "path": "/admin-tokens",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "listAppMedia": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "list_app_media",
+    "path": "/app/media",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "listAppPlaylists": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "list_app_playlists",
+    "path": "/app/playlists",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "listAssets": {
+    "description": "List assets.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_assets",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/assets",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "listAssignments": {
+    "description": "List assignments.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_assignments",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/assignments",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "listBrowserNodes": {
+    "description": "List browser nodes.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_browser_nodes",
+    "parameters": {},
+    "path": "/browser-nodes",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "listCompositions": {
+    "description": "List compositions.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_compositions",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
+    "path": "/compositions",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "listMedia": {
+    "description": "List media.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "assetId": {
+          "items": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "maxItems": 100,
+          "type": "array"
+        },
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "kind": {
+          "description": "File media (uploaded assets) or web media (pages).",
+          "enum": [
+            "file",
+            "web"
+          ],
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mediaType": {
+          "description": "Narrows to file media whose artifact is an image, video, or audio type.",
+          "enum": [
+            "image",
+            "video",
+            "audio"
+          ],
+          "type": "string"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "playable": {
+          "default": true,
+          "type": "boolean"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "default": "createdAt",
+          "description": "Sort key. Defaults to createdAt.",
+          "enum": [
+            "createdAt",
+            "title",
+            "size",
+            "type"
+          ],
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_media",
+    "parameters": {
+      "assetId": {
+        "in": "query",
+        "name": "assetId"
+      },
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "kind": {
+        "in": "query",
+        "name": "kind"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "mediaType": {
+        "in": "query",
+        "name": "mediaType"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "playable": {
+        "in": "query",
+        "name": "playable"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/media",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "listNodeEvents": {
+    "description": "List node events.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Last consumed event sequence; this is not a keyset cursor.",
+          "pattern": "^[0-9]+$",
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_node_events",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/events",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "listNodeSoftware": {
+    "description": "List node software.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_node_software",
+    "parameters": {},
+    "path": "/software/nodes",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "listNodes": {
+    "description": "List Cuelight screens with IDs, names, and desired generations.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_nodes",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/nodes",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "listPlacementTokens": {
+    "description": "List placement tokens.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_placement_tokens",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placement-tokens",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "listPlaylists": {
+    "description": "List playlists.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_playlists",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
+    "path": "/playlists",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "listProfiles": {
+    "description": "List profiles.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_profiles",
+    "parameters": {},
+    "path": "/profiles",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
+  "listReleases": {
+    "description": "List releases.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_releases",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/releases",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "release_read"
+    ]
+  },
+  "listSoftwareReleases": {
+    "description": "List software releases.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_software_releases",
+    "parameters": {},
+    "path": "/software/releases",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "node_read"
+    ]
+  },
+  "listUploads": {
+    "description": "List uploads.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "order": {
+          "default": "asc",
+          "enum": [
+            "asc",
+            "desc"
+          ],
+          "type": "string"
+        },
+        "search": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "sort": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_uploads",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "order": {
+        "in": "query",
+        "name": "order"
+      },
+      "search": {
+        "in": "query",
+        "name": "search"
+      },
+      "sort": {
+        "in": "query",
+        "name": "sort"
+      }
+    },
+    "path": "/uploads",
+    "readOnlyHint": true,
+    "role": "member",
+    "scopes": [
+      "media_read"
+    ]
+  },
+  "pollAppRemoteEvents": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "poll_app_remote_events",
+    "path": "/app/remote/events",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "pollBrowserNodeClaim": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "poll_browser_node_claim",
+    "path": "/browser-node/claims/{claimId}",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "pollPlayerRemoteEvents": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "poll_player_remote_events",
+    "path": "/player/remote-sessions/{sessionId}/events",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "postPlayerReport": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "post_player_report",
+    "path": "/player/reports",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "postRemoteEvent": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "post_remote_event",
+    "path": "/remote/sessions/{sessionId}/events",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "publishRelease": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Publish release.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "playback": {
+              "properties": {
+                "allowedDeliveryModes": {
+                  "items": {
+                    "enum": [
+                      "stream",
+                      "cache_then_play"
+                    ],
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "type": "array",
+                  "uniqueItems": true
+                },
+                "assetId": {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                "display": {
+                  "description": "Signed now-playing attribution. Requires the gallery-v1 player feature.",
+                  "properties": {
+                    "artist": {
+                      "type": "string"
+                    },
+                    "credit": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "type": "object"
+                },
+                "fit": {
+                  "enum": [
+                    "fit",
+                    "fill"
+                  ],
+                  "type": "string"
+                },
+                "imageDurationSeconds": {
+                  "maximum": 86400,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "loop": {
+                  "type": "boolean"
+                },
+                "muted": {
+                  "type": "boolean"
+                },
+                "orientation": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "type": "integer"
+                },
+                "volume": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "assetId",
+                "fit",
+                "loop",
+                "muted",
+                "volume",
+                "orientation",
+                "allowedDeliveryModes"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "playback"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "publish_release",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/releases/publish",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "release_write"
+    ]
+  },
+  "putMediaThumbnail": {
+    "contentTypes": [
+      "image/jpeg",
+      "image/png"
+    ],
+    "description": "Put media thumbnail.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "data": {
+          "contentEncoding": "base64",
+          "maxLength": 1000000,
+          "minLength": 4,
+          "type": "string"
+        },
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId",
+        "data"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "put_media_thumbnail",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}/thumbnail",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "putNodeAssignment": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Assign one media item, playlist or composition to one screen. Use ifMatch '\"generation:N\"' with expectedGeneration N. This ends active placements.",
+    "destructiveHint": true,
+    "effect": "replace",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "description": "Targets exactly one of mediaId, playlistId, or compositionId. The server publishes or reuses the signed release that presents it (file media → media, web media → web, playlists → media-schedule, compositions → composition). Composition releases are refused with 409 for a screen whose last capability report omits the composition feature. A new assignment ends every zone placement on the screen.",
+          "oneOf": [
+            {
+              "required": [
+                "mediaId"
+              ]
+            },
+            {
+              "required": [
+                "playlistId"
+              ]
+            },
+            {
+              "required": [
+                "compositionId"
+              ]
+            }
+          ],
+          "properties": {
+            "compositionId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "deliveryMode": {
+              "description": "Defaults to cache_then_play when the release allows it, otherwise stream.",
+              "enum": [
+                "stream",
+                "cache_then_play"
+              ],
+              "type": "string"
+            },
+            "expectedGeneration": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "mediaId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "playlistId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "remoteInput": {
+              "description": "Omitted keeps the node's current assignment value (false when it has none), so a screen's phone remote survives reassignment. false also turns off an inherited showQr.",
+              "type": "boolean"
+            },
+            "showQr": {
+              "description": "Omitted keeps the node's current assignment value (false when it has none). Requires remoteInput to be true after inheritance.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "expectedGeneration"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "ifMatch",
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "put_node_assignment",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/assignment",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "putPlayerCapabilities": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "method": "PUT",
+    "name": "put_player_capabilities",
+    "path": "/player/capabilities",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "readPhoneControls": {
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "read_phone_controls",
+    "path": "/remote/sessions/{sessionId}/controls",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
+  "recoverPlayer": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "recover_player",
+    "path": "/player/recover",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "refreshMedia": {
+    "description": "Refresh media.",
+    "destructiveHint": true,
+    "effect": "host",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "refresh_media",
+    "parameters": {
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}/refresh",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "registerLocalAsset": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Register local asset.",
+    "destructiveHint": true,
+    "effect": "host",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "properties": {
+            "path": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        }
+      },
+      "required": [
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "register_local_asset",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      }
+    },
+    "path": "/assets/register-local",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "local_media_read"
+    ]
+  },
+  "renewAppToken": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "renew_app_token",
+    "path": "/app/token:renew",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "renewBrowserNodeCredential": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "renew_browser_node_credential",
+    "path": "/browser-node/credentials:renew",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "revokeAdminToken": {
+    "description": "Revoke admin token.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "tokenId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tokenId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "revoke_admin_token",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "tokenId": {
+        "in": "path",
+        "name": "tokenId"
+      }
+    },
+    "path": "/admin-tokens/{tokenId}/revoke",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "revokeBrowserNode": {
+    "description": "Revoke browser node.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "revoke_browser_node",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/browser-nodes/{nodeId}/revoke",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "revokePlacementToken": {
+    "description": "Revoke placement token.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "tokenId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "tokenId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "revoke_placement_token",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      },
+      "tokenId": {
+        "in": "path",
+        "name": "tokenId"
+      }
+    },
+    "path": "/nodes/{nodeId}/placement-tokens/{tokenId}",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "rolloutSoftware": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Rollout software.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "allEligible": {
+              "type": "boolean"
+            },
+            "nodeIds": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "rollout_software",
+    "parameters": {},
+    "path": "/software/rollouts",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "rotatePlayerCredential": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "rotate_player_credential",
+    "path": "/player/credentials:rotate",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "setAppControls": {
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "set_app_controls",
+    "path": "/app/remote/controls",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "setNodeSoftwareTarget": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Set node software target.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "version"
+          ],
+          "type": "object"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "set_node_software_target",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/software/nodes/{nodeId}/target",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "startBrowserNodeClaim": {
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "start_browser_node_claim",
+    "path": "/browser-node/claims",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "unregisterNode": {
+    "description": "Unregister node.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "idempotencyKey"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "unregister_node",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "updateComposition": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Replace the composition, including its layers. Supply the current ETag.",
+    "destructiveHint": true,
+    "effect": "replace",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "height": {
+              "maximum": 7680,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "layers": {
+              "items": {
+                "additionalProperties": false,
+                "description": "One zone of the logical canvas, in logical pixels relative to the canvas, wholly inside it. A layer without content is transparent. allowPlacements requires at least one allowedKinds entry and a positive maxTtlSeconds.",
+                "properties": {
+                  "allowPlacements": {
+                    "type": "boolean"
+                  },
+                  "allowedKinds": {
+                    "items": {
+                      "enum": [
+                        "text",
+                        "web",
+                        "media"
+                      ],
+                      "type": "string"
+                    },
+                    "type": "array",
+                    "uniqueItems": true
+                  },
+                  "content": {
+                    "additionalProperties": false,
+                    "description": "Content of a layer default or a zone placement. text is plain text (never HTML), shown white on a translucent dark background unless color/background are set; web is an explicit http(s) URL without userinfo; media names a file media item by mediaId (image/jpeg, image/png, image/webp or video/mp4). Authored content carries mediaId only; published releases and placement snapshots add the resolved original artifactDigest and mediaType, fetched through the player artifact API. Media is muted unless muted is false.",
+                    "properties": {
+                      "artifactDigest": {
+                        "description": "Resolved by the server; ignored on input.",
+                        "pattern": "^[a-f0-9]{64}$",
+                        "type": "string"
+                      },
+                      "background": {
+                        "description": "Same syntax as color.",
+                        "maxLength": 64,
+                        "type": "string"
+                      },
+                      "color": {
+                        "description": "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(r,g,b), rgba(r,g,b,a) or transparent.",
+                        "maxLength": 64,
+                        "type": "string"
+                      },
+                      "fit": {
+                        "enum": [
+                          "fit",
+                          "fill"
+                        ],
+                        "type": "string"
+                      },
+                      "fontSize": {
+                        "description": "Logical pixels; omitted uses the renderer default.",
+                        "maximum": 512,
+                        "minimum": 8,
+                        "type": "number"
+                      },
+                      "kind": {
+                        "enum": [
+                          "text",
+                          "web",
+                          "media"
+                        ],
+                        "type": "string"
+                      },
+                      "mediaId": {
+                        "description": "Required for media.",
+                        "format": "uuid",
+                        "type": "string"
+                      },
+                      "mediaType": {
+                        "description": "Resolved by the server; ignored on input.",
+                        "enum": [
+                          "image/jpeg",
+                          "image/png",
+                          "image/webp",
+                          "video/mp4"
+                        ],
+                        "type": "string"
+                      },
+                      "muted": {
+                        "description": "Omitted means muted; explicitly false enables sound.",
+                        "type": "boolean"
+                      },
+                      "text": {
+                        "description": "Required for text; 1-2000 characters, no control characters except newline and tab.",
+                        "maxLength": 2000,
+                        "minLength": 1,
+                        "type": "string"
+                      },
+                      "url": {
+                        "description": "Required for web.",
+                        "format": "uri",
+                        "maxLength": 2048,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "type": "object"
+                  },
+                  "height": {
+                    "description": "Greater than 0; y + height must not exceed the canvas height.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "id": {
+                    "description": "Stable zone ID, unique within the composition.",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+                    "type": "string"
+                  },
+                  "maxTtlSeconds": {
+                    "maximum": 604800,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "name": {
+                    "maxLength": 120,
+                    "minLength": 1,
+                    "type": "string"
+                  },
+                  "width": {
+                    "description": "Greater than 0; x + width must not exceed the canvas width.",
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "x": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "y": {
+                    "minimum": 0,
+                    "type": "number"
+                  },
+                  "zIndex": {
+                    "maximum": 10000,
+                    "minimum": -10000,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name",
+                  "x",
+                  "y",
+                  "width",
+                  "height",
+                  "zIndex",
+                  "allowPlacements",
+                  "allowedKinds",
+                  "maxTtlSeconds"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "width": {
+              "maximum": 7680,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "name",
+            "width",
+            "height",
+            "layers"
+          ],
+          "type": "object"
+        },
+        "compositionId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        }
+      },
+      "required": [
+        "compositionId",
+        "ifMatch",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "update_composition",
+    "parameters": {
+      "compositionId": {
+        "in": "path",
+        "name": "compositionId"
+      },
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      }
+    },
+    "path": "/compositions/{compositionId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "updateMedia": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Update media.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "appAccess": {
+              "description": "Web media only; 400 for file media.",
+              "type": "boolean"
+            },
+            "artist": {
+              "maxLength": 255,
+              "type": "string"
+            },
+            "artworkAssetId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "credit": {
+              "maxLength": 255,
+              "type": "string"
+            },
+            "description": {
+              "maxLength": 4096,
+              "type": "string"
+            },
+            "playback": {
+              "additionalProperties": false,
+              "properties": {
+                "fit": {
+                  "enum": [
+                    "fit",
+                    "fill"
+                  ],
+                  "type": "string"
+                },
+                "loop": {
+                  "type": "boolean"
+                },
+                "muted": {
+                  "type": "boolean"
+                },
+                "orientation": {
+                  "enum": [
+                    0,
+                    90,
+                    180,
+                    270
+                  ],
+                  "type": "integer"
+                },
+                "volume": {
+                  "maximum": 100,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "fit",
+                "loop",
+                "muted",
+                "volume",
+                "orientation"
+              ],
+              "type": "object"
+            },
+            "source": {
+              "maxLength": 1024,
+              "type": "string"
+            },
+            "tags": {
+              "items": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 64,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "title": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "idempotencyKey": {
+          "maxLength": 200,
+          "minLength": 16,
+          "type": "string"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        },
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "mediaId",
+        "ifMatch",
+        "idempotencyKey",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "update_media",
+    "parameters": {
+      "idempotencyKey": {
+        "in": "header",
+        "name": "Idempotency-Key"
+      },
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      },
+      "mediaId": {
+        "in": "path",
+        "name": "mediaId"
+      }
+    },
+    "path": "/media/{mediaId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "updateNode": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Update node.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "name": {
+              "maxLength": 120,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "ifMatch",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "update_node",
+    "parameters": {
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "updatePlaylist": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Replace the playlist, including the ordered item list. Supply the current ETag.",
+    "destructiveHint": true,
+    "effect": "replace",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "type": "string"
+            },
+            "items": {
+              "items": {
+                "additionalProperties": false,
+                "description": "Exactly one of mediaId (any file or web media item) or assetId (file asset) is required.",
+                "oneOf": [
+                  {
+                    "required": [
+                      "mediaId"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "assetId"
+                    ]
+                  }
+                ],
+                "properties": {
+                  "assetId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "durationSeconds": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "mediaId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "position": {
+                    "minimum": 1,
+                    "type": "integer"
+                  },
+                  "subtitle": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "position",
+                  "durationSeconds"
+                ],
+                "type": "object"
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            "name": {
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "items"
+          ],
+          "type": "object"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        },
+        "playlistId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "playlistId",
+        "ifMatch",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "update_playlist",
+    "parameters": {
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      },
+      "playlistId": {
+        "in": "path",
+        "name": "playlistId"
+      }
+    },
+    "path": "/playlists/{playlistId}",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "media_write"
+    ]
+  },
+  "updateProfile": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Update profile.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "description": {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "name": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "screens": {
+              "items": {
+                "additionalProperties": false,
+                "description": "One node's saved assignment. Exactly one of mediaId, playlistId, and compositionId is set.",
+                "properties": {
+                  "compositionId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "deliveryMode": {
+                    "description": "Omitted uses the server default for the media.",
+                    "enum": [
+                      "stream",
+                      "cache_then_play"
+                    ],
+                    "type": "string"
+                  },
+                  "mediaId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "nodeId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "playlistId": {
+                    "format": "uuid",
+                    "type": "string"
+                  },
+                  "remoteInput": {
+                    "type": "boolean"
+                  },
+                  "settings": {
+                    "additionalProperties": true,
+                    "description": "Reserved per-screen settings.",
+                    "type": "object"
+                  },
+                  "showQr": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "nodeId",
+                  "remoteInput",
+                  "showQr"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "name",
+            "screens"
+          ],
+          "type": "object"
+        },
+        "ifMatch": {
+          "description": "Quoted ETag from the current resource. For a new assignment use \"generation:0\".",
+          "type": "string"
+        },
+        "profileId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "profileId",
+        "ifMatch",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "update_profile",
+    "parameters": {
+      "ifMatch": {
+        "in": "header",
+        "name": "If-Match"
+      },
+      "profileId": {
+        "in": "path",
+        "name": "profileId"
+      }
+    },
+    "path": "/profiles/{profileId}",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
+  },
+  "updateScreenPreferences": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "description": "Update screen preferences.",
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "galleryMode": {
+              "type": "boolean"
+            },
+            "uiScale": {
+              "enum": [
+                "auto",
+                "compact",
+                "normal",
+                "large",
+                "extra-large"
+              ],
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PATCH",
+    "name": "update_screen_preferences",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/screen-preferences",
+    "readOnlyHint": false,
+    "role": "member",
+    "scopes": [
+      "node_write"
+    ]
+  }
+}

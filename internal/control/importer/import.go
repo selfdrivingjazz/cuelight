@@ -258,7 +258,13 @@ func assign(ctx context.Context, call Call, target node, media item, raw string)
 	if media.Artifact.Digest != "" {
 		result["mediaDigest"] = media.Artifact.Digest
 	}
-	ctx, stop := context.WithTimeout(ctx, 10*time.Second)
+	// An unassigned browser sleeps 25 seconds between polls. Allow its
+	// first poll and the same rendering window as an already active screen.
+	wait := 10 * time.Second
+	if target.DesiredGeneration == 0 {
+		wait += 25 * time.Second
+	}
+	ctx, stop := context.WithTimeout(ctx, wait)
 	defer stop()
 	for ctx.Err() == nil {
 		report, err := invoke[status](ctx, call, "getNodeStatus", map[string]any{"nodeId": target.ID})

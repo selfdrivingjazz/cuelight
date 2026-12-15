@@ -1,0 +1,272 @@
+package mcpapi
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/importer"
+)
+
+type StatusError int
+
+func (e StatusError) Error() string { return http.StatusText(int(e)) }
+
+const (
+	conflict StatusError = 409
+	notFound StatusError = 404
+	tooLarge StatusError = 413
+)
+
+func message(err error) string {
+	var status StatusError
+	switch {
+	case errors.Is(err, denied):
+		return denied.Error()
+	case errors.Is(err, invalid):
+		return invalid.Error()
+	case errors.Is(err, conflict), errors.Is(err, StatusError(412)), errors.Is(err, auth.ErrIdempotencyConflict):
+		return "Conflict. Check references, versions and idempotency keys."
+	case errors.Is(err, tooLarge):
+		return "Request or result too large. Use a smaller page or chunk."
+	case errors.As(err, &status) && status < 500:
+		return status.Error()
+	case errors.Is(err, context.DeadlineExceeded):
+		return "Timed out. Check the current state before retrying."
+	}
+	return "Cuelight could not complete the request."
+}
+func text(x any) string                { v, _ := x.(string); return v }
+func arrayValue(x any) []any           { v, _ := x.([]any); return v }
+func objectValue(x any) map[string]any { v, _ := x.(map[string]any); return v }
+
+// The import-only grant can run this fixed workflow, never a general library
+// operation. Each write keeps the requester's identity and the same correlation.
+func (s *service) runImport(ctx context.Context, p principal, id string, args map[string]any) (json.RawMessage, error) {
+	call := func(ctx context.Context, sub string, input map[string]any) (json.RawMessage, error) {
+		switch sub {
+		case "listMedia", "getMedia", "createMedia", "createUpload", "appendUpload", "completeUpload", "headUpload":
+		case "listNodes", "getNodeStatus", "putNodeAssignment":
+			if id != "play" {
+				return nil, denied
+			}
+		default:
+			return nil, denied
+		}
+		op := s.ops[sub]
+		a := p.actor
+		a.Scopes = op.Scopes
+		ctx = auth.WithActor(ctx, a)
+		e := newEvent(p, op.Name, input)
+		out, err := s.run(ctx, p, sub, op, input, e)
+		if err != nil {
+			if failure := s.receipt(ctx, e, err); failure != nil {
+				return nil, failure
+			}
+			if status, ok := errors.AsType[StatusError](err); ok {
+				return nil, &importer.HTTPError{Status: int(status)}
+			}
+		}
+		return out, err
+	}
+	if id == "play" {
+		return importer.Play(ctx, call, text(args["node"]), text(args["url"]))
+	}
+	return importer.Import(ctx, call, text(args["url"]))
+}
+func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {
+	r, body, err := op.request(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if op.ReadOnlyHint {
+		return op.execute(r)
+	}
+	if p.grant != nil {
+		if body["appAccess"] == true || id == "updateMedia" && body["appAccess"] != nil {
+			return nil, denied
+		}
+		if id == "createUpload" {
+			length, _ := body["length"].(float64)
+			if length > 256<<20 {
+				return nil, tooLarge
+			}
+		}
+		check := func(obj map[string]any) bool {
+			v, ok := obj["url"].(string)
+			return !ok || len(v) <= 2048 && importer.ValidateURL(ctx, v) == nil
+		}
+		if !check(body) || !check(objectValue(body["content"])) {
+			return nil, denied
+		}
+		for _, layer := range arrayValue(body["layers"]) {
+			if !check(objectValue(objectValue(layer)["content"])) {
+				return nil, denied
+			}
+		}
+	}
+	var result json.RawMessage
+	mutate := func(ctx context.Context, tx *sql.Tx) error {
+		if err := e.before(ctx, tx, p, id, r, body); err != nil {
+			return err
+		}
+		result, err = op.execute(r.WithContext(ctx))
+		if err != nil {
+			return err
+		}
+		if err = e.after(ctx, tx, id, result, p); err != nil {
+			return err
+		}
+		return e.record(ctx, tx, "ok")
+	}
+	if key := strings.TrimSpace(r.Header.Get("Idempotency-Key")); key != "" {
+		normalized, err := json.Marshal(args)
+		if err != nil {
+			return nil, err
+		}
+		resp, _, err := s.replay.Execute(auth.WithIdempotencyKey(ctx, key), "mcp."+op.Name, normalized, func(ctx context.Context) (auth.IdempotentResponse, error) {
+			err := s.store.MCPTransaction(ctx, mutate)
+			return auth.IdempotentResponse{Status: 200, Body: result}, err
+		})
+		return resp.Body, err
+	}
+	err = s.store.MCPTransaction(ctx, mutate)
+	return result, err
+}
+
+// Path values go to typed handler slots, never to a URL router. The only
+// request path is the constant template, used for the resource authorizer.
+func (op *operation) request(ctx context.Context, args map[string]any) (*http.Request, map[string]any, error) {
+	var payload []byte
+	var err error
+	var body map[string]any
+	if data, ok := args["data"]; ok {
+		switch x := data.(type) {
+		case []byte:
+			payload = x
+		case string:
+			payload, err = base64.StdEncoding.Strict().DecodeString(x)
+		default:
+			return nil, nil, invalid
+		}
+		if err != nil {
+			return nil, nil, invalid
+		}
+	} else if input, ok := args["body"]; ok {
+		payload, err = json.Marshal(input)
+		if err != nil {
+			return nil, nil, invalid
+		}
+		body = objectValue(input)
+		if body == nil {
+			if err = json.Unmarshal(payload, &body); err != nil {
+				return nil, nil, invalid
+			}
+		}
+	}
+	r, err := http.NewRequestWithContext(ctx, op.Method, op.Path, bytes.NewReader(payload))
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(op.ContentTypes) > 0 {
+		r.Header.Set("Content-Type", op.ContentTypes[0])
+	}
+	q := url.Values{}
+	for key, parameter := range op.Parameters {
+		v, ok := args[key]
+		if !ok {
+			continue
+		}
+		switch parameter.In {
+		case "path":
+			if key != "zoneId" && validID(v) == "" {
+				return nil, nil, invalid
+			}
+			r.SetPathValue(parameter.Name, text(v))
+		case "header":
+			var value string
+			// The SDK decodes JSON numbers as float64. HTTP Upload-Offset only
+			// accepts decimal integers, never scientific notation.
+			if n, ok := v.(float64); ok {
+				value = strconv.FormatFloat(n, 'f', -1, 64)
+			} else {
+				value = fmt.Sprint(v)
+			}
+			if strings.ContainsAny(value, "\r\n\x00") {
+				return nil, nil, invalid
+			}
+			r.Header.Set(parameter.Name, value)
+		case "query":
+			switch values := v.(type) {
+			case []any:
+				for _, item := range values {
+					q.Add(parameter.Name, fmt.Sprint(item))
+				}
+			case []string:
+				for _, item := range values {
+					q.Add(parameter.Name, item)
+				}
+			default:
+				q.Set(parameter.Name, fmt.Sprint(v))
+			}
+		default:
+			return nil, nil, invalid
+		}
+	}
+	r.URL.RawQuery = q.Encode()
+	return r, body, nil
+}
+
+type response struct {
+	headers http.Header
+	status  int
+	body    bytes.Buffer
+}
+
+func (w *response) Header() http.Header  { return w.headers }
+func (w *response) WriteHeader(code int) { w.status = code }
+func (w *response) Write(data []byte) (int, error) {
+	if w.body.Len()+len(data) > 900000 {
+		w.status = 413
+		return 0, tooLarge
+	}
+	return w.body.Write(data)
+}
+func (op *operation) execute(r *http.Request) (json.RawMessage, error) {
+	w := &response{headers: http.Header{}, status: 200}
+	op.handler(w, r)
+	if w.status < 200 || w.status >= 300 {
+		return nil, StatusError(w.status)
+	}
+	if w.body.Len() == 0 {
+		out := map[string]int64{}
+		for header, key := range map[string]string{"Upload-Offset": "uploadOffset", "Upload-Length": "uploadLength"} {
+			if value := w.headers.Get(header); value != "" {
+				v, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					return nil, err
+				}
+				out[key] = v
+			}
+		}
+		return json.Marshal(out)
+	}
+	if tag := w.headers.Get("ETag"); tag != "" {
+		var object map[string]json.RawMessage
+		if err := json.Unmarshal(w.body.Bytes(), &object); err != nil {
+			return nil, err
+		}
+		object["etag"], _ = json.Marshal(tag)
+		return json.Marshal(object)
+	}
+	return w.body.Bytes(), nil
+}

@@ -111,6 +111,28 @@ func TestRejectAmbiguousNameBeforeImport(t *testing.T) {
 	}
 }
 
+func TestFirstAssignmentWaitsForIdleBrowserPoll(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		call := func(ctx context.Context, op string, args map[string]any) (json.RawMessage, error) {
+			if op == "putNodeAssignment" {
+				return json.RawMessage(`{"desiredGeneration":1,"releaseDigest":"active"}`), nil
+			}
+			if time.Since(start) < 25*time.Second {
+				return nil, &HTTPError{Status: 404}
+			}
+			s := status{ObservedGeneration: 1, RenderingReleaseDigest: "active", ReportedAt: time.Now()}
+			s.CurrentContent.State = "playing"
+			s.CurrentContent.ReleaseDigest = "active"
+			return json.Marshal(s)
+		}
+		out, err := assign(t.Context(), call, node{ID: "idle"}, item{ID: "first"}, "https://example.org/")
+		if err != nil || !bytes.Contains(out, []byte(`"playing":true`)) {
+			t.Fatalf("late browser poll: %s %v", out, err)
+		}
+	})
+}
+
 func TestAckFreshMatchingReportOnly(t *testing.T) {
 	for _, mode := range []string{"fresh", "timeout", "unavailable", "stale-generation"} {
 		t.Run(mode, func(t *testing.T) {

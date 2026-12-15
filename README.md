@@ -156,6 +156,58 @@ On a tailnet, listen on the machine's tailnet address and trust
 `100.64.0.0/10,fd7a:115c:a1e0::/48`. Existing installs add
 `CUELIGHT_CONTROL_TRUSTED_NETWORKS=…` to the env file and restart.
 
+## Operator MCP
+
+Connect a Streamable HTTP client to `https://NAME:8443/mcp` with your operator
+bearer. Network trust, placement tokens and screen credentials don't apply.
+Use `list_nodes` to find screens and `play` with an exact screen name and a
+public URL. `playing: true` means the player reported the assigned generation
+and release as playing. `import_media` saves a video or web page without
+changing a screen. Imports require `media_read,media_write`; playback also
+requires `node_read,assignment_write`.
+
+URL imports require Linux with Landlock ABI 4 or later. Set absolute paths
+for `CUELIGHT_CONTROL_YT_DLP` (standalone executable),
+`CUELIGHT_CONTROL_FFMPEG`, `CUELIGHT_CONTROL_FFPROBE` and
+`CUELIGHT_CONTROL_VIDEO_SCRATCH` (a private, writable directory). Control
+accepts two simultaneous imports. Videos must fit 900 seconds and 256 MiB.
+Allow 250 seconds for a call, including playback confirmation.
+
+Other tools use the operator API's parameter names, `body` for JSON, `data`
+for base64 upload chunks (up to 750,000 decoded bytes), `ifMatch` for a
+quoted `etag`, and `idempotencyKey` for retry-safe writes. For a screen
+without an assignment use `"generation:0"` and `expectedGeneration: 0`.
+Continue lists with `cursor` set to `page.nextCursor`. Use `audit_events`
+with `security_admin` to review recent changes.
+
+For delegated access, set `CUELIGHT_CONTROL_MCP_GRANTS` to a JSON array.
+Each entry needs `tokenSha256` (hex digest of an independent random bearer),
+`issuer`, `audience` (the HTTPS `/mcp` URL), `publicKey` (base64url Ed25519
+SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
+(selected from `node_read`, `node_write`, `assignment_read`,
+`assignment_write`, `media_read`, `media_write`, `import`). An `import`-only
+grant cannot list the library or control screens. These bearers do not work
+on REST. Restart control after rotating or removing a grant.
+
+Send the grant bearer on every request. Each tool call also needs
+`X-MCP-Delegation`: base64url JSON, a dot, then the base64url Ed25519
+signature over the encoded JSON. Include `type: mcp-delegation-v1`, `iss`,
+`aud`, `sub` (stable subject), `name`, `role`, `via` (`oauth`, `member-agent`,
+`service:NAME`, `cable` or `eval`), `op` (tool name), `hash` (hex SHA-256 of
+the exact JSON arguments), `iat` and `exp` (Unix seconds, up to 60 seconds
+apart) and `jti` (fresh UUID). Identity is the issuer and subject together.
+
+Members can collaborate on playlists and compositions, change preferences
+and assign one screen. They can remove only their own items and cannot
+clear placements or replace multiple items at once. Organizers can remove
+others' items within their scopes. Web pages added by members get neither
+app access nor server-side browser capture. Enrollment, credentials, local
+files, profiles and software rollouts aren't exposed.
+
+The reviewed inventory is generated from `api/openapi.yaml`. After changing
+the contract, run `go generate ./internal/control/mcpapi`. CI checks policy
+coverage, unique names, handler bindings and generated output.
+
 ## Development
 
 Requires Go 1.27.
