@@ -450,6 +450,21 @@ ffmpeg -i source.mp4 -map 0 -c copy -movflags +faststart ready.mp4
 cuelight media upload ready.mp4
 ```
 
+Reuse `cuelight media upload --idempotency-key KEY FILE` with the same key
+and file to resume an interrupted upload.
+To enable `cuelight media register-local`, set `CUELIGHT_CONTROL_MEDIA_ROOTS`
+to a comma-separated list of absolute directories on the control host.
+
+Control records source duration, video dimensions, and codecs from `ffprobe`
+(or `ffmpeg` if `ffprobe` is not installed). Both are discovered on the
+control host's `PATH`; override them with `CUELIGHT_CONTROL_FFPROBE_PATH`
+or `CUELIGHT_CONTROL_FFMPEG_PATH`. Unprobeable files remain usable, with
+unknown duration.
+
+After starting the upgraded control, backfill existing files with
+`cuelight-control media probe --missing` on the control host, using the same
+`CUELIGHT_CONTROL_DATABASE_URL` and `CUELIGHT_CONTROL_CAS_PATH` as `serve`.
+
 ## Browser and smart-TV nodes
 
 Any modern browser can be a node: control serves the `apps/website-node` build embedded

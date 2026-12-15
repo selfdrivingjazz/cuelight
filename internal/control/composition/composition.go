@@ -106,7 +106,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("construct temporary store: %w", err)
 	}
-	probe := contentProbe{CAS: cas}
+	probe := contentProbe{metadata: media.NewFileProbe(config.FFprobePath, config.FFmpegPath)}
 	mediaService, err := media.NewService(repository, temporary, cas, probe, randomID, media.Limits{MaxUploadBytes: config.MaxUploadBytes, MaxChunkBytes: config.MaxChunkBytes, MaxNameBytes: 255, MaxMediaTypeBytes: 255})
 	if err != nil {
 		return nil, fmt.Errorf("construct media service: %w", err)
@@ -526,7 +526,7 @@ func (p staticProfile) ProfileForPlayback(context.Context, canonical.PlaybackPay
 	return controlrelease.Profile{MinimumProtocolVersion: p.minimum}, nil
 }
 
-type contentProbe struct{ CAS *localcas.Store }
+type contentProbe struct{ metadata media.FileProbe }
 
 func (p contentProbe) Probe(ctx context.Context, object localcas.Object) (media.ProbeCertification, error) {
 	if err := ctx.Err(); err != nil {
@@ -543,10 +543,7 @@ func (p contentProbe) Probe(ctx context.Context, object localcas.Object) (media.
 		return media.ProbeCertification{}, err
 	}
 	kind := http.DetectContentType(sample[:n])
-	if kind == "application/octet-stream" {
-		kind = "application/octet-stream"
-	}
-	return media.ProbeCertification{Certified: true, MediaType: kind, Profile: "default"}, nil
+	return media.ProbeCertification{Certified: true, MediaType: kind, Profile: "default", Metadata: p.metadata.Probe(ctx, object.Path, kind)}, nil
 }
 
 func randomID() string {

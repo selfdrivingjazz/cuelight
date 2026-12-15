@@ -45,6 +45,7 @@ type Playback struct {
 // showing them mint an app token that lets the page read the library and the
 // screen's remote events.
 type Media struct {
+	FileMetadata
 	ID             string     `json:"id"`
 	Kind           string     `json:"kind"`
 	AssetID        string     `json:"assetId,omitempty"`

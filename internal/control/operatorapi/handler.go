@@ -688,7 +688,8 @@ func (h *Handler) createUpload(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, uploadJSON(v))
+	writeJSON(w, http.StatusCreated, Upload{ID: v.ID, Name: v.Name, Length: v.DeclaredLength, Offset: v.ReceivedLength,
+		MediaType: v.MediaType, State: string(v.State), ArtifactDigest: v.ArtifactDigest, MaxChunkBytes: h.chunkLimit()})
 }
 func (h *Handler) headUpload(w http.ResponseWriter, r *http.Request) {
 	if h.deps.Media == nil {
@@ -1009,9 +1010,6 @@ func setNodeETag(w http.ResponseWriter, n Node) {
 func assignmentETag(generation int64) string { return fmt.Sprintf("\"generation:%d\"", generation) }
 func assignmentJSON(v assignment.Assignment) Assignment {
 	return Assignment{ID: v.ID, NodeID: v.NodeID, MediaID: v.MediaID, PlaylistID: v.PlaylistID, CompositionID: v.CompositionID, ReleaseID: v.ReleaseID, ReleaseDigest: v.ReleaseDigest, DeliveryMode: v.DeliveryMode, ExpectedGeneration: v.ExpectedGeneration, DesiredGeneration: v.DesiredGeneration, RemoteInput: v.RemoteInput, ShowQR: v.ShowQR}
-}
-func uploadJSON(v media.Upload) Upload {
-	return Upload{ID: v.ID, Name: v.Name, Length: v.DeclaredLength, Offset: v.ReceivedLength, MediaType: v.MediaType, State: string(v.State), ArtifactDigest: v.ArtifactDigest}
 }
 func assetJSON(v media.Asset) Asset {
 	return Asset{ID: v.ID, Name: v.Name, Artifact: Artifact{Digest: v.Artifact.Digest, Size: v.Artifact.Size, MediaType: v.Artifact.MediaType, State: string(v.Artifact.State)}}

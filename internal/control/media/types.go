@@ -109,6 +109,7 @@ type Artifact struct {
 	Size      int64         `json:"size"`
 	MediaType string        `json:"mediaType"`
 	State     ArtifactState `json:"state"`
+	Metadata  FileMetadata  `json:"-"`
 }
 
 type Asset struct {
@@ -172,6 +173,7 @@ type ProbeCertification struct {
 	Certified bool
 	MediaType string
 	Profile   string
+	Metadata  FileMetadata
 }
 
 type CertifiedProbe interface {

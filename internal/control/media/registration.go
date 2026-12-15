@@ -124,7 +124,7 @@ func (s *RegistrationService) Register(ctx context.Context, mutation Mutation, p
 	if strings.TrimSpace(assetID) == "" {
 		return Asset{}, errors.New("media ID generator returned an empty asset ID")
 	}
-	artifact := Artifact{Digest: object.Digest, Size: object.Size, MediaType: certification.MediaType, State: ArtifactReady}
+	artifact := Artifact{Digest: object.Digest, Size: object.Size, MediaType: certification.MediaType, State: ArtifactReady, Metadata: certification.Metadata}
 	asset := Asset{ID: assetID, Name: filepath.Base(absolute), Artifact: artifact}
 	return s.repository.RegisterAsset(ctx, mutation, asset)
 }

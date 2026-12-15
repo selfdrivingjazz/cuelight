@@ -43,12 +43,14 @@ func run(ctx context.Context, args []string, lookup func(string) (string, bool),
 		return runInit(args[1:], stdout, stderr)
 	case len(args) >= 3 && args[0] == "admin" && args[1] == "token" && args[2] == "create":
 		return runAdminToken(ctx, args[3:], lookup, stdout, stderr)
+	case len(args) >= 2 && args[0] == "media" && args[1] == "probe":
+		return runMediaProbe(ctx, args[2:], lookup, stdout, stderr)
 	case args[0] == "updates":
 		return runUpdates(ctx, args[1:], lookup, stdout, stderr)
 	case args[0] == "error-reporting":
 		return errorreport.Command(ctx, args[1:], lookup, "CUELIGHT_CONTROL_", "cuelight-control", stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "cuelight-control: usage: cuelight-control serve | init --dir DIR | admin token create | updates import DIR | error-reporting status|test\n")
+		fmt.Fprintln(stderr, "cuelight-control: usage: cuelight-control serve | init --dir DIR | admin token create | media probe --missing | updates import DIR | error-reporting status|test")
 		return 2
 	}
 }

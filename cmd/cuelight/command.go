@@ -584,7 +584,7 @@ func runMedia(ctx context.Context, args []string, options globalOptions, streams
 		flags := commandFlags("media upload")
 		name := flags.String("name", "", "asset name (defaults to file name)")
 		mediaType := flags.String("media-type", "", "media type (defaults from extension)")
-		key := flags.String("idempotency-key", "", "idempotency key")
+		key := flags.String("idempotency-key", "", "reuse the same key and file to resume an upload")
 		if code := parseCommand(flags, args[1:], streams); code != exitOK {
 			return code
 		}

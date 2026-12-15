@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -102,6 +103,48 @@ func TestClientBlocksHTTPSDowngradeRedirect(t *testing.T) {
 	}
 	if got := downgradeRequests.Load(); got != 0 {
 		t.Fatalf("bearer request reached plain HTTP server %d times", got)
+	}
+}
+
+func TestUploadAssetResumesNonSeekableReaderWithinAdvertisedLimit(t *testing.T) {
+	const content = "0123456789abcdef"
+	var remaining strings.Builder
+	requests := 0
+	server := newAPIServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/uploads":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id":"resumed","length":16,"offset":5,"state":"open","maxChunkBytes":3}`)
+		case r.Method == http.MethodPatch && r.URL.Path == "/uploads/resumed":
+			offset := int64(5 + remaining.Len())
+			if r.Header.Get("Upload-Offset") != strconv.FormatInt(offset, 10) || r.ContentLength < 1 || r.ContentLength > 3 {
+				t.Errorf("append offset %s length %d at byte %d", r.Header.Get("Upload-Offset"), r.ContentLength, offset)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if _, err := io.Copy(&remaining, r.Body); err != nil {
+				t.Errorf("read append: %v", err)
+			}
+			requests++
+			w.Header().Set("Upload-Offset", strconv.Itoa(5+remaining.Len()))
+			w.WriteHeader(http.StatusNoContent)
+		case r.Method == http.MethodPost && r.URL.Path == "/uploads/resumed/complete":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id":"completed"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	api, err := New(server.URL, "", server.Client(), AllowInsecureLoopback())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := struct{ io.Reader }{strings.NewReader(content)}
+	asset, err := api.UploadAsset(context.Background(), "clip.mp4", "video/mp4", int64(len(content)), input, "0123456789abcdef")
+	if err != nil || asset.ID != "completed" || requests != 4 || remaining.String() != content[5:] {
+		t.Fatalf("asset=%+v err=%v appends=%d bytes=%q", asset, err, requests, remaining.String())
 	}
 }
 

@@ -111,10 +111,11 @@ type Node struct {
 }
 
 type Upload struct {
-	ID     string `json:"id"`
-	Length int64  `json:"length"`
-	Offset int64  `json:"offset"`
-	State  string `json:"state"`
+	ID            string `json:"id"`
+	Length        int64  `json:"length"`
+	Offset        int64  `json:"offset"`
+	State         string `json:"state"`
+	MaxChunkBytes int64  `json:"maxChunkBytes,omitempty"`
 }
 
 type Artifact struct {
