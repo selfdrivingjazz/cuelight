@@ -43,16 +43,19 @@ type PolicyRepository interface {
 }
 
 type Event struct {
-	Sequence int64   `json:"sequence"`
-	Type     string  `json:"type"`
-	Key      string  `json:"key,omitempty"`
-	Text     string  `json:"text,omitempty"`
-	X        float64 `json:"x,omitempty"`
-	Y        float64 `json:"y,omitempty"`
-	DeltaX   float64 `json:"deltaX,omitempty"`
-	DeltaY   float64 `json:"deltaY,omitempty"`
-	Button   string  `json:"button,omitempty"`
-	State    string  `json:"state,omitempty"`
+	Sequence  int64   `json:"sequence"`
+	Type      string  `json:"type"`
+	Key       string  `json:"key,omitempty"`
+	Text      string  `json:"text,omitempty"`
+	X         float64 `json:"x"`
+	Y         float64 `json:"y"`
+	Revision  string  `json:"revision,omitempty"`
+	ControlID string  `json:"controlId,omitempty"`
+	Value     any     `json:"value,omitempty"`
+	DeltaX    float64 `json:"deltaX,omitempty"`
+	DeltaY    float64 `json:"deltaY,omitempty"`
+	Button    string  `json:"button,omitempty"`
+	State     string  `json:"state,omitempty"`
 }
 
 type SessionCreated struct {
@@ -73,17 +76,21 @@ type session struct {
 	generation int64
 	// qrHash is the node-issued token the screen currently shows; tokenHashes
 	// holds earlier node-issued tokens and operator-minted links.
-	qrHash        [32]byte
-	tokenHashes   [][32]byte
-	appToken      string
-	appHash       [32]byte
-	showQR        bool
-	expiresAt     time.Time
-	lastSequence  int64
-	events        []Event
-	wake          chan struct{}
-	windowStarted time.Time
-	windowCount   int
+	qrHash            [32]byte
+	tokenHashes       [][32]byte
+	appToken          string
+	appHash           [32]byte
+	showQR            bool
+	expiresAt         time.Time
+	lastSequence      int64
+	events            []Event
+	wake              chan struct{}
+	changed           chan struct{}
+	controls          ControlSnapshot
+	controlGeneration int64
+	controlExpiry     time.Time
+	windowStarted     time.Time
+	windowCount       int
 }
 
 type Service struct {
@@ -157,6 +164,7 @@ func (s *Service) Create(ctx context.Context, nodeID string, generation int64) (
 	if value := s.sessions[existingID]; value != nil && value.generation == since && now.Before(value.expiresAt) {
 		value.tokenHashes = appendBounded(value.tokenHashes, value.qrHash)
 		value.qrHash = fresh.qrHash
+		value.expireControls(now, generation)
 		value.generation, value.showQR, value.expiresAt = generation, policy.ShowQR, fresh.expiresAt
 		// The new presentation polls from the start; earlier input is not its.
 		value.events = []Event{}
@@ -180,7 +188,7 @@ func (s *Service) newSession(nodeID string, generation int64, showQR bool, now t
 	// Sequences start at the creation time in microseconds so they stay
 	// monotonic across session renewals and control-plane restarts; consumers
 	// holding an older cursor keep receiving the new session's events.
-	return &session{id: base64.RawURLEncoding.EncodeToString(idBytes), nodeID: nodeID, generation: generation, qrHash: sha256.Sum256([]byte(token)), showQR: showQR, expiresAt: now.Add(s.TTL), events: []Event{}, wake: make(chan struct{}), windowStarted: now, lastSequence: now.UnixMicro()}, token, nil
+	return &session{id: base64.RawURLEncoding.EncodeToString(idBytes), nodeID: nodeID, generation: generation, qrHash: sha256.Sum256([]byte(token)), showQR: showQR, expiresAt: now.Add(s.TTL), events: []Event{}, wake: make(chan struct{}), changed: make(chan struct{}), windowStarted: now, lastSequence: now.UnixMicro()}, token, nil
 }
 
 // install makes value its node's only session, ending the node's others.
@@ -189,6 +197,7 @@ func (s *Service) install(value *session) {
 	for sessionID, existing := range s.sessions {
 		if existing.nodeID == value.nodeID {
 			close(existing.wake)
+			close(existing.changed)
 			delete(s.sessions, sessionID)
 		}
 	}
@@ -376,9 +385,15 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 	}
 	// Remote input must have stayed on since the session's generation; later
 	// reassignments that keep it on leave the session usable.
-	policy, _, err := s.Policies.RemotePolicy(ctx, value.nodeID, value.generation)
+	policy, current, err := s.Policies.RemotePolicy(ctx, value.nodeID, value.generation)
 	if err != nil || !policy.Enabled {
 		return ErrDisabled
+	}
+	value.expireControls(now, current)
+	if event.Type == "control" {
+		if err := value.validateControl(event); err != nil {
+			return err
+		}
 	}
 	if now.Sub(value.windowStarted) >= time.Minute {
 		value.windowStarted, value.windowCount = now, 0
@@ -449,10 +464,14 @@ const (
 )
 
 func validateEvent(event Event) error {
-	if event.Sequence <= 0 {
+	if event.Sequence <= 0 || event.Type != "control" && (event.Revision != "" || event.ControlID != "" || event.Value != nil) {
 		return ErrInvalid
 	}
 	switch event.Type {
+	case "control":
+		if !revisionID.MatchString(event.Revision) || !identifier.MatchString(event.ControlID) || event.Key != "" || event.Text != "" || event.State != "" || event.Button != "" || event.X != 0 || event.Y != 0 || event.DeltaX != 0 || event.DeltaY != 0 {
+			return ErrInvalid
+		}
 	case "key":
 		switch event.Key {
 		case "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Enter", "Escape", "Backspace", "Tab", "VolumeUp", "VolumeDown", "Mute", "ChannelUp", "ChannelDown", "Guide", "Info",

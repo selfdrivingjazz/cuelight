@@ -1,0 +1,23 @@
+* { box-sizing: border-box; }
+body { margin: 0; background: #060714; color: #f9eed1; font: 500 1.65vmin/1.32 system-ui,sans-serif; }
+main { position: absolute; inset: 0; margin: auto; width: min(100vw,177.78vh); height: min(56.25vw,100vh); overflow: hidden; container-type: size; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+header, section { position: absolute; width: 100%; display: flex; padding: 0 4.6%; align-items: center; }
+header { top: 0; height: 14%; background: linear-gradient(#060617e6,transparent); gap: 2.3cqw; text-shadow: 0 2px #130e23; }
+.mark, .floor { letter-spacing: .18em; text-transform: uppercase; font-size: 1.2cqw; font-weight: 760; color: #fdc076; }
+.mark { margin-right: auto; display: flex; align-items: center; gap: 1.1cqw; }
+.mark svg { width: 2cqw; fill: currentColor; }
+.bag { font-size: 1.48cqw; font-weight: 600; }
+.life { display: flex; gap: .44cqw; }
+.life svg { width: 1.9cqw; fill: #ff645c; filter: drop-shadow(0 3px #691743); }
+.life .lost { fill: #473353; }
+section { bottom: 0; height: 35%; justify-content: space-between; padding-bottom: 1.1%; background: linear-gradient(transparent,#0c0a1bf5 26%,#090919); }
+article { width: 55%; }
+h1 { font: 600 4.5cqw/1.02 Georgia,serif; letter-spacing: -.045em; margin: .62cqw 0 .9cqw; }
+p { color: #d6cce5; font-size: 1.75cqw; margin: 0; max-width: 45cqw; text-wrap: pretty; }
+nav { display: grid; gap: .68cqw; width: 39%; }
+button { background: #17172ef0; color: #f2e9de; text-align: left; border: .12cqw solid #4d4562; border-radius: .48cqw; display: flex; align-items: center; gap: 1.1cqw; padding: .76cqw 1.12cqw; font: 620 1.55cqw/1.22 system-ui,sans-serif; cursor: pointer; }
+button b { color: #9992b0; font: 600 1.4cqw monospace; }
+button.active, button:focus-visible { color: #211332; background: #ffca79; border-color: #ffe6a0; box-shadow: 0 .22cqw #b65f44; }
+button.active b { color: #8a4237; }
+.cursor { position: absolute; width: 1.5cqw; height: 1.5cqw; border-radius: 50%; box-shadow: 0 0 0 .15cqw #24122a,0 0 1.4cqw #7effed; background: white; transform: translate(-50%,-50%); pointer-events: none; }

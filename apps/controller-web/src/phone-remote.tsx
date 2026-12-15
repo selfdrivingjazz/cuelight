@@ -1,9 +1,15 @@
 import * as React from "react";
 import { useParams } from "@tanstack/react-router";
+import type { components } from "@cuelight/api-client";
+import "./phone-controls.css";
+
+type Snapshot = components["schemas"]["ControlSnapshot"];
+type Widget = components["schemas"]["ControlWidget"];
 
 export type RemoteButton = "left" | "right" | "middle";
 export type RemoteEventInput =
   | { type: "key"; key: string }
+  | { type: "control"; revision: string; controlId: string; value: string | number | boolean }
   | { type: "text"; text: string }
   | { type: "pointer"; x: number; y: number; state: "move" | "down" | "up" | "click"; button?: RemoteButton }
   | { type: "wheel"; deltaX: number; deltaY: number };
@@ -60,7 +66,8 @@ export function useRemoteSender(sessionId: string, token: string, onStatus: (sta
             credentials: "omit",
             cache: "no-store",
           });
-          statusRef.current(await remotePostStatus(response));
+          // Stale room taps are harmless; the controls poll delivers the replacement.
+          if (response.status !== 412) statusRef.current(await remotePostStatus(response));
         } catch {
           statusRef.current({ state: "error" });
         }
@@ -241,15 +248,76 @@ export function RemoteKeyboard({ send }: { send: (event: RemoteEventInput) => vo
   </div>;
 }
 
-/** Unauthenticated phone remote: the session token travels in the URL hash and never reaches the server logs. */
+function useControls(sessionId: string, token: string, setStatus: (status: RemoteStatus) => void) {
+  const [snapshot, set] = React.useState<Snapshot>();
+  React.useEffect(() => {
+    if (!token) return;
+    const abort = new AbortController();
+    let revision = "";
+    let retry: number | undefined;
+    async function poll() {
+      while (!abort.signal.aborted) {
+        try {
+          const response = await fetch(`/api/v1/remote/sessions/${encodeURIComponent(sessionId)}/controls?after=${encodeURIComponent(revision)}&waitSeconds=20`, {
+            headers: { Authorization: `Bearer ${token}` }, credentials: "omit", cache: "no-store", signal: abort.signal,
+          });
+          if (!response.ok) {
+            const status = await remotePostStatus(response);
+            if (status.state === "ended") { set(undefined); setStatus(status); return; }
+            throw new Error("Controls unavailable");
+          }
+          const next = await response.json() as Snapshot;
+          if (abort.signal.aborted) return;
+          setStatus({ state: "ready" });
+          if (revision !== next.revision) {
+            revision = next.revision;
+            set(next);
+          }
+        } catch {
+          if (abort.signal.aborted) return;
+          setStatus({ state: "error" });
+          retry = window.setTimeout(poll, 2000);
+          return;
+        }
+      }
+    }
+    void poll();
+    return () => { abort.abort(); window.clearTimeout(retry); };
+  }, [sessionId, token, setStatus]);
+  return snapshot;
+}
+
+function Control({ widget: w, emit }: { widget: Widget; emit: (value: string | number | boolean) => void }) {
+  const [range, setRange] = React.useState(Number(w.value));
+  switch (w.type) {
+    case "button": return <button type="button" onClick={() => emit(true)}>{w.label}</button>;
+    case "choice": return <fieldset><legend>{w.label}</legend>{w.options!.map((option, index) =>
+      <button key={option.id} type="button" onClick={() => emit(option.id)}><span aria-hidden="true">{index + 1}</span>{option.label}</button>)}</fieldset>;
+    case "toggle": return <label>{w.label}<input type="checkbox" role="switch" defaultChecked={Boolean(w.value)} onChange={e => emit(e.currentTarget.checked)} /></label>;
+    case "select": return <label>{w.label}<select defaultValue={String(w.value)} onChange={e => emit(e.currentTarget.value)}>
+      {w.options!.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
+    </select></label>;
+    case "range": return <label>{w.label}<output>{range}</output><input type="range" min={w.min} max={w.max} step={w.step} value={range}
+      onChange={e => { const value = e.currentTarget.valueAsNumber; setRange(value); emit(value); }} /></label>;
+    case "text": return <form onSubmit={e => { e.preventDefault(); emit(String(new FormData(e.currentTarget).get("text"))); }}>
+      <label>{w.label}<input name="text" autoComplete="off" defaultValue={String(w.value)} maxLength={w.maxLength} /></label><button type="submit">Send</button>
+    </form>;
+  }
+}
+
+/** The session token travels in the URL hash and never reaches the server logs. */
 export function RemoteControlPage() {
   const { sessionId = "" } = useParams({ strict: false });
   const token = React.useMemo(() => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "", []);
   const dialTimer = React.useRef<number | undefined>(undefined);
   const [dial, setDial] = React.useState("");
-  const [mode, setMode] = React.useState<"remote" | "trackpad">("remote");
+  const [selected, setMode] = React.useState<"remote" | "trackpad" | "app">();
   const [status, setStatus] = React.useState<RemoteStatus>(token ? { state: "ready" } : { state: "ended" });
   const sendEvent = useRemoteSender(sessionId, token, setStatus);
+  const snapshot = useControls(sessionId, status.state === "ended" ? "" : token, setStatus);
+  const controls = snapshot?.controls;
+  const mode = selected === "trackpad" ? "trackpad" : controls && selected !== "remote" ? "app" : "remote";
+  React.useEffect(() => { if (!controls) setMode(current => current === "trackpad" ? current : undefined); }, [!!controls]);
   const send = (key: string) => sendEvent({ type: "key", key });
   React.useEffect(() => () => { if (dialTimer.current) window.clearTimeout(dialTimer.current); }, []);
   const pushDigit = (digit: number) => {
@@ -267,10 +335,17 @@ export function RemoteControlPage() {
       <header className="remote-top"><div><p>Cuelight</p><h1>Remote</h1></div><span className={`remote-status ${status.state}`}>{status.state === "ready" ? "Connected" : status.state === "ended" ? "Disconnected" : "Connection error"}</span></header>
       {status.state === "ended" && <p role="alert" className="remote-ended">This remote is no longer active — scan the code on the screen again.{status.detail && <small>{status.detail}</small>}</p>}
       <div className="remote-modes" role="tablist" aria-label="Remote mode">
+        {controls && <button role="tab" type="button" aria-selected={mode === "app"} className={`remote-button${mode === "app" ? " active" : ""}`} onClick={() => setMode("app")}>App</button>}
         <button role="tab" type="button" aria-selected={mode === "remote"} className={`remote-button${mode === "remote" ? " active" : ""}`} onClick={() => setMode("remote")}>Remote</button>
         <button role="tab" type="button" aria-selected={mode === "trackpad"} className={`remote-button${mode === "trackpad" ? " active" : ""}`} onClick={() => setMode("trackpad")}>Trackpad</button>
       </div>
-      {mode === "trackpad" ? <><Trackpad send={sendEvent} /><RemoteKeyboard send={sendEvent} /></> : <>
+      {mode === "app" && controls && snapshot ? <>
+        <section className="phone-controls" aria-label={controls.title} key={snapshot.revision}>
+          <header aria-live="polite"><h2>{controls.title}</h2>{controls.status && <p>{controls.status}</p>}</header>
+          {controls.widgets.map(widget => <Control key={widget.id} widget={widget} emit={value => sendEvent({ type: "control", controlId: widget.id, revision: snapshot.revision, value })} />)}
+        </section>
+        <div className="remote-actions">{button("CH DOWN", "ChannelDown")}{button("Guide", "Guide")}{button("CH UP", "ChannelUp")}</div>
+      </> : mode === "trackpad" ? <><Trackpad send={sendEvent} /><RemoteKeyboard send={sendEvent} /></> : <>
       <div className="remote-rockers">
         <div className="remote-rocker">{button("CH UP", "ChannelUp")}<span>CH</span>{button("CH DOWN", "ChannelDown")}</div>
         <div className="remote-rocker">{button("VOL UP", "VolumeUp")}<span>VOL</span>{button("VOL DOWN", "VolumeDown")}</div>

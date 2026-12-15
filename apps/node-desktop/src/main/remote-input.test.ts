@@ -29,10 +29,9 @@ test("positive wheel deltaY scrolls content down using Chromium's inverted sign 
   expect(mapRemoteEvent({ type: "wheel", deltaX: 0, deltaY: 0 }, size, cursor)).toEqual([]);
 });
 
-test("text becomes char events with newlines sent as Return", () => {
-  expect(mapRemoteEvent({ type: "text", text: "a \n" }, size, { x: 0, y: 0 })).toEqual([
-    { kind: "key", type: "char", keyCode: "a" },
-    { kind: "key", type: "char", keyCode: " " },
+test("Unicode text is inserted intact with CRLF sent as one Return", () => {
+  expect(mapRemoteEvent({ type: "text", text: "café 水星\r\n" }, size, { x: 0, y: 0 })).toEqual([
+    { kind: "text", text: "café 水星" },
     { kind: "key", type: "keyDown", keyCode: "Return" },
     { kind: "key", type: "char", keyCode: "\r" },
     { kind: "key", type: "keyUp", keyCode: "Return" },

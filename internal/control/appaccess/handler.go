@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -59,6 +60,7 @@ func withAPIURL(token Token, r *http.Request) Token {
 
 type RemoteSessions interface {
 	AppSession(ctx context.Context, nodeID string) (remote.SessionCreated, error)
+	SetControls(ctx context.Context, nodeID string, generation int64, next remote.ControlSnapshot) error
 	Poll(ctx context.Context, nodeID, id string, after int64, wait time.Duration) (remote.EventPage, error)
 }
 
@@ -94,7 +96,7 @@ type remoteEventPage struct {
 // MaxRemoteWait bounds a remote event long poll.
 const MaxRemoteWait = 25 * time.Second
 
-// NewAppHandler serves the read-only /app API for pages holding an app token.
+// NewAppHandler serves the /app API for pages holding an app token.
 // Every response allows any origin; credentials are bearer tokens only.
 func NewAppHandler(deps AppDependencies) http.Handler {
 	h := appHandler{deps}
@@ -109,6 +111,7 @@ func NewAppHandler(deps AppDependencies) http.Handler {
 	mux.HandleFunc("GET /app/playlists", h.authorized(false, h.playlists))
 	mux.HandleFunc("GET /app/playlists/{playlistId}", h.authorized(false, h.playlist))
 	mux.HandleFunc("GET /app/remote/events", h.authorized(false, h.remoteEvents))
+	mux.HandleFunc("POST /app/remote/controls", h.authorized(false, h.setControls))
 	mux.HandleFunc("POST /app/token:renew", h.authorized(false, h.renew))
 	return WithCORS(mux)
 }
@@ -213,6 +216,34 @@ func (h appHandler) remote(ctx context.Context, nodeID string) *AppRemote {
 	return &AppRemote{URL: session.RemoteURL, ShowQR: session.ShowQR, ExpiresAt: session.ExpiresAt}
 }
 
+func (h appHandler) setControls(w http.ResponseWriter, r *http.Request, grant Grant) {
+	// A missing controls field is invalid; only an explicit null clears.
+	next := remote.ControlSnapshot{Controls: &remote.ControlSet{}}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&next) != nil || decoder.Decode(new(any)) != io.EOF {
+		writeError(w, ErrInvalid)
+		return
+	}
+	if h.deps.Remote == nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	err := h.deps.Remote.SetControls(r.Context(), grant.NodeID, grant.Generation, next)
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, remote.ErrInvalid):
+		writeError(w, ErrInvalid)
+	case errors.Is(err, remote.ErrStale):
+		writeProblem(w, http.StatusPreconditionFailed, err)
+	case errors.Is(err, remote.ErrDisabled), errors.Is(err, remote.ErrSessionMissing):
+		writeProblem(w, http.StatusConflict, remote.ErrDisabled)
+	default:
+		writeError(w, err)
+	}
+}
+
 func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant Grant) {
 	query := r.URL.Query()
 	after, err := strconv.ParseInt(defaultValue(query.Get("after"), "0"), 10, 64)
@@ -252,6 +283,18 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 			timer.Stop()
 			return
 		case <-timer.C:
+		}
+	}
+	// A poll begun by the previous app must not receive the next app's input.
+	if wait > 0 {
+		current, err := h.deps.Service.Authenticate(r.Context(), r.Header.Get("Authorization")[7:])
+		if err != nil {
+			writeError(w, err)
+			return
+		}
+		if current.Generation != grant.Generation {
+			writeError(w, ErrUnauthorized)
+			return
 		}
 	}
 	response.Remote = h.remote(r.Context(), grant.NodeID)

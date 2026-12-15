@@ -1,7 +1,7 @@
 // Package appaccess lets web media items with app access ("Cuelight apps")
 // read the media library and the screen's remote input. A node presenting such
 // an item mints an app token for it; the page receives the token in its URL
-// fragment and calls the read-only /app API with it.
+// fragment and calls the /app API with it.
 package appaccess
 
 import (
@@ -27,10 +27,11 @@ const DefaultTTL = 24 * time.Hour
 
 // Grant is what an app token authorizes: one node showing one media item.
 type Grant struct {
-	NodeID    string
-	NodeName  string
-	MediaID   string
-	ExpiresAt time.Time
+	NodeID     string
+	NodeName   string
+	Generation int64
+	MediaID    string
+	ExpiresAt  time.Time
 }
 
 // Token is a freshly minted bearer token; only its hash is stored. APIURL is

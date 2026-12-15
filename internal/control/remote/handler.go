@@ -3,6 +3,7 @@ package remote
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -62,6 +63,25 @@ func NewHandler(service *Service, identity Identity) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, page)
 	})
+	mux.HandleFunc("GET /remote/sessions/{sessionId}/controls", func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			writeRemoteError(w, ErrUnauthorized)
+			return
+		}
+		query := r.URL.Query()
+		seconds, err := strconv.Atoi(defaultValue(query.Get("waitSeconds"), "0"))
+		if err != nil || seconds < 0 || seconds > 25 {
+			writeRemoteError(w, ErrInvalid)
+			return
+		}
+		page, err := service.ReadControls(r.Context(), r.PathValue("sessionId"), token, query.Get("after"), time.Duration(seconds)*time.Second)
+		if err != nil {
+			writeRemoteError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, page)
+	})
 	mux.HandleFunc("POST /remote/sessions/{sessionId}/events", func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 		if token == "" {
@@ -86,7 +106,7 @@ func decode(w http.ResponseWriter, r *http.Request, target any) error {
 	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	decoder := json.NewDecoder(r.Body)
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
+	if err := decoder.Decode(target); err != nil || decoder.Decode(new(any)) != io.EOF {
 		return ErrInvalid
 	}
 	return nil
@@ -108,6 +128,8 @@ func writeRemoteError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case errors.Is(err, ErrDisabled):
 		status = http.StatusForbidden
+	case errors.Is(err, ErrStale):
+		status = http.StatusPreconditionFailed
 	case errors.Is(err, ErrRateLimited):
 		status = http.StatusTooManyRequests
 	}

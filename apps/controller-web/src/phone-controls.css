@@ -1,0 +1,18 @@
+.remote-shell .remote-modes { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.remote-shell .remote-body { max-width: 100%; }
+.phone-controls { display: grid; gap: 18px; min-width: 0; margin: 8px 0 auto; overflow-wrap: anywhere; color-scheme: dark; }
+.phone-controls h2 { margin: 0; font-size: 1.6rem; line-height: 1.1; color: #f5f9ff; letter-spacing: -.035em; }
+.phone-controls p { white-space: pre-line; margin: 12px 0 4px; line-height: 1.65; font-size: 1rem; color: #92ffdf; }
+.phone-controls fieldset { display: grid; gap: 10px; min-width: 0; padding: 0; margin: 0; border: none; }
+.phone-controls legend { color: #b6cbe2; font-size: .95rem; margin-bottom: 12px; }
+.phone-controls button, .phone-controls select, .phone-controls input:not([type=checkbox]) {
+  min-width: 0; width: 100%; padding: 12px; border: 1px solid #375879; color: #eef8ff; background: #162c47; border-radius: 14px; font: inherit;
+}
+.phone-controls button { display: flex; gap: 12px; align-items: center; min-height: 58px; font-weight: 650; font-size: 1.05rem; text-align: left; line-height: 1.25; }
+.phone-controls button span { flex: 0 0 28px; text-align: center; line-height: 28px; border-radius: 9px; background: #0a2033; color: #92ffdf; font-size: .9rem; }
+.phone-controls button:active { background: #275477; border-color: #92ffdf; }
+.phone-controls label { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.phone-controls input { accent-color: #92ffdf; }
+.phone-controls input[type=checkbox] { width: 26px; height: 26px; }
+.phone-controls form { display: grid; gap: 8px; grid-template-columns: minmax(0, 1fr) auto; align-items: end; }
+.phone-controls form button { min-height: 46px; }

@@ -257,7 +257,7 @@ existing fragment. If minting fails the presentation fails. Tokens stop working 
 the node is reassigned, revoked, or unregistered; the page renews with
 `POST /api/v1/app/token:renew`.
 
-The page calls the read-only `/api/v1/app/*` endpoints with `Authorization: Bearer
+The page calls the `/api/v1/app/*` endpoints with `Authorization: Bearer
 <token>` (CORS `*`, no cookies): `app/context`, `app/media` (+ `/{id}`, `/content`,
 `/thumbnail`; the last two also accept `?access_token=`), `app/playlists`, and
 `app/remote/events` (long-poll the phone remote's events). Nodes don't inject native
@@ -267,6 +267,38 @@ operator token with `media_read` (plus `media_write` to create its web media ite
 
 Cuelight Cable, the cable-TV guide, now lives in `projects/cuelight-cable` as an
 example app built on this contract.
+
+### Custom phone controls
+
+Serve `games/dungeon/` as a static HTTPS site on **its own origin**. Add its URL as web
+media, turn on **Cuelight app** and assign it with **Allow remote control**. On the
+screen's **Remote** tab, open the phone link. *The Bell Below* puts each room's choices,
+health and inventory on the phone. You can also play with arrow keys and Enter, number
+keys or a pointer. In Cable, tune a web programme with the same URL; the guide keeps
+its app token and proxies just the tuned frame's controls. **Guide** exits the game.
+
+Use `games/dungeon/sdk/controlset.js` as an ES module in your own app:
+
+```js
+import { connect } from "./sdk/controlset.js";
+const phone = connect({ onControl(id, value) { if (id === "door") enter(value); } });
+phone.set({ version: 1, title: "Crossroads", status: "HP 4 / 4", widgets: [
+  { type: "choice", id: "door", label: "Which way?", options: [
+    { id: "east", label: "Library" }, { id: "west", label: "Tower" }
+  ] }
+] });
+```
+
+Call `set` with a complete replacement whenever state changes, `set(null)` to hide it,
+and `close()` when finished. The optional `onInput(event)` receives TV, text, pointer and
+wheel events. Direct apps can use `onRemote(remote)` to draw a QR for `remote.url` when
+`remote?.showQr` is true. Keep that phone link private.
+
+The SDK renews the app token and registers controls at `POST /api/v1/app/remote/controls`.
+The phone reads them with its session bearer at `GET /api/v1/remote/sessions/{sessionId}/controls`.
+Actions use the usual event endpoint with type `control`, current `revision`, `controlId`
+and a typed `value`. Controls expire after 65 seconds without renewal. The OpenAPI
+`ControlWidget` schema lists button, choice, range, select, toggle and text fields.
 
 ## Compositions and temporary zones
 
@@ -443,9 +475,10 @@ The screen wake lock is used where the browser supports it.
 | app-access `web` | iframe with `#cuelight-token=…`; the page handles remote events itself |
 | `composition` | Persistent clipped layers with independent expiring text, media, and web placements |
 
-Remote input: media keys (Enter/Space, volume, mute) control playback. A plain
-browser can't send input into a cross-origin iframe, so `web` presentations ignore
-remote events unless the Android WebView shell (`window.CuelightAndroid`) is present.
+Remote input: media keys (Enter/Space, volume, mute) control playback. The Android
+WebView shell injects native input. Plain browsers send `cuelight:input` messages
+only to the assigned web origin; use the SDK's `onInput` callback to receive them.
+Browsers cannot inject input into an arbitrary cross-origin page.
 The build targets ES2019 with ES modules, which means Chromium 61+ or Safari 11+
 (roughly Tizen 5+/2019 and webOS 5+/2020 TVs).
 
