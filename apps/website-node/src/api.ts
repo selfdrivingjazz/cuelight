@@ -90,8 +90,8 @@ export class BrowserNodeApi {
     return this.json<AppToken>("POST", "/player/app-tokens", token, { mediaId });
   }
 
-  mediaToken(credential: string, previous: string): Promise<{ token: string; expiresInSeconds: number }> {
-    return this.json("POST", "/media-tokens", credential, previous ? { token: previous } : {});
+  mediaToken(credential: string): Promise<{ token: string; expiresInSeconds: number }> {
+    return this.json("POST", "/media-tokens", credential, {});
   }
 
   /** Media elements cannot send headers. Use the page's media-only token. */

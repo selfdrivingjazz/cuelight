@@ -8,6 +8,7 @@ import type { Overlay } from "./placements";
 import { isWebItem, nextScheduleChange, scheduledItem } from "./presentation";
 import type { CompositionView, ContentView, LayerView, MediaItem, Presentation, ScheduleItem } from "./presentation";
 import { LocalCredentialStorage } from "./storage";
+import { setVideoSource } from "./video-source";
 import type { ClaimStarted, RemoteEvent, RemoteSession } from "./types";
 
 type Report = (render: RenderState) => void;
@@ -222,6 +223,7 @@ function LayerContent({ content, title, decorative, covered, onSoundBlocked, onE
 
 function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { content: Extract<ContentView, { kind: "media" }>; style: CSSProperties; covered: boolean; onSoundBlocked: (blocked: boolean) => void; onError?: (message: string) => void }) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  useLayoutEffect(() => ref.current ? setVideoSource(ref.current, content.url) : undefined, [content.url]);
   const wasCovered = useRef(covered);
   const wantSound = !content.muted && !covered;
 
@@ -245,7 +247,6 @@ function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { cont
       ref={ref}
       className="layer-fill"
       style={style}
-      src={content.url}
       autoPlay
       loop
       muted={!wantSound}
@@ -255,7 +256,7 @@ function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { cont
       data-want-sound={wantSound ? "true" : undefined}
       onCanPlay={(event) => {
         const video = event.currentTarget;
-        if (!video.paused) return;
+        if (!video.paused || !video.autoplay) return;
         video.play().catch(() => {
           // Autoplay with sound is commonly blocked until a gesture: play muted.
           video.muted = true;
@@ -285,6 +286,7 @@ function ScheduleView({ items, report, videoRef, onSoundBlocked }: { items: Sche
 }
 
 function MediaView({ item, report, videoRef, onSoundBlocked }: { item: MediaItem; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
+  useLayoutEffect(() => videoRef.current ? setVideoSource(videoRef.current, item.url) : undefined, [videoRef, item.url]);
   const style = mediaStyle(item);
   const failed = (message: string) => report({ state: "off_air", itemId: item.id, error: message });
   if (item.element === "image") {
@@ -300,7 +302,6 @@ function MediaView({ item, report, videoRef, onSoundBlocked }: { item: MediaItem
         element.volume = Math.max(0, Math.min(1, item.volume / 100));
         element.dataset.wantSound = item.muted ? "false" : "true";
       }}
-      src={item.url}
       autoPlay
       muted={item.muted}
       loop={item.loop}
@@ -308,7 +309,7 @@ function MediaView({ item, report, videoRef, onSoundBlocked }: { item: MediaItem
       preload="auto"
       onCanPlay={(event) => {
         const video = event.currentTarget;
-        if (!video.paused) return;
+        if (!video.paused || !video.autoplay) return;
         video.play().catch(() => {
           // Autoplay with sound is commonly blocked until a gesture: play muted.
           video.muted = true;

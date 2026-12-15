@@ -6,7 +6,7 @@ import { MediaLease } from "./media-lease";
 import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
 import type { CredentialStorage } from "./storage";
-import type { Assignment, BrowserCredential, ClaimStarted, ContentState, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
+import type { Assignment, BrowserCredential, ClaimStarted, ContentState, ReleaseEnvelope, RemoteEvent, RemoteSession, SoftwareTarget } from "./types";
 
 export type NodeView =
   | { phase: "starting" }
@@ -182,7 +182,7 @@ export class BrowserNodeController {
           : { type: "Rendering", status: false, reason: presentation.kind === "unsupported" ? "UnsupportedPresentation" : "PlaybackFailed", message: presentation.kind === "unsupported" ? presentation.reason : render.error }],
       });
     } catch (error) {
-      if (isUnauthorized(error)) this.unpair();
+      if (isUnauthorized(error) && this.credential === credential) this.unpair();
     }
   }
 
@@ -245,7 +245,7 @@ export class BrowserNodeController {
     }
     let etag = "";
     const media = new MediaLease(this.api, this.now, this.monotonicNow);
-    let usesMedia = false;
+    let mediaRelease: ReleaseEnvelope | null = null;
     let failures = 0;
     let capabilitiesSent = false;
     while (!signal.aborted && this.credential) {
@@ -256,10 +256,14 @@ export class BrowserNodeController {
           await this.api.putCapabilities(token, { ...capabilities(), ...this.software() });
           capabilitiesSent = true;
         }
-        if (usesMedia && media.due && await media.ensure(token)) {
-          // A long outage outlived the lease. Resolve the current assignment
-          // again and update overlays without moving their expiry deadlines.
-          etag = "";
+        if (mediaRelease && await media.ensure(token)) {
+          // Refresh the mounted sources directly, without a release refetch,
+          // remote restart or change to placement expiry deadlines.
+          if (signal.aborted) return;
+          const view = this.snapshotValue.view;
+          if (view.phase === "presenting") {
+            this.update({ view: { ...view, presentation: toPresentation(mediaRelease, media.url) } });
+          }
           this.placements?.board.refreshMediaUrls(media.url);
           this.refreshOverlays();
         }
@@ -268,7 +272,7 @@ export class BrowserNodeController {
         if (this.snapshotValue.offline) this.update({ offline: false });
         if ("unassigned" in poll) {
           etag = "";
-          usesMedia = false;
+          mediaRelease = null;
           this.stopRemote();
           this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
@@ -279,7 +283,7 @@ export class BrowserNodeController {
         this.installSoftware(poll.assignment.software);
         if (!poll.assignment.releaseId) {
           // Software-only: nothing to present, but keep long-polling on its ETag.
-          usesMedia = false;
+          mediaRelease = null;
           etag = poll.etag;
           this.stopRemote();
           this.stopPlacements();
@@ -287,8 +291,8 @@ export class BrowserNodeController {
           continue;
         }
         const release = await this.api.release(token, poll.assignment.releaseId);
-        usesMedia = release.payload.presentation.kind !== "web";
-        if (usesMedia) await media.ensure(token);
+        const needsMedia = release.payload.presentation.kind !== "web";
+        if (needsMedia) await media.ensure(token);
         let presentation = toPresentation(release, media.url);
         if (presentation.kind === "web" && presentation.appAccess && presentation.mediaId) {
           try {
@@ -301,6 +305,7 @@ export class BrowserNodeController {
           }
         }
         etag = poll.etag;
+        mediaRelease = needsMedia ? release : null;
         this.syncPlacements(poll.assignment, presentation, media.url);
         this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation } });
         this.syncRemote(poll.assignment, presentation.kind === "web" && presentation.appAccess);
@@ -407,7 +412,7 @@ export class BrowserNodeController {
     const now = this.monotonicNow();
     const overlays = state.board.active(now);
     const shown = this.snapshotValue.overlays;
-    if (overlays.length !== shown.length || overlays.some((overlay, index) => overlay.id !== shown[index]!.id)) this.update({ overlays });
+    if (overlays.length !== shown.length || overlays.some((overlay, index) => overlay.id !== shown[index]!.id || overlay.content !== shown[index]!.content)) this.update({ overlays });
     const next = state.board.nextDeadline();
     // Capped so a long wait still converges if the timer is delayed or throttled.
     if (next !== null) this.overlayTimer = setTimeout(() => this.refreshOverlays(), Math.min(Math.max(next - now, 0), 60000));

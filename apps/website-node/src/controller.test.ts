@@ -330,8 +330,8 @@ describe("BrowserNodeController", () => {
     }
   });
 
-  it("keeps composition sources mounted through credential and lease renewal, even for a late placement", async () => {
-    let now = Date.parse("2026-10-03T12:00:00Z");
+  it("rotates composition URLs on early parent renewal, including current and late placements", async () => {
+    let now = Date.parse(credential.renewAfter) - 1000;
     let assignments = 0;
     let placements = 0;
     let continueAssignment!: (response: Response) => void;
@@ -349,6 +349,10 @@ describe("BrowserNodeController", () => {
       },
       "GET /player/releases/release-1": () => json(200, compositionRelease),
       "POST /credentials:renew": () => json(200, { ...credential, token: "tok-2", renewAfter: "2026-12-01T00:00:00Z" }),
+      "POST /media-tokens": (init) => json(200, {
+        token: (init.headers as Record<string, string>).authorization === "Bearer tok-1" ? "cm1.page" : "cm1.fresh",
+        expiresInSeconds: 7200,
+      }),
       "GET /player/placements": (init) => {
         placements += 1;
         if (placements === 1) return json(200, snapshot("cached", "1"));
@@ -364,18 +368,25 @@ describe("BrowserNodeController", () => {
       const view = controller.snapshot.view;
       if (view.phase !== "presenting" || view.presentation.kind !== "composition") throw new Error("not presenting");
       const overlay = controller.snapshot.overlays[0]!;
-      now = Date.parse("2026-10-20T12:00:00Z");
+      expect(overlay.content).toMatchObject({ url: expect.stringContaining("access_token=cm1.page") });
+      now += 1000;
       continueAssignment(json(304));
       await vi.waitFor(() => expect(assignments).toBe(3));
       expect(calls.filter((call) => call.key === "POST /media-tokens")[1]).toMatchObject({
-        auth: "Bearer tok-2", body: JSON.stringify({ token: "cm1.page" }),
+        auth: "Bearer tok-2", body: "{}",
       });
-      expect(controller.snapshot.view).toBe(view);
-      expect(controller.snapshot.overlays[0]).toBe(overlay);
+      expect(calls.filter((call) => call.key === "GET /player/releases/release-1")).toHaveLength(1);
+      const current = controller.snapshot.view;
+      if (current.phase !== "presenting" || current.presentation.kind !== "composition") throw new Error("lost presentation");
+      expect(current.assignment).toBe(view.assignment);
+      expect(current.presentation.composition.layers[1]!.content).toMatchObject({ url: expect.stringContaining("access_token=cm1.fresh") });
+      expect(controller.snapshot.overlays[0]).toMatchObject({
+        id: overlay.id, deadline: overlay.deadline, content: { url: expect.stringContaining("access_token=cm1.fresh") },
+      });
       const arrived = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.id === "late"));
       latePlacement(json(200, snapshot("late", "2")));
       await arrived;
-      expect(controller.snapshot.overlays[0]!.content).toMatchObject({ url: expect.stringContaining("access_token=cm1.page") });
+      expect(controller.snapshot.overlays[0]!.content).toMatchObject({ url: expect.stringContaining("access_token=cm1.fresh") });
     } finally {
       controller.stop();
     }
