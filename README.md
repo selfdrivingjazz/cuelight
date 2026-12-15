@@ -380,6 +380,37 @@ Skylight change provides `SKYLIGHT_STREAM_EMBED_ORIGINS`; CueLight cannot overri
 those headers. Native desktop web layers are top-level views and do not need an
 iframe grant. Skylight still requires working WebGL on the actual TV/player.
 
+## Media delivery and caching
+
+- **Native players:** `stream` reads through a loopback proxy. A seek requests
+  just the needed byte range; the server seeks directly into the file.
+  `cache_then_play` verifies the signed release's files before playback and
+  reuses local copies by SHA-256. Set `CUELIGHT_PLAYER_CACHE_MAX_BYTES` to a
+  positive byte count per player (default **8 GiB**). Allow room for the
+  current and incoming schedule windows together. The player evicts the
+  oldest unpinned files first, protecting playback, rollback, active
+  placements and in-flight downloads. If the batch cannot fit, the player
+  rejects it rather than evicting live content.
+- **Hosted browsers, smart TVs and Android WebView:** use online playback.
+  Page-scoped media URLs survive routine credential renewal. Each grant
+  expires after two hours without renewal and depends on a valid parent
+  credential and current assignment. There is no persistent offline mode:
+  a disconnected browser cannot check revocation. Use a native player with
+  `cache_then_play` for offline files.
+- **Replacing files:** upload the new bytes and publish the updated selection.
+  Artifact URLs and ETags identify the bytes, not the filename or login.
+  Cable can pass `?v=<SHA-256>` on media content requests; a stale revision
+  returns 404. Private HTTP caches must revalidate before reuse.
+
+For fast MP4 startup and joining in progress, move the `moov` index ahead
+of the video data **before** upload or local registration. This remux copies
+the tracks without re-encoding. Cuelight preserves the submitted bytes.
+
+```sh
+ffmpeg -i source.mp4 -map 0 -c copy -movflags +faststart ready.mp4
+cuelight media upload ready.mp4
+```
+
 ## Browser and smart-TV nodes
 
 Any modern browser can be a node: control serves the `apps/website-node` build embedded
