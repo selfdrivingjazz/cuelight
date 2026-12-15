@@ -21,15 +21,18 @@ func (r credentialOnlyRepository) BrowserCredential(_ context.Context, tokenHash
 	return Credential{}, false, nil
 }
 
-func TestIdentityAcceptsQueryTokenOnlyForArtifactContent(t *testing.T) {
+func TestIdentityRequiresBrowserBearer(t *testing.T) {
 	service := &Service{Repository: credentialOnlyRepository{token: "secret"}, NewID: func() (string, error) { return "id", nil }}
 	cases := []struct {
 		method, target, header string
 		want                   string
 	}{
 		{http.MethodGet, "/player/assignment", "Bearer secret", "node-1"},
-		{http.MethodGet, "/player/artifacts/abc/content?access_token=secret", "", "node-1"},
-		{http.MethodHead, "/player/artifacts/abc/content?access_token=secret", "", "node-1"},
+		{http.MethodGet, "/player/artifacts/abc/content", "Bearer secret", "node-1"},
+		{http.MethodGet, "/player/artifacts/abc/content?access_token=secret", "", ""},
+		{http.MethodHead, "/player/artifacts/abc/content?access_token=secret", "", ""},
+		{http.MethodGet, "/player/artifacts/abc/content?access_token=cm1.page", "", ""},
+		{http.MethodGet, "/player/assignment", "Bearer cm1.page", ""},
 		{http.MethodGet, "/player/assignment?access_token=secret", "", ""},
 		{http.MethodPost, "/player/artifacts/abc/content?access_token=secret", "", ""},
 		{http.MethodGet, "/player/assignment", "Bearer wrong", ""},

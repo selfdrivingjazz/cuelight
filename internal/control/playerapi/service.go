@@ -248,6 +248,31 @@ func (s *Service) HeadArtifact(ctx context.Context, nodeID, digest string) (clie
 	} else if !ok {
 		return client.ArtifactMetadata{}, ErrForbidden
 	}
+	return s.artifactMetadata(ctx, digest)
+}
+
+func (s *Service) requestArtifact(r *http.Request, digest string) (client.ArtifactMetadata, error) {
+	if s.BrowserArtifact == nil {
+		nodeID, err := s.nodeID(r)
+		if err != nil {
+			return client.ArtifactMetadata{}, err
+		}
+		return s.HeadArtifact(r.Context(), nodeID, digest)
+	}
+	if err := canonical.ValidateDigest(digest); err != nil {
+		return client.ArtifactMetadata{}, ErrNotFound
+	}
+	allowed, err := s.BrowserArtifact(r, digest)
+	if err != nil {
+		return client.ArtifactMetadata{}, ErrUnauthorized
+	}
+	if !allowed {
+		return client.ArtifactMetadata{}, ErrForbidden
+	}
+	return s.artifactMetadata(r.Context(), digest)
+}
+
+func (s *Service) artifactMetadata(ctx context.Context, digest string) (client.ArtifactMetadata, error) {
 	stat, err := s.CASReader.Stat(ctx, digest)
 	if err != nil {
 		return client.ArtifactMetadata{}, ErrNotFound

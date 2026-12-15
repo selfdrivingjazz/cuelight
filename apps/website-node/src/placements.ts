@@ -75,7 +75,7 @@ export class PlacementBoard {
     return live;
   }
 
-  /** An expired page lease changes media URLs; routine credential renewal does not. */
+  /** Rotate grants without changing placement identity or expiry. */
   refreshMediaUrls(resolve: (digest: string) => string): void {
     this.overlays = this.overlays.map((overlay) => overlay.content.kind === "media"
       ? { ...overlay, content: { ...overlay.content, url: resolve(overlay.content.id) } }

@@ -17,8 +17,8 @@ tags:
       (browserNodeToken) instead of mTLS. Every /player/* operation (except enroll,
       recover, credential rotation, and screenshots) is also served at
       /browser-node/player/* with browserNodeToken; artifact content additionally
-      accepts access_token on GET and HEAD. Use a short-lived media-only token
-      from /browser-node/media-tokens for media elements, not the node bearer.
+      accepts access_token on GET and HEAD only for media-only grants issued
+      by /browser-node/media-tokens. The node bearer is header-only.
   - name: playlists
     description: Ordered lists of file and web media with per-item durations, assignable to nodes as media-schedule releases.
   - name: compositions
@@ -2007,9 +2007,10 @@ paths:
       security: [{browserNodeToken: []}]
       description: >-
         Issue a page-scoped token for artifact GET/HEAD within the current assignment.
-        Present an active token from the same credential to extend its lease without
-        changing media URLs. An expired or unknown token is replaced. Leases follow
-        authenticated credential rotation but not expiry or revocation.
+        Omit token to mint a fresh secret. Presenting a live token from this
+        credential returns its remaining lifetime without extending it.
+        Grants expire within two hours of issuance or with the parent credential,
+        whichever comes first. Parent rotation or revocation invalidates them.
       requestBody:
         content:
           application/json:

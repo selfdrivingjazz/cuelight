@@ -11,28 +11,37 @@ import (
 
 // LeaseBrowserMedia serializes page creation with credential rotation. Keep
 // at most eight recent pages per credential, including abandoned reloads.
-func (s *Store) LeaseBrowserMedia(ctx context.Context, credentialID string, previous, fresh []byte, now, expires time.Time) (bool, error) {
+func (s *Store) LeaseBrowserMedia(ctx context.Context, id string, previous, fresh []byte, clock func() time.Time, ttl time.Duration) (bool, time.Time, error) {
 	var reused bool
+	var expires time.Time
 	err := s.inTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		var id string
-		err := tx.QueryRowContext(ctx, `SELECT id::text FROM browser_node_credentials
-			WHERE id = $1 AND revoked_at IS NULL AND expires_at > $2 FOR UPDATE`, credentialID, now).Scan(&id)
+		var parentExpires time.Time
+		err := tx.QueryRowContext(ctx, `SELECT expires_at FROM browser_node_credentials
+			WHERE id = $1 AND revoked_at IS NULL FOR UPDATE`, id).Scan(&parentExpires)
 		if errors.Is(err, sql.ErrNoRows) {
 			return webnode.ErrUnauthorized
 		}
 		if err != nil {
 			return wrap("lock browser credential", err)
 		}
+		now := clock()
+		if !parentExpires.After(now) {
+			return webnode.ErrUnauthorized
+		}
 		if previous != nil {
-			result, err := tx.ExecContext(ctx, `UPDATE browser_media_tokens SET expires_at = $4
-				WHERE credential_id = $1 AND token_hash = $2 AND expires_at > $3`, id, previous, now, expires)
-			if err != nil {
-				return wrap("extend browser media token", err)
-			}
-			if n, _ := result.RowsAffected(); n == 1 {
+			err := tx.QueryRowContext(ctx, `SELECT LEAST(expires_at, $4) FROM browser_media_tokens
+				WHERE credential_id = $1 AND token_hash = $2 AND expires_at > $3`, id, previous, now, parentExpires).Scan(&expires)
+			if err == nil {
 				reused = true
 				return nil
 			}
+			if !errors.Is(err, sql.ErrNoRows) {
+				return wrap("read browser media deadline", err)
+			}
+		}
+		expires = now.Add(ttl)
+		if parentExpires.Before(expires) {
+			expires = parentExpires
 		}
 		_, err = tx.ExecContext(ctx, `DELETE FROM browser_media_tokens WHERE credential_id = $1
 			AND (expires_at <= $2 OR token_hash IN (SELECT token_hash FROM browser_media_tokens
@@ -44,20 +53,26 @@ func (s *Store) LeaseBrowserMedia(ctx context.Context, credentialID string, prev
 			VALUES ($1, $2, $3)`, fresh, id, expires)
 		return wrap("create browser media token", err)
 	})
-	return reused, err
+	return reused, expires, err
 }
 
-// BrowserMediaNode checks both deadlines and the parent on every request,
-// including conditional GETs. The player API then checks the artifact closure.
-func (s *Store) BrowserMediaNode(ctx context.Context, hash []byte, now time.Time) (string, error) {
-	var id string
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT c.node_id::text FROM browser_media_tokens m
-		JOIN browser_node_credentials c ON c.id = m.credential_id
-		JOIN nodes n ON n.id = c.node_id
-		WHERE m.token_hash = $1 AND m.expires_at > $2 AND c.expires_at > $2
-		AND c.revoked_at IS NULL AND n.node_class = 'browser' AND n.credential_state = 'active'`, hash, now).Scan(&id)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", webnode.ErrUnauthorized
+// AuthorizeBrowserArtifact is the admission point for each request (including
+// ranges and revalidations). An admitted response may finish; later requests
+// must satisfy the credential and assignment checks in one fresh snapshot.
+func (s *Store) AuthorizeBrowserArtifact(ctx context.Context, hash []byte, mediaGrant bool, digest string, now time.Time) (bool, error) {
+	const principal = ` FROM browser_node_credentials c JOIN nodes n ON n.id = c.node_id `
+	const active = ` AND c.expires_at > $3 AND c.revoked_at IS NULL
+		AND n.node_class = 'browser' AND n.credential_state = 'active'`
+	query := `SELECT ` + artifactClosure + principal + `WHERE c.token_hash = $1` + active
+	if mediaGrant {
+		query = `SELECT ` + artifactClosure + principal + `
+			JOIN browser_media_tokens m ON m.credential_id = c.id
+			WHERE m.token_hash = $1 AND m.expires_at > $3` + active
 	}
-	return id, wrap("authenticate browser media token", err)
+	var allowed bool
+	err := s.q(ctx).QueryRowContext(ctx, query, hash, digest, now).Scan(&allowed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, webnode.ErrUnauthorized
+	}
+	return allowed, wrap("authorize browser artifact", err)
 }

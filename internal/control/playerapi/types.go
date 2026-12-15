@@ -108,6 +108,9 @@ type Service struct {
 	Identity          Identity
 	RevocationChecker RevocationChecker
 	Limits            Limits
+	// BrowserArtifact checks both identity and closure atomically for hosted
+	// players. Native players use mTLS and AuthorizeArtifact.
+	BrowserArtifact func(*http.Request, string) (bool, error)
 }
 
 func (s *Service) configured() error {

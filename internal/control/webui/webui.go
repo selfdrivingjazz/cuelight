@@ -40,6 +40,9 @@ func Handler(app string) http.Handler {
 
 func spaHandler(app string, files fs.FS) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if app == WebsiteNode {
+			w.Header().Set("Referrer-Policy", "no-referrer")
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, http.StatusText(http.StatusMethodNotAllowed), http.StatusMethodNotAllowed)

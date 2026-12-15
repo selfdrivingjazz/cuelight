@@ -1403,7 +1403,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Issue a page-scoped token for artifact GET/HEAD within the current assignment. Present an active token from the same credential to extend its lease without changing media URLs. An expired or unknown token is replaced. Leases follow authenticated credential rotation but not expiry or revocation. */
+        /** @description Issue a page-scoped token for artifact GET/HEAD within the current assignment. Omit token to mint a fresh secret. Presenting a live token from this credential returns its remaining lifetime without extending it. Grants expire within two hours of issuance or with the parent credential, whichever comes first. Parent rotation or revocation invalidates them. */
         post: operations["leaseBrowserNodeMediaToken"];
         delete?: never;
         options?: never;

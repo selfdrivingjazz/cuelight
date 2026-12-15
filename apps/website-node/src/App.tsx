@@ -7,9 +7,10 @@ import type { NodeSnapshot, RenderState } from "./controller";
 import type { Overlay } from "./placements";
 import { isWebItem, nextScheduleChange, scheduledItem } from "./presentation";
 import type { CompositionView, ContentView, LayerView, MediaItem, Presentation, ScheduleItem } from "./presentation";
+import { appScreenURL, useDisplay, type ScreenContext } from "./screen-context";
 import { LocalCredentialStorage } from "./storage";
 import type { ClaimStarted, DisplayMetadata, RemoteEvent, RemoteSession } from "./types";
-import { appScreenURL, useDisplay, type ScreenContext } from "./screen-context";
+import { setVideoSource } from "./video-source";
 
 type Report = (render: RenderState) => void;
 
@@ -227,6 +228,7 @@ function LayerContent({ content, title, decorative, covered, onSoundBlocked, onE
 
 function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { content: Extract<ContentView, { kind: "media" }>; style: CSSProperties; covered: boolean; onSoundBlocked: (blocked: boolean) => void; onError?: (message: string) => void }) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  useLayoutEffect(() => ref.current ? setVideoSource(ref.current, content.url) : undefined, [content.url]);
   const wasCovered = useRef(covered);
   const wantSound = !content.muted && !covered;
 
@@ -250,7 +252,6 @@ function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { cont
       ref={ref}
       className="layer-fill"
       style={style}
-      src={content.url}
       autoPlay
       loop
       muted={!wantSound}
@@ -260,7 +261,7 @@ function LayerVideo({ content, style, covered, onSoundBlocked, onError }: { cont
       data-want-sound={wantSound ? "true" : undefined}
       onCanPlay={(event) => {
         const video = event.currentTarget;
-        if (!video.paused) return;
+        if (!video.paused || !video.autoplay) return;
         video.play().catch(() => {
           // Autoplay with sound is commonly blocked until a gesture: play muted.
           video.muted = true;
@@ -299,6 +300,7 @@ function GalleryCredit({ display }: { display: DisplayMetadata }) {
 }
 
 function MediaView({ item, gallery, report, videoRef, onSoundBlocked }: { item: MediaItem; gallery: boolean; report: Report; videoRef: React.MutableRefObject<HTMLVideoElement | null>; onSoundBlocked: (blocked: boolean) => void }) {
+  useLayoutEffect(() => videoRef.current ? setVideoSource(videoRef.current, item.url) : undefined, [videoRef, item.url]);
   const style = mediaStyle(item);
   const reportMedia = (render: RenderState) => report({ ...render, itemId: item.id, assetId: item.assetId });
   const failed = (message: string) => reportMedia({ state: "off_air", error: message });
@@ -313,7 +315,6 @@ function MediaView({ item, gallery, report, videoRef, onSoundBlocked }: { item: 
         element.volume = Math.max(0, Math.min(1, item.volume / 100));
         element.dataset.wantSound = item.muted ? "false" : "true";
       }}
-      src={item.url}
       autoPlay
       muted={item.muted}
       loop={item.loop}
@@ -321,7 +322,7 @@ function MediaView({ item, gallery, report, videoRef, onSoundBlocked }: { item: 
       preload="auto"
       onCanPlay={(event) => {
         const video = event.currentTarget;
-        if (!video.paused) return;
+        if (!video.paused || !video.autoplay) return;
         video.play().catch(() => {
           // Autoplay with sound is commonly blocked until a gesture: play muted.
           video.muted = true;

@@ -176,19 +176,18 @@ func (s *Service) appendEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) getArtifact(w http.ResponseWriter, r *http.Request) {
-	nodeID, err := s.nodeID(r)
-	if err != nil {
-		writeError(w, err)
-		return
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if s.BrowserArtifact != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+	} else {
+		w.Header().Set("Cache-Control", "private, no-cache")
 	}
 	digest := r.PathValue("digest")
-	metadata, err := s.HeadArtifact(r.Context(), nodeID, digest)
+	metadata, err := s.requestArtifact(r, digest)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	// A digest is immutable, but assignment and grant authorization are not.
-	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", metadata.ETag)
 	w.Header().Set("Accept-Ranges", metadata.AcceptRanges)
 	if etagMatches(r.Header.Get("If-None-Match"), metadata.ETag) {

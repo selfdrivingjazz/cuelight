@@ -256,6 +256,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	browserNodes := &webnode.Service{Repository: repository, Config: webnode.Config{PairBaseURL: config.PublicURL}, NewID: newUUID}
 	browserPlayerService := *playerService
 	browserPlayerService.Identity = browserNodes.Identity
+	browserPlayerService.BrowserArtifact = browserNodes.AdmitArtifact
 	browserPlayer := http.NewServeMux()
 	browserPlayerRemote := remote.NewHandler(remoteService, browserNodes.Identity)
 	browserPlayer.Handle("/player/remote-sessions", browserPlayerRemote)
