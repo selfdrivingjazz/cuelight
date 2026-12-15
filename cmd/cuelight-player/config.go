@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,7 @@ type playerConfig struct {
 	RendererVersion        string
 	StatePath              string
 	CASPath                string
+	CacheMaxBytes          int64
 	RendererMode           string
 	DesktopRendererURL     string
 	DesktopRendererToken   string
@@ -90,6 +92,12 @@ func loadConfig(lookup func(string) (string, bool)) (playerConfig, error) {
 		ApplianceStateDir: envDefault(lookup, "CUELIGHT_PLAYER_APPLIANCE_STATE_DIR", update.DefaultLayout().StateDir),
 	}
 	var err error
+	if raw := env(lookup, "CUELIGHT_PLAYER_CACHE_MAX_BYTES"); raw != "" {
+		config.CacheMaxBytes, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || config.CacheMaxBytes <= 0 {
+			return playerConfig{}, &configError{"CUELIGHT_PLAYER_CACHE_MAX_BYTES", "must be a positive byte count"}
+		}
+	}
 	for _, item := range []struct {
 		name   string
 		target *time.Duration
@@ -183,6 +191,7 @@ func (c playerConfig) runtimeConfig(publisherKey []byte) playerruntime.Config {
 		Features: c.Features, AcceptedMediaTypes: c.AcceptedMediaTypes, Probation: c.Probation, PollWait: c.PollWait,
 		ReconnectMinimum: c.ReconnectMinimum, ReconnectMaximum: c.ReconnectMaximum, PartialGrace: c.PartialGrace, StreamTTL: c.StreamTTL,
 		PresentationMode: c.runtimePresentationMode(),
+		CacheMaxBytes:    c.CacheMaxBytes,
 		MaxEvents:        256, MaxEventBatch: 32, MaxConditions: 32, MaxMessageRunes: 256,
 	}
 }

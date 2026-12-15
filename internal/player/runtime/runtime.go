@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -45,6 +46,7 @@ type Reconciler struct {
 	// placements is the composition placement feed bound to it.
 	lkgAssignment        string
 	placements           *placementFeed
+	placementMedia       map[string]time.Time
 	placementDiagnostics placementDiagnostics
 }
 
@@ -74,6 +76,11 @@ func New(config Config, dependencies Dependencies) (*Reconciler, error) {
 	}
 	if config.Probation <= 0 || config.ReconnectMinimum <= 0 || config.ReconnectMaximum < config.ReconnectMinimum || config.PartialGrace < 0 || config.StreamTTL <= config.Probation {
 		return nil, errors.New("invalid runtime timing configuration")
+	}
+	if config.CacheMaxBytes == 0 {
+		config.CacheMaxBytes = 8 << 30
+	} else if config.CacheMaxBytes < 0 {
+		return nil, errors.New("invalid player cache byte budget")
 	}
 	renewalLimit := config.StreamTTL / 2
 	if config.PollWait >= renewalLimit || config.ReconnectMaximum >= renewalLimit {
@@ -125,7 +132,7 @@ func (r *Reconciler) Recover(ctx context.Context) error {
 		return nil
 	}
 	r.snapshot.CurrentContent = status.Current
-	if status.Healthy && status.ReleaseDigest != "" && status.Path != "" {
+	if status.Healthy && status.ReleaseDigest != "" && (status.Path != "" || status.Candidate.ReleaseDigest == status.ReleaseDigest) {
 		r.lkg = status.Candidate
 		if r.lkg.ReleaseDigest != status.ReleaseDigest {
 			r.lkg = renderer.Candidate{ReleaseDigest: status.ReleaseDigest, Source: status.Path, Fit: "fit"}
@@ -134,6 +141,11 @@ func (r *Reconciler) Recover(ctx context.Context) error {
 		r.snapshot.HealthyDigest = status.ReleaseDigest
 		r.snapshot.LastKnownGoodDigest = status.ReleaseDigest
 		r.condition("RendererReady", true, "RecoveredHealthyPlayback", "")
+	}
+	pins := make(map[string]bool)
+	pinCandidate(pins, r.lkg)
+	if err := r.prepareCache(ctx, pins, 0); err != nil {
+		r.event("cache_cleanup_failed", 0, map[string]any{"reason": err.Error()})
 	}
 	return nil
 }
@@ -380,6 +392,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	if previousRevoke != nil {
 		previousRevoke()
 	}
+	clear(r.placementMedia)
 	r.restoreHealthy(generation, candidate, assignment.ID)
 	r.snapshot.CurrentContent = status.Current
 	r.condition("PlaybackHealthy", true, "CandidateCommitted", "")
@@ -540,22 +553,12 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 	}
 
 	referenced := make(map[string]bool, len(envelope.Payload.Artifacts))
-	for _, item := range envelope.Payload.Artifacts {
-		referenced[item.Digest] = true
-	}
-	reconciled, err := r.deps.CAS.Reconcile(referenced, r.config.PartialGrace, r.deps.Clock.Now())
-	if err != nil {
-		return candidate, nil, err
-	}
-	for _, partial := range reconciled.ExpiredPartials {
-		if err := r.deps.CAS.RemovePartial(partial); err != nil {
-			return candidate, nil, err
-		}
-	}
+	pinCandidate(referenced, r.lkg)
 	missing := make([]release.Artifact, 0, len(envelope.Payload.Artifacts))
 	var required int64
 	objects := make(map[string]localcas.Object, len(envelope.Payload.Artifacts))
 	for _, item := range envelope.Payload.Artifacts {
+		referenced[item.Digest] = true
 		object, statErr := r.deps.CAS.Stat(item.Digest)
 		if statErr == nil && object.Digest == item.Digest && object.Size == item.Size {
 			objects[item.Digest] = object
@@ -567,15 +570,15 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 		}
 		required += item.Size
 	}
-	free, err := r.deps.Capacity.AvailableBytes(ctx)
-	if err != nil {
+	if err := r.prepareCache(ctx, referenced, required); err != nil {
 		return candidate, nil, err
 	}
-	if free < required {
-		return candidate, nil, fmt.Errorf("%w: need %d bytes, have %d", ErrInsufficientCapacity, required, free)
-	}
 	for _, item := range missing {
-		object, err := r.download(ctx, item)
+		metadata, err := r.deps.Controller.HeadArtifact(ctx, item.Digest)
+		if err != nil {
+			return candidate, nil, err
+		}
+		object, err := r.download(ctx, item, metadata)
 		if err != nil {
 			return candidate, nil, err
 		}
@@ -633,11 +636,7 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 	return candidate, nil, nil
 }
 
-func (r *Reconciler) download(ctx context.Context, artifact release.Artifact) (localcas.Object, error) {
-	metadata, err := r.deps.Controller.HeadArtifact(ctx, artifact.Digest)
-	if err != nil {
-		return localcas.Object{}, err
-	}
+func (r *Reconciler) download(ctx context.Context, artifact release.Artifact, metadata playerclient.ArtifactMetadata) (localcas.Object, error) {
 	if metadata.Size != artifact.Size {
 		return localcas.Object{}, ErrReleaseBinding
 	}
@@ -648,7 +647,11 @@ func (r *Reconciler) download(ctx context.Context, artifact release.Artifact) (l
 	if content.Body == nil {
 		return localcas.Object{}, errors.New("artifact response body is missing")
 	}
-	object, putErr := r.deps.CAS.Put(content.Body, artifact.Digest)
+	if content.Partial || content.Size != artifact.Size {
+		_ = content.Body.Close()
+		return localcas.Object{}, ErrReleaseBinding
+	}
+	object, putErr := r.deps.CAS.Put(io.LimitReader(content.Body, artifact.Size), artifact.Digest)
 	closeErr := content.Body.Close()
 	if putErr != nil {
 		return localcas.Object{}, putErr
@@ -656,7 +659,7 @@ func (r *Reconciler) download(ctx context.Context, artifact release.Artifact) (l
 	if closeErr != nil {
 		return localcas.Object{}, closeErr
 	}
-	if content.Partial || content.Size != artifact.Size || object.Digest != artifact.Digest || object.Size != artifact.Size {
+	if object.Digest != artifact.Digest || object.Size != artifact.Size {
 		return localcas.Object{}, ErrReleaseBinding
 	}
 	return object, nil

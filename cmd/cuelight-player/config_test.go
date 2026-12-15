@@ -57,6 +57,21 @@ func TestLoadConfigAcceptsAuthenticatedDesktopRendererWithoutMPV(t *testing.T) {
 	}
 }
 
+func TestCacheBudget(t *testing.T) {
+	values := validEnvironment()
+	for _, invalid := range []string{"0", "-1", "8G", "9223372036854775808"} {
+		values["CUELIGHT_PLAYER_CACHE_MAX_BYTES"] = invalid
+		if _, err := loadConfig(mapLookup(values)); err == nil {
+			t.Errorf("accepted invalid byte budget %q", invalid)
+		}
+	}
+	values["CUELIGHT_PLAYER_CACHE_MAX_BYTES"] = "4294967296"
+	config, err := loadConfig(mapLookup(values))
+	if err != nil || config.runtimeConfig(nil).CacheMaxBytes != 4<<30 {
+		t.Fatalf("64-bit budget = %d, %v", config.CacheMaxBytes, err)
+	}
+}
+
 func TestLoadConfigRejectsUnsafeTiming(t *testing.T) {
 	values := validEnvironment()
 	values["CUELIGHT_PLAYER_STREAM_TTL"] = "10s"

@@ -66,8 +66,7 @@ type Journal interface {
 type CAS interface {
 	Put(io.Reader, string) (localcas.Object, error)
 	Stat(string) (localcas.Object, error)
-	Reconcile(map[string]bool, time.Duration, time.Time) (localcas.ReconcileResult, error)
-	RemovePartial(string) error
+	PrepareCache(localcas.CachePlan) error
 }
 
 type Capacity interface {
@@ -100,6 +99,7 @@ type Config struct {
 	ReconnectMinimum   time.Duration
 	ReconnectMaximum   time.Duration
 	PartialGrace       time.Duration
+	CacheMaxBytes      int64
 	StreamTTL          time.Duration
 	MaxEvents          int
 	MaxEventBatch      int

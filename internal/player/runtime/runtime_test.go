@@ -73,14 +73,13 @@ func TestStreamAndCacheThenPlayMaterialization(t *testing.T) {
 			t.Fatalf("replaced capability revocations = %d", h.streamer.revokes)
 		}
 	})
-	t.Run("cache cleans partials checks capacity and commits digest", func(t *testing.T) {
+	t.Run("cache commits digest", func(t *testing.T) {
 		h := newHarness(t, []byte("cached bytes"), DeliveryCacheThenPlay)
-		h.cas.expired = []string{"/cas/.tmp/stale.partial"}
 		if err := h.runtime.Reconcile(context.Background(), h.assignment(1, DeliveryCacheThenPlay)); err != nil {
 			t.Fatal(err)
 		}
-		if h.cas.puts != 1 || len(h.cas.removed) != 1 {
-			t.Fatalf("puts=%d removed=%v", h.cas.puts, h.cas.removed)
+		if h.cas.puts != 1 {
+			t.Fatalf("puts=%d", h.cas.puts)
 		}
 		if h.renderer.commits[0].Source != "/cas/"+h.artifactDigest {
 			t.Fatalf("source = %q", h.renderer.commits[0].Source)
@@ -568,9 +567,8 @@ func (s *fakeJournal) EventProgress() (string, uint64, uint64, error) {
 }
 
 type fakeCAS struct {
-	objects          map[string][]byte
-	puts             int
-	expired, removed []string
+	objects map[string][]byte
+	puts    int
 }
 
 func newFakeCAS() *fakeCAS { return &fakeCAS{objects: make(map[string][]byte)} }
@@ -595,10 +593,12 @@ func (s *fakeCAS) Stat(digest string) (localcas.Object, error) {
 	}
 	return localcas.Object{Digest: digest, Size: int64(len(content)), Path: "/cas/" + digest}, nil
 }
-func (s *fakeCAS) Reconcile(map[string]bool, time.Duration, time.Time) (localcas.ReconcileResult, error) {
-	return localcas.ReconcileResult{ExpiredPartials: append([]string(nil), s.expired...)}, nil
+func (s *fakeCAS) PrepareCache(plan localcas.CachePlan) error {
+	if plan.Required > min(plan.MaxBytes, plan.Available) {
+		return localcas.ErrCacheFull
+	}
+	return nil
 }
-func (s *fakeCAS) RemovePartial(path string) error { s.removed = append(s.removed, path); return nil }
 
 type fakeCapacity struct {
 	free int64
