@@ -147,10 +147,9 @@ func (s *Store) LoadRelease(ctx context.Context, releaseID string) (canonical.En
 	return envelope, err
 }
 
-// AuthorizeArtifact permits artifacts that belong to one of the five bounded
-// release roles for this node, or that an unexpired placement bound to the
-// node's current assignment shows. Either way the durable artifact must be
-// ready.
+// AuthorizeArtifact permits the current desired release and live placements.
+// Only native devices need additional release roles for local transitions and
+// rollback. Browser media URLs must stop working on reassignment.
 func (s *Store) AuthorizeArtifact(ctx context.Context, nodeID, digest string) (bool, error) {
 	var authorized bool
 	err := s.q(ctx).QueryRowContext(ctx, `
@@ -162,7 +161,9 @@ func (s *Store) AuthorizeArtifact(ctx context.Context, nodeID, digest string) (b
 			JOIN artifacts a ON a.digest = ra.artifact_digest
 			WHERE nra.node_id = $1
 			  AND ra.artifact_digest = $2
-			  AND nra.role IN ('desired', 'candidate', 'rendering', 'healthy', 'lkg')
+			  AND (nra.role = 'desired' OR (
+			    nra.role IN ('candidate', 'rendering', 'healthy', 'lkg')
+			    AND EXISTS (SELECT 1 FROM nodes WHERE id = $1 AND node_class = 'native')))
 			  AND a.state = 'ready'
 		) OR EXISTS (
 			SELECT 1

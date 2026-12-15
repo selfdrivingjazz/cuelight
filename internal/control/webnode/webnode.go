@@ -117,6 +117,8 @@ type Repository interface {
 	// is an active browser node, and records last-seen time.
 	BrowserCredential(ctx context.Context, tokenHash []byte, now time.Time) (Credential, bool, error)
 	RotateBrowserCredential(ctx context.Context, previousID string, next Credential, now time.Time) error
+	LeaseBrowserMedia(ctx context.Context, credentialID string, previous, fresh []byte, now, expires time.Time) (reused bool, err error)
+	BrowserMediaNode(ctx context.Context, hash []byte, now time.Time) (string, error)
 	ListBrowserNodes(ctx context.Context, now time.Time) ([]Node, error)
 	RevokeBrowserNode(ctx context.Context, nodeID string, now time.Time) error
 }

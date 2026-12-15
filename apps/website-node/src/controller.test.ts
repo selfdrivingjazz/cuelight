@@ -35,7 +35,7 @@ function harness(routes: Record<string, Route>, now = () => Date.parse("2026-10-
     const key = `${init.method} ${path}`;
     const headers = (init.headers || {}) as Record<string, string>;
     calls.push({ key, auth: headers.authorization || "", url, body: init.body });
-    const route = routes[key];
+    const route = routes[key] ?? (key === "POST /media-tokens" ? () => json(200, { token: "cm1.page", expiresInSeconds: 7200 }) : undefined);
     if (!route) return json(500, { detail: `unexpected ${key}` });
     return route(init, url);
   };
@@ -89,7 +89,8 @@ describe("BrowserNodeController", () => {
     expect(calls.find((call) => call.key === "GET /player/assignment")!.auth).toBe("Bearer tok-1");
     const view = controller.snapshot.view;
     if (view.phase !== "presenting" || view.presentation.kind !== "media") throw new Error("not presenting media");
-    expect(view.presentation.item.url).toBe(`/api/v1/browser-node/player/artifacts/${DIGEST}/content?access_token=tok-1`);
+    expect(calls.find((call) => call.key === "POST /media-tokens")!.auth).toBe("Bearer tok-1");
+    expect(view.presentation.item.url).toBe(`/api/v1/browser-node/player/artifacts/${DIGEST}/content?access_token=cm1.page`);
     expect(view.presentation.item.element).toBe("video");
   });
 
@@ -329,7 +330,7 @@ describe("BrowserNodeController", () => {
     }
   });
 
-  it("refreshes composition media after renewal, including a late response made with the old token", async () => {
+  it("keeps composition sources mounted through credential and lease renewal, even for a late placement", async () => {
     let now = Date.parse("2026-10-03T12:00:00Z");
     let assignments = 0;
     let placements = 0;
@@ -338,7 +339,7 @@ describe("BrowserNodeController", () => {
     const snapshot = (id: string, revision: string) => ({ revision, assignmentId: "as-1", serverTime: "2026-10-03T12:00:00Z", placements: [
       { id, nodeId: "node-1", assignmentId: "as-1", zoneId: "lower", content: { kind: "media", mediaId: "m-1", artifactDigest: DIGEST, mediaType: "image/png" }, createdBy: "agent", createdAt: "2026-10-03T12:00:00Z", expiresAt: "2026-10-03T12:02:00Z" },
     ] });
-    const { controller, storage } = harness({
+    const { controller, storage, calls } = harness({
       "PUT /player/capabilities": () => json(204),
       "GET /player/assignment": (init) => {
         assignments += 1;
@@ -362,19 +363,19 @@ describe("BrowserNodeController", () => {
       await first;
       const view = controller.snapshot.view;
       if (view.phase !== "presenting" || view.presentation.kind !== "composition") throw new Error("not presenting");
-      const base = view.presentation.composition.layers.find((layer) => layer.id === "base");
-      const refreshed = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.content.kind === "media" && overlay.content.url.includes("access_token=tok-2")));
+      const overlay = controller.snapshot.overlays[0]!;
       now = Date.parse("2026-10-20T12:00:00Z");
       continueAssignment(json(304));
-      await refreshed;
-      const current = controller.snapshot.view;
-      if (current.phase !== "presenting" || current.presentation.kind !== "composition") throw new Error("not presenting");
-      expect(current.presentation.composition.layers.find((layer) => layer.id === "logo")!.content).toMatchObject({ url: expect.stringContaining("access_token=tok-2") });
-      expect(current.presentation.composition.layers.find((layer) => layer.id === "base")).toBe(base);
+      await vi.waitFor(() => expect(assignments).toBe(3));
+      expect(calls.filter((call) => call.key === "POST /media-tokens")[1]).toMatchObject({
+        auth: "Bearer tok-2", body: JSON.stringify({ token: "cm1.page" }),
+      });
+      expect(controller.snapshot.view).toBe(view);
+      expect(controller.snapshot.overlays[0]).toBe(overlay);
       const arrived = waitFor(controller, (state) => state.overlays.some((overlay) => overlay.id === "late"));
       latePlacement(json(200, snapshot("late", "2")));
       await arrived;
-      expect(controller.snapshot.overlays[0]!.content).toMatchObject({ url: expect.stringContaining("access_token=tok-2") });
+      expect(controller.snapshot.overlays[0]!.content).toMatchObject({ url: expect.stringContaining("access_token=cm1.page") });
     } finally {
       controller.stop();
     }

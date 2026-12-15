@@ -17,7 +17,8 @@ tags:
       (browserNodeToken) instead of mTLS. Every /player/* operation (except enroll,
       recover, credential rotation, and screenshots) is also served at
       /browser-node/player/* with browserNodeToken; artifact content additionally
-      accepts the token as the access_token query parameter for media elements.
+      accepts access_token on GET and HEAD. Use a short-lived media-only token
+      from /browser-node/media-tokens for media elements, not the node bearer.
   - name: playlists
     description: Ordered lists of file and web media with per-item durations, assignable to nodes as media-schedule releases.
   - name: compositions
@@ -1935,6 +1936,37 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/BrowserCredential"}
+        "401": {$ref: "#/components/responses/Problem"}
+        default: {$ref: "#/components/responses/Problem"}
+  /browser-node/media-tokens:
+    post:
+      tags: [browser-node]
+      operationId: leaseBrowserNodeMediaToken
+      security: [{browserNodeToken: []}]
+      description: >-
+        Issue a page-scoped token for artifact GET/HEAD within the current assignment.
+        Present an active token from the same credential to extend its lease without
+        changing media URLs. An expired or unknown token is replaced. Leases follow
+        authenticated credential rotation but not expiry or revocation.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                token: {type: string}
+      responses:
+        "200":
+          description: Media-only access_token and remaining lease length.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, expiresInSeconds]
+                properties:
+                  token: {type: string}
+                  expiresInSeconds: {type: integer, minimum: 1}
         "401": {$ref: "#/components/responses/Problem"}
         default: {$ref: "#/components/responses/Problem"}
   /browser-node/player/app-tokens:

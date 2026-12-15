@@ -157,14 +157,20 @@ func (s *Store) BrowserCredential(ctx context.Context, tokenHash []byte, now tim
 
 func (s *Store) RotateBrowserCredential(ctx context.Context, previousID string, next webnode.Credential, now time.Time) error {
 	return s.inTransaction(ctx, func(txCtx context.Context, tx *sql.Tx) error {
-		result, err := tx.ExecContext(txCtx, `UPDATE browser_node_credentials SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, previousID, now)
+		result, err := tx.ExecContext(txCtx, `UPDATE browser_node_credentials SET revoked_at = $2
+			WHERE id = $1 AND revoked_at IS NULL AND expires_at > $2 AND node_id = $3`, previousID, now, next.NodeID)
 		if err != nil {
 			return wrap("revoke rotated browser credential", err)
 		}
 		if rows, _ := result.RowsAffected(); rows != 1 {
 			return webnode.ErrUnauthorized
 		}
-		return insertBrowserCredential(txCtx, tx, next, now)
+		if err := insertBrowserCredential(txCtx, tx, next, now); err != nil {
+			return err
+		}
+		// Move the page's URL grants atomically, without extending their TTLs.
+		_, err = tx.ExecContext(txCtx, `UPDATE browser_media_tokens SET credential_id = $2 WHERE credential_id = $1`, previousID, next.ID)
+		return wrap("rotate browser media grants", err)
 	})
 }
 

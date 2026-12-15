@@ -2,6 +2,7 @@ import { ApiError, BrowserNodeApi } from "./api";
 import { androidBridge, supportsWebPlacements } from "./android";
 import { PlacementBoard } from "./placements";
 import type { Overlay } from "./placements";
+import { MediaLease } from "./media-lease";
 import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
 import type { CredentialStorage } from "./storage";
@@ -243,6 +244,8 @@ export class BrowserNodeController {
       this.update({ view: { phase: "idle", nodeId: credential.nodeId } });
     }
     let etag = "";
+    const media = new MediaLease(this.api, this.now, this.monotonicNow);
+    let usesMedia = false;
     let failures = 0;
     let capabilitiesSent = false;
     while (!signal.aborted && this.credential) {
@@ -253,11 +256,19 @@ export class BrowserNodeController {
           await this.api.putCapabilities(token, { ...capabilities(), ...this.software() });
           capabilitiesSent = true;
         }
+        if (usesMedia && media.due && await media.ensure(token)) {
+          // A long outage outlived the lease. Resolve the current assignment
+          // again and update overlays without moving their expiry deadlines.
+          etag = "";
+          this.placements?.board.refreshMediaUrls(media.url);
+          this.refreshOverlays();
+        }
         const poll = await this.api.pollAssignment(token, etag, this.waitSeconds, signal);
         failures = 0;
         if (this.snapshotValue.offline) this.update({ offline: false });
         if ("unassigned" in poll) {
           etag = "";
+          usesMedia = false;
           this.stopRemote();
           this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
@@ -268,6 +279,7 @@ export class BrowserNodeController {
         this.installSoftware(poll.assignment.software);
         if (!poll.assignment.releaseId) {
           // Software-only: nothing to present, but keep long-polling on its ETag.
+          usesMedia = false;
           etag = poll.etag;
           this.stopRemote();
           this.stopPlacements();
@@ -275,7 +287,9 @@ export class BrowserNodeController {
           continue;
         }
         const release = await this.api.release(token, poll.assignment.releaseId);
-        let presentation = toPresentation(release, (digest) => this.api.artifactUrl(token, digest));
+        usesMedia = release.payload.presentation.kind !== "web";
+        if (usesMedia) await media.ensure(token);
+        let presentation = toPresentation(release, media.url);
         if (presentation.kind === "web" && presentation.appAccess && presentation.mediaId) {
           try {
             const app = await this.api.appToken(token, presentation.mediaId);
@@ -287,7 +301,7 @@ export class BrowserNodeController {
           }
         }
         etag = poll.etag;
-        this.syncPlacements(poll.assignment, presentation);
+        this.syncPlacements(poll.assignment, presentation, media.url);
         this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation } });
         this.syncRemote(poll.assignment, presentation.kind === "web" && presentation.appAccess);
         if (presentation.kind === "unsupported") void this.reportRender({ state: "off_air", error: presentation.reason });
@@ -314,19 +328,6 @@ export class BrowserNodeController {
     const renewed = await this.api.renew(credential.token);
     this.storage.save(renewed);
     this.credential = renewed;
-    const view = this.snapshotValue.view;
-    if (view.phase === "presenting" && view.presentation.kind === "composition") {
-      const artifactUrl = (digest: string) => this.api.artifactUrl(renewed.token, digest);
-      const presentation = view.presentation;
-      const layers = presentation.composition.layers.map((layer) => layer.content?.kind === "media"
-        ? { ...layer, content: { ...layer.content, url: artifactUrl(layer.content.id) } }
-        : layer);
-      this.placements?.board.refreshMediaUrls(artifactUrl);
-      this.update({
-        view: { ...view, presentation: { ...presentation, composition: { ...presentation.composition, layers } } },
-        overlays: this.placements?.board.active(this.monotonicNow()) ?? [],
-      });
-    }
   }
 
   /** Opens the remote session; an app access page reads its events itself, so the node only keeps it alive. */
@@ -350,7 +351,7 @@ export class BrowserNodeController {
    * Runs the placement feed while a composition is presented. The same
    * assignment and release keep their feed and overlays across assignment updates.
    */
-  private syncPlacements(assignment: Assignment, presentation: Presentation): void {
+  private syncPlacements(assignment: Assignment, presentation: Presentation, artifactUrl: MediaLease["url"]): void {
     if (presentation.kind !== "composition" || !this.credential) {
       this.stopPlacements();
       return;
@@ -360,7 +361,7 @@ export class BrowserNodeController {
     this.stopPlacements();
     const state = { abort: new AbortController(), board: new PlacementBoard(assignment.id, presentation.composition.layers), assignmentId: assignment.id, releaseDigest: presentation.releaseDigest };
     this.placements = state;
-    void this.placementLoop(state.board, state.abort.signal);
+    void this.placementLoop(state.board, state.abort.signal, artifactUrl);
   }
 
   /** Ends the feed and its expiry timer and removes every overlay. */
@@ -377,7 +378,7 @@ export class BrowserNodeController {
    * deadlines while the feed is failing. The assignment loop owns credential
    * rejection, since a concurrent renewal can invalidate an in-flight poll.
    */
-  private async placementLoop(board: PlacementBoard, signal: AbortSignal): Promise<void> {
+  private async placementLoop(board: PlacementBoard, signal: AbortSignal, artifactUrl: MediaLease["url"]): Promise<void> {
     let after = "";
     let failures = 0;
     while (!signal.aborted && this.credential) {
@@ -386,8 +387,7 @@ export class BrowserNodeController {
         const snapshot = await this.api.placements(token, after, this.waitSeconds, signal);
         if (signal.aborted) return;
         failures = 0;
-        const mediaToken = this.credential?.token ?? token;
-        board.apply(snapshot, this.monotonicNow(), (content) => contentView(content, (digest) => this.api.artifactUrl(mediaToken, digest)));
+        board.apply(snapshot, this.monotonicNow(), (content) => contentView(content, artifactUrl));
         if (typeof snapshot.revision === "string") after = snapshot.revision;
         this.refreshOverlays();
       } catch (error) {

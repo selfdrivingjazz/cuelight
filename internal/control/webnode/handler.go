@@ -45,6 +45,7 @@ func NewBrowserHandler(service *Service, player http.Handler) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, status)
 	})
+	mux.HandleFunc("POST /media-tokens", service.mediaToken)
 	mux.HandleFunc("POST /credentials:renew", func(w http.ResponseWriter, r *http.Request) {
 		issued, err := service.Renew(r.Context(), bearer(r))
 		if err != nil {
@@ -67,8 +68,11 @@ func NewBrowserHandler(service *Service, player http.Handler) http.Handler {
 // the access_token query parameter instead.
 func (s *Service) Identity(r *http.Request) (string, error) {
 	token := bearer(r)
-	if token == "" && strings.HasSuffix(r.URL.Path, "/content") && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
+	if token == "" && isArtifactRead(r) {
 		token = r.URL.Query().Get("access_token")
+		if strings.HasPrefix(token, mediaPrefix) {
+			return s.Repository.BrowserMediaNode(r.Context(), Hash(token), s.now())
+		}
 	}
 	credential, err := s.Authenticate(r.Context(), token)
 	if err != nil {

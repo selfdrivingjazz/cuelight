@@ -90,7 +90,11 @@ export class BrowserNodeApi {
     return this.json<AppToken>("POST", "/player/app-tokens", token, { mediaId });
   }
 
-  /** Media elements cannot send headers, so artifact URLs carry the token. */
+  mediaToken(credential: string, previous: string): Promise<{ token: string; expiresInSeconds: number }> {
+    return this.json("POST", "/media-tokens", credential, previous ? { token: previous } : {});
+  }
+
+  /** Media elements cannot send headers. Use the page's media-only token. */
   artifactUrl(token: string, digest: string): string {
     return `${this.origin}${BASE}/player/artifacts/${encodeURIComponent(digest)}/content?access_token=${encodeURIComponent(token)}`;
   }
