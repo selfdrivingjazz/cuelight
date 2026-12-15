@@ -23,10 +23,11 @@ func TestProxyPreservesRangeAndHidesUpstream(t *testing.T) {
 		if request.URL.Path != "/api/v1/player/artifacts/"+digest+"/content" {
 			t.Fatalf("unexpected upstream path %q", request.URL.Path)
 		}
-		if request.Header.Get("Range") != "bytes=2-4" || request.Header.Get("If-Range") != `"etag"` {
+		if request.Header.Get("Range") != "bytes=2-4" || request.Header.Get("If-Range") != `"etag"` || request.Header.Get("If-None-Match") != `"old"` {
 			t.Fatalf("range headers not forwarded: %#v", request.Header)
 		}
 		writer.Header().Set("Accept-Ranges", "bytes")
+		writer.Header().Set("Cache-Control", "private, no-cache")
 		writer.Header().Set("Content-Range", "bytes 2-4/6")
 		writer.Header().Set("ETag", `"etag"`)
 		writer.WriteHeader(http.StatusPartialContent)
@@ -51,6 +52,7 @@ func TestProxyPreservesRangeAndHidesUpstream(t *testing.T) {
 	}
 	request.Header.Set("Range", "bytes=2-4")
 	request.Header.Set("If-Range", `"etag"`)
+	request.Header.Set("If-None-Match", `"old"`)
 	response, err := server.Client().Do(request)
 	if err != nil {
 		t.Fatal(err)
@@ -59,6 +61,9 @@ func TestProxyPreservesRangeAndHidesUpstream(t *testing.T) {
 	response.Body.Close()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if response.Header.Get("Cache-Control") != "private, no-cache" || response.Header.Get("ETag") != `"etag"` {
+		t.Fatalf("proxy dropped revalidation headers: %v", response.Header)
 	}
 	if response.StatusCode != http.StatusPartialContent || string(body) != "ble" {
 		t.Fatalf("unexpected proxy response %d %q", response.StatusCode, body)

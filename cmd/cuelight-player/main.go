@@ -9,7 +9,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -199,7 +198,7 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 		}
 	}
 	reconciler, err := playerruntime.New(config.runtimeConfig(publisherKey), playerruntime.Dependencies{
-		Controller: nodeController, Journal: journal, CAS: cache, ScreenshotCache: screenshotCache{store: cache}, Capacity: filesystemCapacity{path: config.CASPath}, Streamer: streamer, Renderer: rendererAdapter,
+		Controller: nodeController, Journal: journal, CAS: cache, Capacity: filesystemCapacity{path: config.CASPath}, Streamer: streamer, Renderer: rendererAdapter,
 		Hooks: hooks,
 	})
 	if err != nil {
@@ -260,7 +259,7 @@ func authenticatedHTTPClient(serverCA []byte, certificate tls.Certificate) (*htt
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.TLSClientConfig = config
-	return &http.Client{Transport: transport, Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
+	return &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, nil
 }
 
 func readPublisherKey(path string) (ed25519.PublicKey, error) {
@@ -310,13 +309,4 @@ func (s *loopbackStreamer) Renew(_ context.Context, source string, ttl time.Dura
 		return errors.New("stream source does not belong to loopback proxy")
 	}
 	return s.proxy.Renew(parsed.Path, ttl)
-}
-
-type screenshotCache struct{ store *localcas.Store }
-
-func (c screenshotCache) Put(reader io.Reader, digest string) (localcas.Object, error) {
-	return c.store.Put(reader, digest)
-}
-func (c screenshotCache) Open(digest string) (io.ReadCloser, error) {
-	return c.store.Open(digest)
 }

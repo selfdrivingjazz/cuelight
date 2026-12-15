@@ -138,6 +138,7 @@ func (r *Reconciler) runPlacements(ctx context.Context, source PlacementSource, 
 			}
 			continue
 		}
+		r.rememberPlacements(placements)
 		if incomplete {
 			// Fetch the same snapshot again to retry media that failed.
 			if !retry() {
@@ -165,6 +166,7 @@ func (r *Reconciler) resolvePlacements(ctx context.Context, snapshot playerclien
 	}
 	incomplete := false
 	zones := make(map[string]struct{}, len(snapshot.Placements))
+	var pins map[string]bool
 	for _, placement := range snapshot.Placements {
 		expiresAt, err := time.Parse(time.RFC3339Nano, placement.ExpiresAt)
 		if err != nil {
@@ -189,7 +191,20 @@ func (r *Reconciler) resolvePlacements(ctx context.Context, snapshot playerclien
 				r.placementDiagnostics.add("placement_rejected", map[string]any{"placementId": placement.ID, "reason": "unsupported media type"})
 				continue
 			}
-			object, err := r.cachePlacementMedia(ctx, placement.Content.ArtifactDigest)
+			if pins == nil {
+				pins = make(map[string]bool)
+				for _, layer := range composition.Layers {
+					if layer.Content != nil && layer.Content.Kind == release.CompositionContentMedia {
+						pins[layer.Content.ArtifactDigest] = true
+					}
+				}
+				for _, p := range snapshot.Placements {
+					if p.Content.Kind == release.CompositionContentMedia && localcas.ValidateDigest(p.Content.ArtifactDigest) == nil {
+						pins[p.Content.ArtifactDigest] = true
+					}
+				}
+			}
+			object, err := r.cachePlacementMedia(ctx, placement.Content.ArtifactDigest, pins)
 			if err != nil {
 				if ctx.Err() != nil {
 					return resolved, true
@@ -222,7 +237,7 @@ func validatePlacement(placement playerclient.Placement, assignmentID string, co
 
 // cachePlacementMedia returns the committed cache object for digest,
 // downloading it through the authenticated artifact API when missing.
-func (r *Reconciler) cachePlacementMedia(ctx context.Context, digest string) (localcas.Object, error) {
+func (r *Reconciler) cachePlacementMedia(ctx context.Context, digest string, pins map[string]bool) (localcas.Object, error) {
 	if object, err := r.deps.CAS.Stat(digest); err == nil && object.Digest == digest && object.Path != "" {
 		return object, nil
 	}
@@ -233,14 +248,10 @@ func (r *Reconciler) cachePlacementMedia(ctx context.Context, digest string) (lo
 	if metadata.Size <= 0 {
 		return localcas.Object{}, ErrReleaseBinding
 	}
-	free, err := r.deps.Capacity.AvailableBytes(ctx)
-	if err != nil {
+	if err := r.prepareCache(ctx, pins, metadata.Size); err != nil {
 		return localcas.Object{}, err
 	}
-	if free < metadata.Size {
-		return localcas.Object{}, fmt.Errorf("%w: need %d bytes, have %d", ErrInsufficientCapacity, metadata.Size, free)
-	}
-	object, err := r.download(ctx, release.Artifact{Digest: digest, Size: metadata.Size})
+	object, err := r.download(ctx, release.Artifact{Digest: digest, Size: metadata.Size}, metadata)
 	if err != nil {
 		return localcas.Object{}, err
 	}

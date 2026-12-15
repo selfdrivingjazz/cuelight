@@ -75,7 +75,7 @@ export class PlacementBoard {
     return live;
   }
 
-  /** Rotated browser credentials must also replace URLs in already-visible media. */
+  /** An expired page lease changes media URLs; routine credential renewal does not. */
   refreshMediaUrls(resolve: (digest: string) => string): void {
     this.overlays = this.overlays.map((overlay) => overlay.content.kind === "media"
       ? { ...overlay, content: { ...overlay.content, url: resolve(overlay.content.id) } }

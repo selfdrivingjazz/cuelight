@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -111,18 +112,18 @@ func (p *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "build upstream request", http.StatusBadGateway)
 		return
 	}
-	for _, header := range []string{"Range", "If-Range"} {
+	for _, header := range []string{"Range", "If-Range", "If-None-Match"} {
 		if value := request.Header.Get(header); value != "" {
 			upstreamRequest.Header.Set(header, value)
 		}
 	}
-	response, err := p.client.Do(upstreamRequest)
+	response, err := client.DoMedia(p.client, upstreamRequest, 30*time.Second)
 	if err != nil {
 		http.Error(writer, "upstream media request failed", http.StatusBadGateway)
 		return
 	}
 	defer response.Body.Close()
-	for _, header := range []string{"Accept-Ranges", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified"} {
+	for _, header := range []string{"Accept-Ranges", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified", "Cache-Control"} {
 		if value := response.Header.Get(header); value != "" {
 			writer.Header().Set(header, value)
 		}

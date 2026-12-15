@@ -10,13 +10,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
 const DigestLength = 64
 
 type Store struct {
-	root string
+	root   string
+	writes sync.RWMutex
 }
 
 type Object struct {
@@ -53,6 +55,8 @@ func (s *Store) Put(reader io.Reader, expectedDigest string) (Object, error) {
 			return Object{}, err
 		}
 	}
+	s.writes.RLock()
+	defer s.writes.RUnlock()
 	temporary, err := os.CreateTemp(filepath.Join(s.root, ".tmp"), "upload-*.partial")
 	if err != nil {
 		return Object{}, err
@@ -146,21 +150,12 @@ func (s *Store) OpenRange(digest string, offset, length int64) (io.ReadCloser, e
 
 func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration, now time.Time) (ReconcileResult, error) {
 	result := ReconcileResult{}
-	partialEntries, err := os.ReadDir(filepath.Join(s.root, ".tmp"))
+	_, _, err := s.scanPartials(partialGrace, now, func(path string) error {
+		result.ExpiredPartials = append(result.ExpiredPartials, path)
+		return nil
+	})
 	if err != nil {
 		return result, err
-	}
-	for _, entry := range partialEntries {
-		if !entry.Type().IsRegular() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return result, err
-		}
-		if now.Sub(info.ModTime()) >= partialGrace {
-			result.ExpiredPartials = append(result.ExpiredPartials, filepath.Join(s.root, ".tmp", entry.Name()))
-		}
 	}
 	seen := map[string]bool{}
 	shaRoot := filepath.Join(s.root, "sha256")
@@ -193,6 +188,32 @@ func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration
 		}
 	}
 	return result, nil
+}
+
+func (s *Store) scanPartials(grace time.Duration, now time.Time, expired func(string) error) (keptBytes, expiredBytes int64, err error) {
+	root := filepath.Join(s.root, ".tmp")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return 0, 0, err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return 0, 0, err
+		}
+		if now.Sub(info.ModTime()) < grace {
+			keptBytes += info.Size()
+			continue
+		}
+		if err := expired(filepath.Join(root, entry.Name())); err != nil {
+			return 0, 0, err
+		}
+		expiredBytes += info.Size()
+	}
+	return keptBytes, expiredBytes, nil
 }
 
 func (s *Store) RemovePartial(path string) error {

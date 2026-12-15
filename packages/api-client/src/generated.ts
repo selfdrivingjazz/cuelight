@@ -1362,6 +1362,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/browser-node/media-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Issue a page-scoped token for artifact GET/HEAD within the current assignment. Present an active token from the same credential to extend its lease without changing media URLs. An expired or unknown token is replaced. Leases follow authenticated credential rotation but not expiry or revocation. */
+        post: operations["leaseBrowserNodeMediaToken"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/browser-node/player/app-tokens": {
         parameters: {
             query?: never;
@@ -5430,6 +5447,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BrowserCredential"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    leaseBrowserNodeMediaToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    token?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Media-only access_token and remaining lease length. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        token: string;
+                        expiresInSeconds: number;
+                    };
                 };
             };
             401: components["responses"]["Problem"];

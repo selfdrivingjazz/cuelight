@@ -107,6 +107,21 @@ func TestOperatorMediaRangeAndIfRange(t *testing.T) {
 	if w.Header().Get("ETag") != `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"` {
 		t.Fatalf("etag=%q", w.Header().Get("ETag"))
 	}
+	for _, tc := range []struct {
+		revision string
+		status   int
+	}{
+		{repo.value.Artifact.Digest, http.StatusNotModified},
+		{"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", http.StatusNotFound},
+	} {
+		req := testAuthRequest(http.MethodGet, "/media/media-1/content?v="+tc.revision, nil)
+		req.Header.Set("If-None-Match", w.Header().Get("ETag"))
+		response := httptest.NewRecorder()
+		h.ServeHTTP(response, req)
+		if response.Code != tc.status || response.Header().Get("Cache-Control") != "private, no-cache" {
+			t.Fatalf("version %s: status=%d headers=%v", tc.revision, response.Code, response.Header())
+		}
+	}
 	r = testAuthRequest(http.MethodGet, "/media/media-1/content", nil)
 	r.Header.Set("Range", "bytes=0-4")
 	r.Header.Set("If-Range", `"stale"`)

@@ -270,23 +270,18 @@ func (c *Client) Claim(ctx context.Context, id string) (preview.ScreenshotJob, e
 }
 
 // CompletePNG uploads the exact PNG bytes and atomically completes the
-// controller job. The body is bounded by the declared size and maxJSONBody.
-func (c *Client) CompletePNG(ctx context.Context, id, digest, mediaType string, size int64, body io.Reader) (preview.ScreenshotJob, error) {
-	if strings.TrimSpace(id) == "" || len(digest) != 64 || strings.ToLower(digest) != digest || mediaType != "image/png" || size <= 0 || body == nil {
+// controller job. The controller checks the digest before accepting the upload.
+func (c *Client) CompletePNG(ctx context.Context, id, digest string, data []byte) (preview.ScreenshotJob, error) {
+	if strings.TrimSpace(id) == "" || release.ValidateDigest(digest) != nil || len(data) == 0 {
 		return preview.ScreenshotJob{}, errors.New("invalid screenshot completion")
 	}
-	data, err := io.ReadAll(io.LimitReader(body, maxScreenshotBody+1))
-	if err != nil {
-		return preview.ScreenshotJob{}, err
-	}
-	if int64(len(data)) != size || int64(len(data)) > maxScreenshotBody {
+	if len(data) > maxScreenshotBody {
 		return preview.ScreenshotJob{}, errors.New("screenshot body size exceeds client limit")
 	}
 	path := "/player/screenshots/" + url.PathEscape(id) + "/complete"
 	headers := make(http.Header)
-	headers.Set("Content-Type", mediaType)
+	headers.Set("Content-Type", "image/png")
 	headers.Set("X-Artifact-Digest", digest)
-	headers.Set("Content-Length", strconv.FormatInt(size, 10))
 	response, cancel, err := c.do(ctx, http.MethodPost, path, nil, data, headers, "", 0)
 	if err != nil {
 		return preview.ScreenshotJob{}, err
@@ -424,7 +419,11 @@ func (c *Client) GetArtifact(ctx context.Context, digest string, byteRange *Byte
 	if err != nil {
 		return ArtifactContent{}, err
 	}
-	headers := make(http.Header)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return ArtifactContent{}, &RequestError{Method: http.MethodGet, Path: path, Err: err}
+	}
+	headers := request.Header
 	headers.Set("Accept", "application/octet-stream, application/problem+json")
 	headers.Set("Accept-Encoding", "identity")
 	if byteRange != nil {
@@ -437,23 +436,21 @@ func (c *Client) GetArtifact(ctx context.Context, digest string, byteRange *Byte
 	if ifRange != "" {
 		headers.Set("If-Range", ifRange)
 	}
-	response, cancel, err := c.do(ctx, http.MethodGet, path, nil, nil, headers, "", 0)
+	response, err := DoMedia(c.httpClient, request, c.requestTimeout)
 	if err != nil {
-		return ArtifactContent{}, err
+		return ArtifactContent{}, &RequestError{Method: http.MethodGet, Path: path, Err: err}
 	}
 	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusPartialContent {
-		defer cancel()
 		defer response.Body.Close()
 		return ArtifactContent{}, responseError(response, http.MethodGet, path)
 	}
 	etag := response.Header.Get("ETag")
 	if etag == "" {
-		cancel()
 		response.Body.Close()
 		return ArtifactContent{}, &ProtocolError{Method: http.MethodGet, Path: path, Reason: "missing ETag"}
 	}
 	return ArtifactContent{
-		Body:         &cancelReadCloser{ReadCloser: response.Body, cancel: cancel},
+		Body:         response.Body,
 		Size:         response.ContentLength,
 		ETag:         etag,
 		AcceptRanges: response.Header.Get("Accept-Ranges"),
@@ -704,15 +701,4 @@ func decodeJSON(reader io.Reader, output any) error {
 		return errors.New("response contains more than one JSON value")
 	}
 	return nil
-}
-
-type cancelReadCloser struct {
-	io.ReadCloser
-	cancel context.CancelFunc
-}
-
-func (r *cancelReadCloser) Close() error {
-	err := r.ReadCloser.Close()
-	r.cancel()
-	return err
 }
