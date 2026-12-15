@@ -25,7 +25,6 @@ func NewHandler(service *Service) http.Handler {
 	mux.HandleFunc("GET /player/releases/{releaseID}", service.getRelease)
 	mux.HandleFunc("POST /player/reports", service.postReport)
 	mux.HandleFunc("POST /player/events:append", service.appendEvents)
-	mux.HandleFunc("HEAD /player/artifacts/{digest}/content", service.headArtifact)
 	mux.HandleFunc("GET /player/artifacts/{digest}/content", service.getArtifact)
 	mux.HandleFunc("GET /player/placements", service.getPlacements)
 	return mux
@@ -176,21 +175,6 @@ func (s *Service) appendEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, acknowledgement)
 }
 
-func (s *Service) headArtifact(w http.ResponseWriter, r *http.Request) {
-	nodeID, err := s.nodeID(r)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	metadata, err := s.HeadArtifact(r.Context(), nodeID, r.PathValue("digest"))
-	if err != nil {
-		writeError(w, err)
-		return
-	}
-	artifactHeaders(w, metadata)
-	w.WriteHeader(http.StatusOK)
-}
-
 func (s *Service) getArtifact(w http.ResponseWriter, r *http.Request) {
 	nodeID, err := s.nodeID(r)
 	if err != nil {
@@ -198,53 +182,59 @@ func (s *Service) getArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	digest := r.PathValue("digest")
-	var requested *client.ByteRange
-	if raw := r.Header.Get("Range"); raw != "" {
-		requested, err = parseByteRange(raw)
-		if err != nil {
-			metadata, metadataErr := s.HeadArtifact(r.Context(), nodeID, digest)
-			if metadataErr != nil {
-				writeError(w, metadataErr)
-				return
-			}
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", metadata.Size))
-			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-	}
-	content, err := s.GetArtifact(r.Context(), nodeID, digest, requested, r.Header.Get("If-Range"))
+	metadata, err := s.HeadArtifact(r.Context(), nodeID, digest)
 	if err != nil {
-		if errors.Is(err, ErrRangeUnsatisfiable) {
-			metadata, metadataErr := s.HeadArtifact(r.Context(), nodeID, digest)
-			if metadataErr == nil {
-				w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", metadata.Size))
-			}
-			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
 		writeError(w, err)
 		return
 	}
-	defer content.Body.Close()
-	w.Header().Set("ETag", content.ETag)
-	w.Header().Set("Accept-Ranges", content.AcceptRanges)
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if content.Partial {
-		w.Header().Set("Content-Range", content.ContentRange)
-		w.Header().Set("Content-Length", strconv.FormatInt(content.Size, 10))
-		w.WriteHeader(http.StatusPartialContent)
-	} else {
-		w.Header().Set("Content-Length", strconv.FormatInt(content.Size, 10))
-		w.WriteHeader(http.StatusOK)
-	}
-	_, _ = io.CopyN(w, content.Body, content.Size)
-}
-
-func artifactHeaders(w http.ResponseWriter, metadata client.ArtifactMetadata) {
+	// A digest is immutable, but assignment and grant authorization are not.
+	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", metadata.ETag)
 	w.Header().Set("Accept-Ranges", metadata.AcceptRanges)
+	if etagMatches(r.Header.Get("If-None-Match"), metadata.ETag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.FormatInt(metadata.Size, 10))
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", strconv.FormatInt(metadata.Size, 10))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	start, end := int64(0), metadata.Size-1
+	requested, err := parseByteRange(r.Header.Get("Range"))
+	partial := requested != nil && ifRangeMatches(r.Header.Get("If-Range"), metadata.ETag)
+	if partial {
+		var ok bool
+		start, end, ok = resolveRange(*requested, metadata.Size)
+		if !ok {
+			err = ErrRangeUnsatisfiable
+		}
+	}
+	if err != nil {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", metadata.Size))
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	body, err := s.CASReader.Open(r.Context(), digest)
+	if err != nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	defer body.Close()
+	if start != 0 {
+		if _, err := body.Seek(start, io.SeekStart); err != nil {
+			writeError(w, ErrNotFound)
+			return
+		}
+	}
+	size := end - start + 1
+	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
+	if partial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, metadata.Size))
+		w.WriteHeader(http.StatusPartialContent)
+	}
+	_, _ = io.CopyN(w, body, size)
 }
 
 func decodeBody(w http.ResponseWriter, r *http.Request, limit int64, target any) error {

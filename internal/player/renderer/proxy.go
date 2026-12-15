@@ -111,7 +111,7 @@ func (p *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		http.Error(writer, "build upstream request", http.StatusBadGateway)
 		return
 	}
-	for _, header := range []string{"Range", "If-Range"} {
+	for _, header := range []string{"Range", "If-Range", "If-None-Match"} {
 		if value := request.Header.Get(header); value != "" {
 			upstreamRequest.Header.Set(header, value)
 		}
@@ -122,7 +122,7 @@ func (p *Proxy) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 	defer response.Body.Close()
-	for _, header := range []string{"Accept-Ranges", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified"} {
+	for _, header := range []string{"Accept-Ranges", "Content-Length", "Content-Range", "Content-Type", "ETag", "Last-Modified", "Cache-Control"} {
 		if value := response.Header.Get(header); value != "" {
 			writer.Header().Set(header, value)
 		}

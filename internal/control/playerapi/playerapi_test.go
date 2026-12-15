@@ -76,8 +76,13 @@ type fakeCAS struct{ body string }
 func (f fakeCAS) Stat(_ context.Context, digest string) (ArtifactStat, error) {
 	return ArtifactStat{Digest: digest, Size: int64(len(f.body))}, nil
 }
-func (f fakeCAS) Open(_ context.Context, _ string) (io.ReadCloser, error) {
-	return io.NopCloser(strings.NewReader(f.body)), nil
+
+type stringFile struct{ *strings.Reader }
+
+func (stringFile) Close() error { return nil }
+
+func (f fakeCAS) Open(_ context.Context, _ string) (io.ReadSeekCloser, error) {
+	return stringFile{strings.NewReader(f.body)}, nil
 }
 
 func testService(repo *fakeRepository) *Service {

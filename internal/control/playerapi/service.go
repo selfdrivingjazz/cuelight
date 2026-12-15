@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
 	"strconv"
@@ -246,46 +245,6 @@ func (s *Service) HeadArtifact(ctx context.Context, nodeID, digest string) (clie
 	return client.ArtifactMetadata{Size: stat.Size, ETag: artifactETag(digest), AcceptRanges: "bytes"}, nil
 }
 
-func (s *Service) GetArtifact(ctx context.Context, nodeID, digest string, requested *client.ByteRange, ifRange string) (client.ArtifactContent, error) {
-	metadata, err := s.HeadArtifact(ctx, nodeID, digest)
-	if err != nil {
-		return client.ArtifactContent{}, err
-	}
-	start, end, partial := int64(0), metadata.Size-1, false
-	if requested != nil && ifRangeMatches(ifRange, metadata.ETag) {
-		var ok bool
-		start, end, ok = resolveRange(*requested, metadata.Size)
-		if !ok {
-			return client.ArtifactContent{}, ErrRangeUnsatisfiable
-		}
-		partial = true
-	}
-	if metadata.Size == 0 {
-		start, end = 0, -1
-	}
-	body, err := s.CASReader.Open(ctx, digest)
-	if err != nil {
-		return client.ArtifactContent{}, ErrNotFound
-	}
-	if partial {
-		if start < 0 {
-			// resolveRange turns suffix ranges into a concrete offset.
-			_ = body.Close()
-			return client.ArtifactContent{}, ErrRangeUnsatisfiable
-		}
-		if _, err := io.CopyN(io.Discard, body, start); err != nil {
-			_ = body.Close()
-			return client.ArtifactContent{}, ErrNotFound
-		}
-		body = &sectionReadCloser{Reader: io.LimitReader(body, end-start+1), closer: body}
-	}
-	content := client.ArtifactContent{Body: body, Size: end - start + 1, ETag: metadata.ETag, AcceptRanges: "bytes", Partial: partial}
-	if partial {
-		content.ContentRange = fmt.Sprintf("bytes %d-%d/%d", start, end, metadata.Size)
-	}
-	return content, nil
-}
-
 func (s *Service) authorizedArtifact(ctx context.Context, nodeID, digest string) (bool, error) {
 	return s.Repository.AuthorizeArtifact(ctx, nodeID, digest)
 }
@@ -335,13 +294,6 @@ func resolveRange(value client.ByteRange, size int64) (int64, int64, bool) {
 	}
 	return start, end, true
 }
-
-type sectionReadCloser struct {
-	io.Reader
-	closer io.Closer
-}
-
-func (s *sectionReadCloser) Close() error { return s.closer.Close() }
 
 func parseByteRange(value string) (*client.ByteRange, error) {
 	value = strings.TrimSpace(value)

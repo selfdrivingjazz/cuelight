@@ -420,7 +420,7 @@ func (r *LocalCASReader) Stat(ctx context.Context, digest string) (playerapi.Art
 	return playerapi.ArtifactStat{Digest: object.Digest, Size: object.Size}, nil
 }
 
-func (r *LocalCASReader) Open(ctx context.Context, digest string) (io.ReadCloser, error) {
+func (r *LocalCASReader) Open(ctx context.Context, digest string) (io.ReadSeekCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

@@ -60,7 +60,7 @@ type ArtifactStat struct {
 // artifact body from a player.
 type CASReader interface {
 	Stat(context.Context, string) (ArtifactStat, error)
-	Open(context.Context, string) (io.ReadCloser, error)
+	Open(context.Context, string) (io.ReadSeekCloser, error)
 }
 
 type Identity func(*http.Request) (string, error)
