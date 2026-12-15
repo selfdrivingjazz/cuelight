@@ -126,6 +126,9 @@ type MPV struct {
 	current        atomic.Pointer[Candidate]
 	galleryMu      sync.Mutex
 	gallery        mpvGallery
+	Remote         RemoteEventSource
+	qr             mpvOverlay
+	qrStop         context.CancelFunc
 	scheduleMu     sync.Mutex
 	scheduleStop   context.CancelFunc
 	scheduleErr    error
@@ -256,6 +259,7 @@ func (m *MPV) Start(ctx context.Context, candidate Candidate) error {
 	}
 	copy := candidate
 	m.current.Store(&copy)
+	m.setRemoteQR(ctx, candidate.Remote)
 	if candidate.Kind != release.PresentationMediaSchedule {
 		m.scheduleMu.Lock()
 		m.startedAt, m.transitionedAt = m.now().UTC(), m.now().UTC()
@@ -447,6 +451,7 @@ func (m *MPV) Commit(_ context.Context, candidate Candidate) error {
 }
 
 func (m *MPV) Stop(ctx context.Context) error {
+	m.setRemoteQR(ctx, nil)
 	defer m.updateGallery(ctx, nil)
 	m.scheduleMu.Lock()
 	if m.scheduleStop != nil {

@@ -119,11 +119,15 @@ func (c *Chromium) serveScreenPreferences(w http.ResponseWriter, r *http.Request
 
 // mpv removes overlays when their IPC client disconnects, so the overlay
 // owns a separate connection for as long as its attribution is visible.
-type mpvGallery struct {
+type mpvOverlay struct {
 	connection net.Conn
 	decoder    *json.Decoder
 	data       string
-	enabled    bool
+}
+
+type mpvGallery struct {
+	mpvOverlay
+	enabled bool
 }
 
 var assText = strings.NewReplacer("\\", "\\\uFEFF", "{", "\\{", "}", "\\}", "\r", " ", "\n", " ")
@@ -180,6 +184,10 @@ func (m *MPV) updateGalleryLocked(ctx context.Context, display *release.DisplayM
 	if state.enabled {
 		data = galleryASS(display)
 	}
+	m.setOverlay(ctx, &state.mpvOverlay, data, 1280, 720, 10)
+}
+
+func (m *MPV) setOverlay(ctx context.Context, state *mpvOverlay, data string, width, height, z int) {
 	if data == state.data {
 		return
 	}
@@ -207,7 +215,7 @@ func (m *MPV) updateGalleryLocked(ctx context.Context, display *release.DisplayM
 	_ = state.connection.SetDeadline(deadline)
 	id := m.requestID.Add(1)
 	if err := json.NewEncoder(state.connection).Encode(map[string]any{
-		"command": []any{"osd-overlay", 1, "ass-events", data, 1280, 720, 10}, "request_id": id,
+		"command": []any{"osd-overlay", 1, "ass-events", data, width, height, z}, "request_id": id,
 	}); err != nil {
 		closeOverlay()
 		return

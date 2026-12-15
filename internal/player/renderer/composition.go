@@ -171,6 +171,11 @@ func (c *Chromium) startComposition(ctx context.Context, state *chromiumState, b
 	if err == nil && !alive {
 		err = errors.New("composition output exited during startup")
 	}
+	if remote := state.remote; err == nil && remote != nil && remote.ShowQR {
+		if overlay, ok := session.(BrowserRemoteSession); ok {
+			err = overlay.UpdateRemote(ctx, *remote)
+		}
+	}
 	if err != nil {
 		_ = session.Stop(context.Background())
 		_ = c.abortPending(context.Background())
@@ -180,6 +185,7 @@ func (c *Chromium) startComposition(ctx context.Context, state *chromiumState, b
 	c.session = session
 	state.session, state.base, state.ready = session, base, true
 	c.mu.Unlock()
+	c.startRemote(state, nil)
 	return nil
 }
 

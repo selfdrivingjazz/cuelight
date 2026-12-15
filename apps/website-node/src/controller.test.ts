@@ -163,6 +163,31 @@ describe("BrowserNodeController", () => {
     expect(keys).not.toContain("GET /player/remote-sessions/rs-1/events");
   });
 
+  it("rotates an app's QR before expiry and recovers after control loses the session", async () => {
+    const start = Date.parse("2026-10-03T12:00:00Z");
+    let now = start;
+    let polls = 0;
+    let creates = 0;
+    let probes = 0;
+    const { controller, storage } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": (init) => ++polls === 1 ? json(200, { ...assignment, remoteInput: true, showQr: true }) : hang(init),
+      "GET /player/releases/release-1": () => json(200, webRelease({ url: "https://app.example/", mediaId: "m", appAccess: true })),
+      "POST /player/app-tokens": () => json(201, { token: "a", apiUrl: "https://control.example/api/v1" }),
+      "POST /player/remote-sessions": () => json(201, { sessionId: `rs-${++creates}`, remoteUrl: `https://control.example/remote/${creates}`, showQr: true, expiresAt: new Date(now + 600000).toISOString() }),
+      "GET /player/remote-sessions/rs-1/events": () => json(200, { events: [], nextSequence: 0 }),
+      "GET /player/remote-sessions/rs-2/events": () => { probes++; return json(410); },
+    }, () => now, async (ms) => { now += ms; });
+    storage.save(credential);
+    const renewed = waitFor(controller, (snapshot) => snapshot.remote?.sessionId === "rs-3");
+    controller.start();
+    await renewed;
+    controller.stop();
+    expect(probes).toBe(1);
+    expect(now - start).toBeLessThan(600000);
+    expect(controller.snapshot.remote?.remoteUrl).toBe("https://control.example/remote/3");
+  });
+
   it("keeps existing fragment params and replaces stale app token params", async () => {
     const { presentation } = await presentWeb({ url: "https://app.example/x?q=1#view=grid&cuelight-token=old&cuelight-api=old", appAccess: true, mediaId: "media-7" });
     expect(presentation.url).toBe(`https://app.example/x?q=1#view=grid&${fragment}`);

@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mapRemoteEvent, maxInputEvents, parseInputBody, parseRemoteBody, webURL } from "./remote-input";
+import { mapRemoteEvent, maxInputEvents, parseInputBody, parseRemoteBody, remoteQrLayout, webURL } from "./remote-input";
 
 const size = { width: 1921, height: 1081 };
 
@@ -63,6 +63,12 @@ test("web targets must be absolute HTTP(S) without credentials", () => {
   expect(webURL("http://user:pw@example.com")).toBeUndefined();
   expect(webURL("file:///etc/passwd")).toBeUndefined();
   expect(webURL("/relative")).toBeUndefined();
+});
+
+test("the remote reserve scales with the shorter viewport axis, even on portrait displays", () => {
+  expect(remoteQrLayout(3840, 2160)).toEqual({ drawnByPlayer: true, corner: "bottom-right", sizePx: 302, marginPx: 48 });
+  expect(remoteQrLayout(1080, 1920)).toMatchObject({ sizePx: 151, marginPx: 24 });
+  expect(remoteQrLayout(640, 480).sizePx).toBeGreaterThanOrEqual(112);
 });
 
 test("remote descriptors require url and showQr, and only QR targets must be HTTP(S)", () => {

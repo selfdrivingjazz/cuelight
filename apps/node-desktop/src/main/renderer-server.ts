@@ -1,15 +1,15 @@
-import { type BrowserWindow, WebContentsView } from "electron";
+import { type BrowserWindow, nativeImage, WebContentsView } from "electron";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import path from "node:path";
 import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
-import { parseComposition, parsePlacements } from "./composition-model";
+import { blendInto, parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
 import type { NetworkTunnel } from "./tunnel";
 import { PointerGlow } from "./pointer-glow";
-import { mapRemoteEvent, parseInputBody, parseRemoteBody, webURL, type InputAction, type Point } from "./remote-input";
+import { mapRemoteEvent, parseInputBody, parseRemoteBody, remoteQrLayout, webURL, type InputAction, type Point } from "./remote-input";
 
 type OutputKind = "bridge" | "web" | "composition";
 
@@ -40,8 +40,6 @@ export interface OutputHost {
   returnToControls(): void;
 }
 
-const qrSize = 168;
-const qrMargin = 24;
 /**
  * How long a closed output's last frame stays up waiting for its replacement.
  * The player closes the old window before opening the next, so without this
@@ -137,7 +135,10 @@ export class RendererServer {
     if (!this.host || this.host.isDestroyed()) return;
     const { width, height } = this.host.getContentBounds();
     this.view?.setBounds({ x: 0, y: 0, width, height });
-    this.overlay?.setBounds({ x: Math.max(0, width - qrSize - qrMargin), y: Math.max(0, height - qrSize - qrMargin), width: qrSize, height: qrSize });
+    if (this.overlay) {
+      const { sizePx, marginPx } = remoteQrLayout(width, height);
+      this.overlay.setBounds({ x: Math.max(0, width - sizePx - marginPx), y: Math.max(0, height - sizePx - marginPx), width: sizePx, height: sizePx });
+    }
     this.stage?.layout();
     this.publishScreenContext();
   }
@@ -155,11 +156,17 @@ export class RendererServer {
     };
   }
 
+  private screenContext() {
+    const display = this.displayMetrics();
+    const remoteQr = this.output?.qr ? remoteQrLayout(display.viewportWidth, display.viewportHeight) : undefined;
+    return JSON.stringify({ version: 1, ...this.preferences, display, remoteQr });
+  }
+
   publishScreenContext(force = false): void {
     const output = this.output;
     const contents = this.view?.webContents;
     if (!output?.appContext || !contents || contents.isDestroyed()) return;
-    const context = JSON.stringify({ version: 1, ...this.preferences, display: this.displayMetrics() });
+    const context = this.screenContext();
     if (!force && this.sentScreenContext === context) return;
     this.sentScreenContext = context;
     const origin = JSON.stringify(output.origin);
@@ -324,7 +331,7 @@ export class RendererServer {
     overlay.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     overlay.webContents.on("will-navigate", (event) => event.preventDefault());
     // The overlay is decorative; hand any focus straight back to the output page.
-    overlay.webContents.on("focus", () => this.view?.webContents.focus());
+    overlay.webContents.on("focus", () => this.focus());
     this.overlay = overlay;
     if (this.host && !this.host.isDestroyed()) {
       this.host.contentView.addChildView(overlay);
@@ -334,11 +341,32 @@ export class RendererServer {
   }
 
   private async loadOverlay(remoteURL: string): Promise<string> {
-    const svg = await QRCode.toString(remoteURL, { type: "svg", margin: 2, errorCorrectionLevel: "M", color: { dark: "#000000", light: "#ffffff" } });
-    const html = `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;background:transparent;overflow:hidden;user-select:none;pointer-events:none}div{box-sizing:border-box;width:100vw;height:100vh;padding:8px;background:#fff;border-radius:12px;opacity:.92}svg{width:100%;height:100%;display:block}</style><div>${svg}</div>`;
+    const svg = await QRCode.toString(remoteURL, { type: "svg", margin: 4, errorCorrectionLevel: "M" });
+    const html = `<!doctype html><meta charset="utf-8"><style>body{margin:0;overflow:hidden;pointer-events:none}svg{width:100vw;height:100vh;display:block;border-radius:5%}</style>${svg}`;
     const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
     await this.ensureOverlay().webContents.loadURL(url);
     return url;
+  }
+
+  private async captureOutput(): Promise<Buffer> {
+    const overlay = this.output?.qr ? this.overlay : undefined;
+    if (this.stage) return this.stage.capture(overlay);
+    const view = this.view!;
+    const image = await view.webContents.capturePage();
+    if (!overlay || image.isEmpty()) return image.toPNG();
+    // capturePage sees only its own view. Composite the actual QR surface
+    // at the screenshot's pixel scale, not the display's logical resolution.
+    const { width, height } = image.getSize();
+    const scale = width / view.getBounds().width;
+    const bounds = overlay.getBounds();
+    const rect = {
+      x: Math.round(bounds.x * scale), y: Math.round(bounds.y * scale),
+      width: Math.round(bounds.width * scale), height: Math.round(bounds.height * scale),
+    };
+    const qr = (await overlay.webContents.capturePage()).resize({ width: rect.width, height: rect.height });
+    const canvas = image.toBitmap();
+    blendInto(canvas, width, height, qr.toBitmap(), qr.getSize().width, rect);
+    return nativeImage.createFromBitmap(canvas, { width, height }).toPNG();
   }
 
   private inject(actions: InputAction[]): void {
@@ -451,6 +479,11 @@ export class RendererServer {
       try {
         if (remoteURL) this.output.qr = await this.loadOverlay(remoteURL);
         else this.overlay?.setVisible(false);
+        if (appContext) {
+          // Keep signed query fields intact. The app sees only the occupied
+          // rectangle, never the player's phone link.
+          target.search = target.search.replace(/([?&]cuelightScreenContext=)[^&]*/, `$1${encodeURIComponent(this.screenContext())}`);
+        }
         await view.webContents.loadURL(target.toString());
       } catch (error) {
         if (this.output?.id === id) {
@@ -475,8 +508,7 @@ export class RendererServer {
         return this.problem(response, 404, "renderer window not found");
       }
       try {
-        // A composition is captured whole: every visible layer, composed.
-        const png = stage ? await stage.capture() : (await this.view!.webContents.capturePage()).toPNG();
+        const png = await this.captureOutput();
         if (png.length === 0) return this.problem(response, 502, "renderer produced an empty screenshot");
         if (png.length > 16 * 1024 * 1024) return this.problem(response, 413, "renderer screenshot is too large");
         response.writeHead(200, {
@@ -501,6 +533,7 @@ export class RendererServer {
       if (typeof placements === "string") return this.problem(response, 400, placements);
       try {
         await stage.setPlacements(placements);
+        if (this.overlay && this.output?.qr) this.host?.contentView.addChildView(this.overlay);
       } catch (error) {
         return this.problem(response, 502, error instanceof Error ? error.message : "placement update failed");
       }
@@ -542,7 +575,11 @@ export class RendererServer {
         return this.problem(response, 502, error instanceof Error ? error.message : "renderer remote update failed");
       }
       // The window may have been replaced while the overlay loaded.
-      if (this.output === output) this.overlay?.setVisible(this.onAir && Boolean(output.qr));
+      if (this.output === output && this.overlay) {
+        if (output.qr && this.stage) this.host?.contentView.addChildView(this.overlay);
+        this.overlay.setVisible(this.onAir && Boolean(output.qr));
+        this.publishScreenContext();
+      }
       response.writeHead(204).end();
       return;
     }

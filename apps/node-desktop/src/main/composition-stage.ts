@@ -140,13 +140,15 @@ export class CompositionStage {
   }
 
   /** Composes every visible layer into one PNG of the output's size. */
-  async capture(): Promise<Buffer> {
+  async capture(overlay?: WebContentsView): Promise<Buffer> {
     if (!this.host || this.host.isDestroyed()) throw new Error("composition output is not attached");
     const { width, height } = this.host.getContentBounds();
     if (width <= 0 || height <= 0) throw new Error("composition output has no size");
     const canvas = Buffer.alloc(width * height * 4);
     for (let index = 3; index < canvas.length; index += 4) canvas[index] = 255;
-    for (const view of this.shownViews()) {
+    const views = this.shownViews();
+    if (overlay) views.push(overlay);
+    for (const view of views) {
       const rect = view.getBounds();
       if (rect.width <= 0 || rect.height <= 0) continue;
       const image = await view.webContents.capturePage();

@@ -156,7 +156,7 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 		}
 		mediaRenderer, webRenderer = browserRenderer, browserRenderer
 	} else {
-		mediaRenderer = &renderer.MPV{SocketPath: config.MPVSocketPath, Timeout: config.MPVTimeout}
+		mediaRenderer = &renderer.MPV{SocketPath: config.MPVSocketPath, Timeout: config.MPVTimeout, Remote: controller}
 		if config.RendererMode == "mpv-only" {
 			webRenderer = nil
 		} else {

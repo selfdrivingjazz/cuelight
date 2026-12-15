@@ -416,7 +416,7 @@ export class BrowserNodeController {
         etag = poll.etag;
         mediaRelease = needsMedia ? release : null;
         this.syncPlacements(poll.assignment, presentation, media.url);
-        this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation } });
+        this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation }, remote: null });
         this.syncRemote(poll.assignment, presentation.kind === "web" && presentation.appAccess);
         if (presentation.kind === "unsupported") void this.reportRender({ state: "off_air", error: presentation.reason });
       } catch (error) {
@@ -534,15 +534,27 @@ export class BrowserNodeController {
     let after = 0;
     let failures = 0;
     let session: RemoteSession | null = null;
+    let renewAt = 0;
     while (!signal.aborted && this.credential) {
       try {
-        if (!session || this.now() >= Date.parse(session.expiresAt)) {
+        if (!session || this.now() >= renewAt) {
           session = await this.api.createRemoteSession(this.credential.token, generation);
           if (signal.aborted) return;
+          const ttl = Date.parse(session.expiresAt) - this.now();
+          renewAt = this.now() + Math.max(1000, ttl - Math.min(180000, ttl / 2));
+          failures = 0;
           this.update({ remote: session });
         }
         if (appAccess) {
-          await this.sleep(Math.max(1000, Date.parse(session.expiresAt) - this.now()), signal).catch(() => undefined);
+          // The app owns input. Probe only session liveness so a control restart
+          // cannot leave a dead QR on screen until the next scheduled renewal.
+          const delay = renewAt - this.now();
+          await this.sleep(session.showQr ? Math.min(60000, delay) : delay, signal);
+          if (signal.aborted) return;
+          if (this.now() < renewAt && session.showQr) {
+            await this.api.remoteEvents(this.credential.token, session.sessionId, Number.MAX_SAFE_INTEGER, 0, signal);
+            failures = 0;
+          }
           continue;
         }
         const page = await this.api.remoteEvents(this.credential.token, session.sessionId, after, 25, signal);

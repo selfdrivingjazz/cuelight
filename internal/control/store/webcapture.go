@@ -81,18 +81,18 @@ func (s *WebCaptureRepository) RecordWebCaptureFailure(ctx context.Context, id, 
 // AdoptNodeScreenshots takes, per web media item, the newest completed
 // screenshot from a node whose current assignment (made before the
 // screenshot) targets that item, when it is newer than the item's thumbnail.
-// Hosted items have no server capture, so node screenshots are their only
-// thumbnails.
+// Never publish a screenshot with a live remote QR as a library thumbnail:
+// app media readers don't have operator screenshot permissions.
 func (s *WebCaptureRepository) AdoptNodeScreenshots(ctx context.Context) (int, error) {
 	result, err := s.q(ctx).ExecContext(ctx, `
 		WITH current_assignment AS (
-			SELECT DISTINCT ON (node_id) node_id, media_id, created_at
+			SELECT DISTINCT ON (node_id) node_id, media_id, created_at, show_qr
 			FROM assignments ORDER BY node_id, desired_generation DESC
 		), candidate AS (
 			SELECT DISTINCT ON (m.id) m.id AS item_id, j.result_artifact_digest AS digest,
 			       j.result_media_type AS media_type, j.completion_at
 			FROM media m
-			JOIN current_assignment a ON a.media_id = m.id
+			JOIN current_assignment a ON a.media_id = m.id AND NOT a.show_qr
 			JOIN screenshot_jobs j ON j.node_id = a.node_id AND j.status = 'completed'
 			  AND j.completion_at > a.created_at + interval '5 seconds'
 			WHERE m.kind = 'web' AND (m.thumbnail_captured_at IS NULL OR j.completion_at > m.thumbnail_captured_at)

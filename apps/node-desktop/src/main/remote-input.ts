@@ -141,6 +141,11 @@ export function mapRemoteEvent(event: RemoteEvent, size: ViewSize, cursor: Point
   return [];
 }
 
+export function remoteQrLayout(width: number, height: number) {
+  const side = Math.min(width, height);
+  return { drawnByPlayer: true, corner: "bottom-right", sizePx: Math.max(112, Math.round(side * 0.14)), marginPx: Math.round(side * 0.022) } as const;
+}
+
 /** Validates a URL for a `web` window: absolute http(s) without userinfo. */
 export function webURL(value: string): URL | undefined {
   try {

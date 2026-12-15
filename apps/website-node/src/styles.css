@@ -26,5 +26,4 @@ body { font-family: "Segoe UI", Roboto, Helvetica, Arial, sans-serif; cursor: no
 .hint { bottom: 4vh; }
 .gallery-credit { position: absolute; left: 3vmin; top: 3vmin; max-width: min(78vw, 50rem); display: grid; gap: .2em; padding: .55em .8em; border-radius: .35em; color: #fff; background: rgba(0, 0, 0, .88); font-size: clamp(16px, 2.5vmin, 36px); line-height: 1.25; overflow-wrap: anywhere; pointer-events: none; }
 .gallery-credit strong { font-size: 1.3em; }
-.remote-badge { position: absolute; right: 3vh; bottom: 3vh; display: flex; flex-direction: column; align-items: center; padding: 1.2vh; border-radius: 1.2vh; background: rgba(255, 255, 255, .92); color: #0f172a; font-size: 1.8vh; }
-.remote-badge img { width: 16vh; height: 16vh; margin-bottom: .6vh; }
+.remote-badge { position: absolute; z-index: 1; pointer-events: none; border-radius: 5%; image-rendering: pixelated; }

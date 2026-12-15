@@ -5,6 +5,7 @@ go 1.27
 require (
 	github.com/getkin/kin-openapi v0.147.0
 	github.com/jackc/pgx/v5 v5.7.6
+	github.com/skip2/go-qrcode v0.0.0-20200617195104-da1b6568686e
 	go.etcd.io/bbolt v1.5.0
 	golang.org/x/sys v0.45.0
 )

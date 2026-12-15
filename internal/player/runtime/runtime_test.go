@@ -128,6 +128,19 @@ func TestMediaScheduleWebItemsMaterializeWithoutArtifacts(t *testing.T) {
 	}
 }
 
+func TestDirectMediaGetsRemoteQRWhenRequested(t *testing.T) {
+	h := newHarness(t, []byte("clip"), DeliveryStream)
+	assignment := h.assignment(1, DeliveryStream)
+	assignment.RemoteInput, assignment.ShowQR = true, true
+	if err := h.runtime.Reconcile(context.Background(), assignment); err != nil {
+		t.Fatal(err)
+	}
+	remote := h.renderer.commits[0].Remote
+	if remote == nil || !remote.ShowQR || remote.URL == "" || remote.Generation != 1 {
+		t.Fatal("media was launched without its remote QR")
+	}
+}
+
 func TestWebReleaseCreatesRemoteSessionWithoutArtifacts(t *testing.T) {
 	h := newHarness(t, []byte("bootstrap"), DeliveryStream)
 	h.runtime.config.Features = append(h.runtime.config.Features, "chromium")

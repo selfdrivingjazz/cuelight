@@ -1,10 +1,14 @@
 package renderer
 
 import (
+	"bufio"
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -155,7 +159,7 @@ func (r *renewingRemote) CreateRemoteSession(_ context.Context, generation int64
 		r.fail--
 		return playerclient.RemoteSession{}, errors.New("control plane unavailable")
 	}
-	return playerclient.RemoteSession{ID: "remote-two", RemoteURL: "https://control.example/remote/two", ShowQR: true, ExpiresAt: time.Unix(5000, 0).UTC()}, nil
+	return playerclient.RemoteSession{ID: "remote-two", RemoteURL: "https://control.example/remote/two", ShowQR: true, ExpiresAt: time.Now().Add(time.Hour)}, nil
 }
 
 type updatingSession struct {
@@ -175,6 +179,78 @@ type updatingLauncher struct {
 
 func (l *updatingLauncher) LaunchWeb(context.Context, WebLaunch) (BrowserSession, error) {
 	return l.session, nil
+}
+
+func TestBridgeQRIsSameOriginOnlyAndChangesWithoutPageReload(t *testing.T) {
+	adapter := &Chromium{}
+	state := &chromiumState{remote: &RemoteDescriptor{URL: "https://c.example/remote/one", ShowQR: true}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		adapter.serveRemoteQR(w, r, state)
+	}))
+	defer server.Close()
+	if status, _ := bridgeGet(t, server.URL); status != 404 {
+		t.Fatal("off-origin QR request succeeded")
+	}
+	req, _ := http.NewRequest(http.MethodGet, server.URL, nil)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	response, err := (&http.Client{Timeout: 2 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	reader := bufio.NewReader(response.Body)
+	next := func() []byte {
+		t.Helper()
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = reader.ReadString('\n')
+		pixels, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(line, "data: ")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := png.Decode(bytes.NewReader(pixels)); err != nil {
+			t.Fatal(err)
+		}
+		return pixels
+	}
+	first := next()
+	adapter.mu.Lock()
+	state.remote = &RemoteDescriptor{URL: "https://c.example/remote/two", ShowQR: true}
+	close(state.remoteChanged)
+	state.remoteChanged = nil
+	adapter.mu.Unlock()
+	if bytes.Equal(first, next()) {
+		t.Fatal("the bridge is still drawing the previous remote link")
+	}
+}
+
+func TestAppQRRotatesWithoutInjectingInputOrReloading(t *testing.T) {
+	session := &updatingSession{inputSession: inputSession{capturingBrowserSession: capturingBrowserSession{alive: true}}, updates: make(chan RemoteDescriptor, 1)}
+	launcher := &updatingLauncher{session: session}
+	source := &renewingRemote{served: map[string]bool{}}
+	adapter, err := NewChromium(ChromiumConfig{RuntimeRoot: t.TempDir(), Launcher: launcher, Remote: source, AppTokens: &appTokens{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	candidate := Candidate{Kind: release.PresentationWeb, ReleaseDigest: "guide", WebURL: "https://example.com/", AppAccess: true, MediaID: "m", Remote: &RemoteDescriptor{SessionID: "remote-one", Generation: 12, ShowQR: true, ExpiresAt: time.Now().Add(400 * time.Millisecond)}}
+	if err := adapter.Prepare(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Start(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Stop(ctx)
+	select {
+	case next := <-session.updates:
+		if next.Generation != 12 || !next.ShowQR || next.URL != "https://control.example/remote/two" {
+			t.Fatal("overlay did not receive the replacement phone link")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("QR not renewed")
+	}
 }
 
 func TestChromiumWebRenewsGoneRemoteSession(t *testing.T) {
@@ -268,8 +344,8 @@ func TestChromiumAppAccessPageGetsTokenAndNoNativeInput(t *testing.T) {
 		fragment.Get("view") != "grid" || fragment.Get("cuelight-token") != "app/token+1" || fragment.Get("cuelight-api") != "https://control.example/api/v1" {
 		t.Fatalf("app URL = %q", launch.URL)
 	}
-	if launch.Remote != nil {
-		t.Fatalf("app pages draw their own remote; overlay = %#v", launch.Remote)
+	if launch.Remote == nil || !launch.Remote.ShowQR || launch.Remote.URL != "https://control.example/remote/x" || strings.Contains(launch.URL, "remote/x") {
+		t.Fatal("app QR must be separate from its page URL")
 	}
 	if len(tokens.media) != 1 || tokens.media[0] != "media-7" {
 		t.Fatalf("minted for %v", tokens.media)

@@ -2,7 +2,14 @@ import { useEffect, useState } from "react";
 import { androidBridge } from "./android";
 import type { DisplayMetrics, ScreenPreferences } from "./types";
 
-export type ScreenContext = ScreenPreferences & { version: 1; display: DisplayMetrics };
+export type RemoteQrLayout = { drawnByPlayer: true; corner: "bottom-right"; sizePx: number; marginPx: number };
+
+export function remoteQrLayout(display: DisplayMetrics): RemoteQrLayout {
+  const side = Math.min(display.viewportWidth, display.viewportHeight);
+  return { drawnByPlayer: true, corner: "bottom-right", sizePx: Math.max(112, Math.round(side * 0.14)), marginPx: Math.round(side * 0.022) } as const;
+}
+
+export type ScreenContext = ScreenPreferences & { version: 1; display: DisplayMetrics; remoteQr?: RemoteQrLayout };
 
 export function readDisplay(): DisplayMetrics {
   const output = androidBridge?.outputResolution?.();

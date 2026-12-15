@@ -223,25 +223,25 @@ Web thumbnails are 1920×1080 viewport captures taken by the controller with
 headless Chromium on create, on `POST /media/{id}/refresh`, and every 6 hours
 (`CUELIGHT_CONTROL_WEB_CAPTURE_BROWSER`, otherwise the first `chromium`/`google-chrome`
 on `PATH`; without one only node captures are used). A node screenshot taken
-while a screen shows the page replaces the thumbnail when newer.
+while a screen shows the page replaces the thumbnail when newer, unless **Show QR** is on.
 
 With **Allow remote control** on, the node opens a remote session for `web`
-presentations. The phone page at `/remote/{session}` has a **Trackpad**
+presentations and for any assignment with **Show QR**. The phone page at `/remote/{session}` has a **Trackpad**
 mode with a relative cursor, tap to click, two-finger tap for right click,
 hold-then-drag, two-finger or strip scrolling, a keyboard, and
 Back/Forward/Reload. On `web` releases the player forwards these events to the
 desktop renderer, which injects them as native input. Get a phone link for a
 node's active session on the screen's **Remote** tab (`/screens/{id}/remote`) or with
-`cuelight node remote-link NODE_ID`; **Show QR** also draws one in the corner of the output.
+`cuelight node remote-link NODE_ID`. **Show QR** keeps a code in the bottom-right
+corner above apps, channels and media. The available controls depend on the player and content.
 
 If phones use a different route to control, set `CUELIGHT_CONTROL_REMOTE_PUBLIC_URL`
 to a trusted HTTPS origin such as `https://remote.example.org:8443` and restart
 control. It defaults to `CUELIGHT_CONTROL_PUBLIC_URL` and changes only phone links
 and QR codes. Serve `/remote/…`, the page's static assets and
 `/api/v1/remote/sessions/…` from that origin, forwarding the Authorization header.
-Keep phone links private: the fragment contains the remote token. App-access
-guides get a fresh QR through their regular event polls before the 12-hour
-session expires. The previous code works until its deadline.
+Keep phone links and screenshots showing the code private. The player refreshes
+the QR before the 12-hour session expires.
 
 Remote settings stick to the screen: an assignment that omits `remoteInput`/`showQr`
 (the bulk assign, `cuelight play`, `cuelight assignment set` without remote flags) keeps
@@ -269,8 +269,10 @@ the node is reassigned, revoked, or unregistered; the page renews with
 The page calls the `/api/v1/app/*` endpoints with `Authorization: Bearer
 <token>` (CORS `*`, no cookies): `app/context`, `app/media` (+ `/{id}`, `/content`,
 `/thumbnail`; the last two also accept `?access_token=`), `app/playlists`, and
-`app/remote/events` (long-poll the phone remote's events). Nodes don't inject native
-input or draw their remote QR on app-access pages; the page handles remote input itself.
+`app/remote/events` (long-poll the phone remote's events). The app handles input
+itself. When the player draws the QR, `cuelightScreenContext` includes
+`remoteQr: { drawnByPlayer: true, corner: "bottom-right", sizePx, marginPx }`.
+Leave `sizePx + marginPx` CSS pixels free at the bottom right for the code.
 The spec is served at `GET /api/v1/openapi.yaml`. An integration server uses a normal
 operator token with `media_read` (plus `media_write` to create its web media item).
 
@@ -300,8 +302,9 @@ phone.set({ version: 1, title: "Crossroads", status: "HP 4 / 4", widgets: [
 
 Call `set` with a complete replacement whenever state changes, `set(null)` to hide it,
 and `close()` when finished. The optional `onInput(event)` receives TV, text, pointer and
-wheel events. Direct apps can use `onRemote(remote)` to draw a QR for `remote.url` when
-`remote?.showQr` is true. Keep that phone link private.
+wheel events. For older players without `remoteQr`, direct apps can use
+`onRemote(remote)` to draw a QR for `remote.url` when `remote?.showQr` is true.
+Keep that phone link private.
 
 The SDK renews the app token and registers controls at `POST /api/v1/app/remote/controls`.
 The phone reads them with its session bearer at `GET /api/v1/remote/sessions/{sessionId}/controls`.

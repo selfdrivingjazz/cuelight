@@ -7,7 +7,7 @@ import type { NodeSnapshot, RenderState } from "./controller";
 import type { Overlay } from "./placements";
 import { isWebItem, nextScheduleChange, scheduledItem } from "./presentation";
 import type { CompositionView, ContentView, LayerView, MediaItem, Presentation, ScheduleItem } from "./presentation";
-import { appScreenURL, useDisplay, type ScreenContext } from "./screen-context";
+import { appScreenURL, remoteQrLayout, useDisplay, type RemoteQrLayout, type ScreenContext } from "./screen-context";
 import { LocalCredentialStorage } from "./storage";
 import type { ClaimStarted, DisplayMetadata, RemoteEvent, RemoteSession } from "./types";
 import { setVideoSource } from "./video-source";
@@ -21,6 +21,7 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const display = useDisplay();
   const view = snapshot.view;
+  const remoteQr = view.phase === "presenting" && view.assignment.showQr ? remoteQrLayout(display) : undefined;
   useEffect(() => { controller.reportDisplay(display); }, [controller, display, view.phase]);
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
         <PresentationView
           key={`${view.assignment.desiredGeneration}`}
           presentation={view.presentation}
-          context={{ version: 1, galleryMode: false, uiScale: "auto", ...view.assignment.screenPreferences, display }}
+          context={{ version: 1, galleryMode: false, uiScale: "auto", ...view.assignment.screenPreferences, display, remoteQr }}
           overlays={snapshot.overlays}
           report={report}
           videoRef={videoRef}
@@ -68,7 +69,7 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
         />
       )}
       {soundBlocked && view.phase === "presenting" && <div className="hint">Press OK or tap to turn on sound</div>}
-      {snapshot.remote && snapshot.remote.showQr && !(view.phase === "presenting" && view.presentation.kind === "web" && view.presentation.appAccess) && <RemoteBadge session={snapshot.remote} />}
+      {remoteQr && snapshot.remote?.showQr && <RemoteBadge session={snapshot.remote} layout={remoteQr} />}
       {snapshot.offline && <div className="offline" role="status">Reconnecting to Cuelight…</div>}
     </main>
   );
@@ -100,10 +101,11 @@ function PairingScreen({ claim }: { claim: ClaimStarted }) {
   );
 }
 
-function RemoteBadge({ session }: { session: RemoteSession }) {
+function RemoteBadge({ session, layout }: { session: RemoteSession; layout: RemoteQrLayout }) {
   const qr = useQrCode(session.remoteUrl);
   if (!qr) return null;
-  return <div className="remote-badge"><img src={qr} alt="Remote control QR code" /><span>Scan for remote</span></div>;
+  return <img className="remote-badge" src={qr} alt="Remote control QR code"
+    style={{ width: layout.sizePx, height: layout.sizePx, right: layout.marginPx, bottom: layout.marginPx }} />;
 }
 
 function PresentationView({ presentation, context, overlays, report, videoRef, onSoundBlocked }: {
@@ -390,7 +392,7 @@ function useQrCode(text: string): string {
   useEffect(() => {
     let current = true;
     if (!text) { setDataUrl(""); return; }
-    QRCode.toDataURL(text, { margin: 1, width: 560, errorCorrectionLevel: "M" })
+    QRCode.toDataURL(text, { margin: 4, scale: 10, errorCorrectionLevel: "M" })
       .then((value) => { if (current) setDataUrl(value); })
       .catch(() => { if (current) setDataUrl(""); });
     return () => { current = false; };

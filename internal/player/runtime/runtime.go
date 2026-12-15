@@ -334,7 +334,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	if err != nil {
 		return r.fail(ctx, generation, "materialize release", err)
 	}
-	if assignment.RemoteInput && candidate.Kind == release.PresentationWeb {
+	keepSource := false
+	defer func() {
+		if !keepSource && revoke != nil {
+			revoke()
+		}
+	}()
+	if assignment.RemoteInput && (assignment.ShowQR || candidate.Kind == release.PresentationWeb) {
 		remoteController, ok := r.deps.Controller.(RemoteController)
 		if !ok {
 			return r.fail(ctx, generation, "create remote session", errors.New("controller does not support remote input"))
@@ -345,12 +351,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 		}
 		candidate.Remote = &renderer.RemoteDescriptor{SessionID: session.ID, Generation: assignment.DesiredGeneration, URL: session.RemoteURL, ShowQR: session.ShowQR, ExpiresAt: session.ExpiresAt}
 	}
-	keepSource := false
-	defer func() {
-		if !keepSource && revoke != nil {
-			revoke()
-		}
-	}()
 	r.snapshot.CandidateDigest = candidate.ReleaseDigest
 	r.snapshot.PresentationKind = candidate.Kind
 	if err := r.transition(generation, StatePrepared, "prepare renderer", ""); err != nil {

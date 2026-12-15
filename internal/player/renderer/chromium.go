@@ -94,11 +94,10 @@ type chromiumState struct {
 	// schedule shows its blank page); guarded by Chromium.mu.
 	scheduleItem string
 
-	// remoteMu guards remote and the renewal backoff once the state is serving.
-	remoteMu      sync.Mutex
+	// A schedule can replace its window while the remote session rotates.
 	remote        *RemoteDescriptor
-	remoteRetryAt time.Time
-	remoteBackoff time.Duration
+	remoteChanged chan struct{}
+	bridge        bool
 }
 
 func NewChromium(config ChromiumConfig) (*Chromium, error) {
@@ -150,7 +149,7 @@ func (c *Chromium) prepareWeb(candidate Candidate) error {
 	}
 	c.mu.Lock()
 	removeChromiumState(c.pending)
-	c.pending = &chromiumState{candidate: candidate, remote: copyRemote(candidate.Remote)}
+	c.pending = &chromiumState{candidate: candidate}
 	c.mu.Unlock()
 	return nil
 }
@@ -223,6 +222,16 @@ function reportDisplay(){
 }
 addEventListener("resize",reportDisplay);
 reportDisplay();
+if(location.hash==="#remote-qr"){
+  const qr=new Image();
+  qr.alt="Remote control QR code";
+  qr.style.cssText="position:fixed;bottom:2.2vmin;right:2.2vmin;width:max(112px,14vmin);border-radius:5%;image-rendering:pixelated;pointer-events:none";
+  new EventSource("/bridge/v1/remote-qr").onmessage=event=>{
+    if(!event.data){qr.remove();return}
+    qr.src="data:image/png;base64,"+event.data;
+    document.body.append(qr);
+  };
+}
 `
 
 const mediaDocumentScript = `
@@ -399,11 +408,16 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 		}
 		c.mu.Lock()
 	}
+	state.remote = state.candidate.Remote
+	state.bridge = state.candidate.Kind == release.PresentationMedia
 	if state.candidate.Kind == release.PresentationWeb {
 		c.mu.Unlock()
 		return c.startWeb(ctx, state)
 	}
 	mux := http.NewServeMux()
+	if state.remote != nil && state.remote.ShowQR {
+		mux.HandleFunc("GET /bridge/v1/remote-qr", func(w http.ResponseWriter, r *http.Request) { c.serveRemoteQR(w, r, state) })
+	}
 	mux.HandleFunc("POST /bridge/v1/display", c.serveDisplay)
 	mux.HandleFunc("GET /bridge/v1/screen-preferences", c.serveScreenPreferences)
 	mux.HandleFunc("/bridge/v1/ready", func(w http.ResponseWriter, r *http.Request) { c.serveReady(w, r, state) })
@@ -432,7 +446,7 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 	if state.candidate.Kind == release.PresentationComposition {
 		return c.startComposition(ctx, state, base)
 	}
-	session, err := c.launcher.Launch(ctx, base+"/", state.profile)
+	session, err := c.launcher.Launch(ctx, bridgePage(state, base+"/"), state.profile)
 	if err != nil {
 		_ = server.Close()
 		c.mu.Lock()
@@ -447,7 +461,15 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 		_ = c.abortPending(context.Background())
 		return err
 	}
+	c.startRemote(state, nil)
 	return nil
+}
+
+func bridgePage(state *chromiumState, target string) string {
+	if remote := state.candidate.Remote; remote != nil && remote.ShowQR {
+		return target + "#remote-qr"
+	}
+	return target
 }
 
 // startSchedule shows the item active now, waits for the bridge page (or the
@@ -475,6 +497,7 @@ func (c *Chromium) startSchedule(ctx context.Context, state *chromiumState, base
 	c.mu.Lock()
 	c.stopWorker = stop
 	c.mu.Unlock()
+	c.startRemote(state, nil)
 	go c.runSchedule(workerCtx, state, base)
 	return nil
 }
@@ -534,19 +557,23 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 	c.mu.Unlock()
 	var (
 		session BrowserSession
+		remote  *RemoteDescriptor
 		err     error
 	)
 	switch {
 	case item == nil:
-		session, err = c.launcher.Launch(ctx, base+"/blank.html", state.profile)
+		session, err = c.launcher.Launch(ctx, bridgePage(state, base+"/blank.html"), state.profile)
 	case item.WebURL != "":
 		launcher, ok := c.launcher.(WebBrowserLauncher)
 		if !ok {
 			return errors.New("web schedule items require the desktop renderer")
 		}
-		session, err = launcher.LaunchWeb(ctx, WebLaunch{URL: item.WebURL})
+		c.mu.Lock()
+		remote = state.remote
+		c.mu.Unlock()
+		session, err = launcher.LaunchWeb(ctx, WebLaunch{URL: item.WebURL, Remote: remote})
 	default:
-		session, err = c.launcher.Launch(ctx, base+"/items/"+url.PathEscape(item.ID)+".html", state.profile)
+		session, err = c.launcher.Launch(ctx, bridgePage(state, base+"/items/"+url.PathEscape(item.ID)+".html"), state.profile)
 	}
 	if err != nil {
 		return err
@@ -560,7 +587,16 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 	}
 	previous := c.session
 	c.session, state.scheduleItem = session, itemID
+	state.bridge = item == nil || item.WebURL == ""
+	current := state.remote
 	c.mu.Unlock()
+	if remote != nil && current != remote {
+		if overlay, ok := session.(BrowserRemoteSession); ok {
+			if err := overlay.UpdateRemote(ctx, *current); err != nil {
+				c.logf("scheduled remote QR refresh: %v\n", err)
+			}
+		}
+	}
 	if previous != nil && previous != session {
 		_ = previous.Stop(context.Background())
 	}
@@ -586,7 +622,7 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 		if err != nil {
 			return fmt.Errorf("mint app token: %w", err)
 		}
-		launch.URL, launch.Remote = WithAppToken(launch.URL, token.Token, token.APIURL), nil
+		launch.URL = WithAppToken(launch.URL, token.Token, token.APIURL)
 		c.mu.Lock()
 		prefs := c.preferences
 		c.mu.Unlock()
@@ -607,50 +643,15 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 		_ = session.Stop(context.Background())
 		return err
 	}
-	var stopWorker context.CancelFunc
-	if state.remote != nil && c.Remote != nil {
-		var workerCtx context.Context
-		if input, ok := session.(BrowserInputSession); ok && !app {
-			workerCtx, stopWorker = context.WithCancel(context.Background())
-			go c.forwardRemoteInput(workerCtx, state, input)
-		} else if app {
-			workerCtx, stopWorker = context.WithCancel(context.Background())
-			go c.keepRemoteSession(workerCtx, state)
-		}
-	}
 	c.mu.Lock()
-	c.session, c.stopWorker = session, stopWorker
-	state.ready = true
+	c.session, state.ready = session, true
 	c.mu.Unlock()
-	return nil
-}
-
-// keepRemoteSession replaces the remote session when it expires so an
-// app-access page, which polls the node's active session itself, keeps a live
-// remote.
-func (c *Chromium) keepRemoteSession(ctx context.Context, state *chromiumState) {
-	for {
-		current := state.currentRemote()
-		if current.ExpiresAt.IsZero() {
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(time.Until(current.ExpiresAt)):
-		}
-		if _, err := c.renewRemote(ctx, state, current.SessionID); err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			c.logf("app remote session renewal failed: %v\n", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-		}
+	var input BrowserInputSession
+	if !app {
+		input, _ = session.(BrowserInputSession)
 	}
+	c.startRemote(state, input)
+	return nil
 }
 
 // WithAppToken appends the app token and API base to pageURL's fragment as
@@ -668,103 +669,6 @@ func WithAppToken(pageURL, token, apiURL string) string {
 	}
 	parts = append(parts, "cuelight-token="+url.QueryEscape(token), "cuelight-api="+url.QueryEscape(apiURL))
 	return base + "#" + strings.Join(parts, "&")
-}
-
-const remoteInputPollWait = 25 * time.Second
-
-func (c *Chromium) forwardRemoteInput(ctx context.Context, state *chromiumState, input BrowserInputSession) {
-	var after int64
-	for ctx.Err() == nil {
-		current := state.currentRemote()
-		page, err := c.Remote.PollRemoteEvents(ctx, current.SessionID, after, remoteInputPollWait)
-		if errors.Is(err, playerclient.ErrRemoteSessionGone) && ctx.Err() == nil {
-			renewed, renewErr := c.renewRemote(ctx, state, current.SessionID)
-			if renewErr == nil {
-				if updater, ok := input.(BrowserRemoteSession); ok {
-					if err := updater.UpdateRemote(ctx, renewed); err != nil && ctx.Err() == nil {
-						c.logf("remote QR refresh failed: %v\n", err)
-					}
-				}
-				continue
-			}
-			err = renewErr
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return
-			}
-			c.logf("remote input poll failed: %v\n", err)
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(time.Second):
-			}
-			continue
-		}
-		if len(page.Events) > 0 {
-			if err := input.SendInput(ctx, page.Events); err != nil && ctx.Err() == nil {
-				c.logf("remote input delivery failed: %v\n", err)
-			}
-		}
-		if page.NextSequence > after {
-			after = page.NextSequence
-		}
-	}
-}
-
-const (
-	remoteRenewMinBackoff = time.Second
-	remoteRenewMaxBackoff = 30 * time.Second
-)
-
-var errRemoteRenewBackoff = errors.New("remote session renewal backing off")
-
-func copyRemote(remote *RemoteDescriptor) *RemoteDescriptor {
-	if remote == nil || remote.SessionID == "" {
-		return nil
-	}
-	value := *remote
-	return &value
-}
-
-func (s *chromiumState) currentRemote() RemoteDescriptor {
-	s.remoteMu.Lock()
-	defer s.remoteMu.Unlock()
-	return *s.remote
-}
-
-// renewRemote replaces the remote session staleID once: concurrent pollers
-// serialise on remoteMu and reuse the replacement, and failures back off
-// exponentially so a down control plane is not stampeded.
-func (c *Chromium) renewRemote(ctx context.Context, state *chromiumState, staleID string) (RemoteDescriptor, error) {
-	state.remoteMu.Lock()
-	defer state.remoteMu.Unlock()
-	if state.remote.SessionID != staleID {
-		return *state.remote, nil
-	}
-	creator, ok := c.Remote.(RemoteSessionCreator)
-	if !ok {
-		return RemoteDescriptor{}, errors.New("remote source cannot renew sessions")
-	}
-	now := time.Now()
-	if now.Before(state.remoteRetryAt) {
-		return RemoteDescriptor{}, errRemoteRenewBackoff
-	}
-	session, err := creator.CreateRemoteSession(ctx, state.remote.Generation)
-	if err == nil && session.ID == "" {
-		err = errors.New("renewed remote session has no id")
-	}
-	if err != nil {
-		if ctx.Err() == nil {
-			state.remoteBackoff = min(max(2*state.remoteBackoff, remoteRenewMinBackoff), remoteRenewMaxBackoff)
-			state.remoteRetryAt = now.Add(state.remoteBackoff)
-		}
-		return RemoteDescriptor{}, fmt.Errorf("renew remote session: %w", err)
-	}
-	state.remoteBackoff, state.remoteRetryAt = 0, time.Time{}
-	state.remote = &RemoteDescriptor{SessionID: session.ID, Generation: state.remote.Generation, URL: session.RemoteURL, ShowQR: session.ShowQR, ExpiresAt: session.ExpiresAt}
-	c.logf("remote session %s renewed as %s\n", staleID, session.ID)
-	return *state.remote, nil
 }
 
 func (c *Chromium) logf(format string, args ...any) {
