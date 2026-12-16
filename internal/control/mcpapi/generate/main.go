@@ -17,7 +17,7 @@ import (
 
 type object = map[string]any
 
-// Each operation is reviewed by effect, including operations not yet exposed.
+// Each operation is reviewed by effect, including native and protocol routes.
 // Unlisted operations never inherit the permissions of a sibling HTTP method.
 var policies = []struct{ role, effect, ids string }{
 	{"member", "read", `listNodes getNode getNodeStatus getNodeCapabilities getNodeAssignment listAssignments getNodePlacements listUploads headUpload listMedia getMedia listPlaylists getPlaylist listCompositions getComposition`},
@@ -26,11 +26,15 @@ var policies = []struct{ role, effect, ids string }{
 	{"member", "replace", `updatePlaylist updateComposition createNodePlacement putNodeAssignment`},
 	{"member", "delete", `deleteMedia deleteComposition deleteNodePlacement`},
 	{"organizer", "clear", `clearNodePlacements`},
-	{"native", "read", `getOperatorMe listAdminTokens listPlacementTokens listNodeEvents listAssets getAsset getMediaUsage headMediaContent getMediaContent getMediaThumbnail getResourceUsage listProfiles getActiveProfile getProfile listReleases getRelease getScreenshot getScreenshotContent listBrowserNodes getSoftwareOverview listSoftwareReleases getSoftwareRelease listNodeSoftware getNodeSoftware`},
+	{"member", "read", `listAssets getAsset getMediaUsage headMediaContent getMediaContent getMediaThumbnail getResourceUsage listProfiles getProfile listReleases getRelease`},
+	{"organizer", "read", `listNodeEvents getActiveProfile getScreenshot listBrowserNodes getSoftwareOverview listSoftwareReleases getSoftwareRelease listNodeSoftware getNodeSoftware`},
+	{"organizer", "create", `createScreenshot`},
+	{"native", "read", `getOperatorMe listAdminTokens listPlacementTokens getScreenshotContent`},
 	{"native", "credential", `createEnrollmentToken revokeAdminToken unregisterNode createNodeRecoveryToken createNodeRemoteLink createPlacementToken revokePlacementToken claimBrowserNode revokeBrowserNode`},
-	{"native", "host", `registerLocalAsset refreshMedia createScreenshot checkSoftwareFeed`},
-	{"native", "edit", `putMediaThumbnail createProfile updateProfile publishRelease importSoftwareRelease`},
-	{"native", "delete", `deleteProfile`},
+	{"native", "host", `registerLocalAsset refreshMedia checkSoftwareFeed`},
+	{"native", "replace", `putMediaThumbnail`},
+	{"native", "fleet", `createProfile updateProfile deleteProfile`},
+	{"native", "publish", `publishRelease importSoftwareRelease`},
 	{"native", "rollout", `activateProfile setNodeSoftwareTarget clearNodeSoftwareTarget rolloutSoftware`},
 	{"protocol", "read", `getHealth getOpenApiSpec getNextScreenshot getPlayerAssignment getPlayerRelease headPlayerArtifact getPlayerArtifact getPlayerPlacements readPhoneControls pollPlayerRemoteEvents getAppContext listAppMedia getAppMedia headAppMediaContent getAppMediaContent getAppMediaThumbnail listAppPlaylists getAppPlaylist pollAppRemoteEvents pollBrowserNodeClaim getBrowserNodePlacements getPlayerSoftwareRelease headPlayerSoftwareArtifact getPlayerSoftwareArtifact downloadSoftwareArtifact`},
 	{"protocol", "edit", `claimScreenshot completeScreenshot putPlayerCapabilities postPlayerReport appendPlayerEvents setAppControls postRemoteEvent`},
@@ -129,11 +133,15 @@ func manifest() []byte {
 			entry["destructiveHint"] = entry["effect"] == "replace" || !read && entry["effect"] != "create" && !strings.HasPrefix(id, "create") && id != "appendUpload" && id != "completeUpload"
 			entry["idempotentHint"] = read || method == "put" || method == "delete" || id == "appendUpload" || id == "updateScreenPreferences" || id == "updateNode"
 			operator := false
+			var auth []string
 			for _, scheme := range array(op["security"]) {
-				if _, ok := scheme.(object)["operatorToken"]; ok {
-					operator = true
+				for key := range scheme.(object) {
+					operator = operator || key == "operatorToken"
+					auth = append(auth, key)
 				}
 			}
+			sort.Strings(auth)
+			entry["credentials"] = auth
 			if operator != (entry["role"] != "protocol") {
 				panic("credential class changed: " + id)
 			}
@@ -157,7 +165,13 @@ func manifest() []byte {
 					required = append(required, key)
 				}
 			}
-			for _, raw := range append(array(methods["parameters"]), array(op["parameters"])...) {
+			parameters := append(array(methods["parameters"]), array(op["parameters"])...)
+			switch id {
+			case "listProfiles", "listBrowserNodes", "listSoftwareReleases", "listNodeSoftware":
+				// These services return whole snapshots. The MCP adapter pages them.
+				parameters = append(parameters, object{"$ref": "#/components/parameters/PageCursor"}, object{"$ref": "#/components/parameters/PageLimit"})
+			}
+			for _, raw := range parameters {
 				p := resolve(doc, raw, 0).(object)
 				key := p["name"].(string)
 				if p["in"] == "header" {
@@ -166,6 +180,14 @@ func manifest() []byte {
 				schema := p["schema"].(object)
 				if desc := p["description"]; desc != nil {
 					schema["description"] = desc
+				}
+				if id == "getMediaContent" && key == "range" {
+					schema["pattern"] = `^bytes=[0-9]{1,18}-[0-9]{1,18}$`
+					schema["description"] = "One inclusive range of up to 524288 bytes, e.g. bytes=0-65535."
+					p["required"] = true
+				}
+				if key == "version" {
+					schema["maxLength"] = 128
 				}
 				if key == "ifMatch" {
 					schema["description"] = `Quoted ETag from the current resource. For a new assignment use "generation:0".`
@@ -200,6 +222,14 @@ func manifest() []byte {
 			// These exclusive targets and conditional key are specified in prose in
 			// the HTTP contract. Make them machine-readable for MCP clients.
 			switch id {
+			case "createScreenshot":
+				body := props["body"].(object)
+				body["additionalProperties"] = false
+				fields := body["properties"].(object)
+				fields["ttlSeconds"].(object)["maximum"] = 900
+				expected := fields["expected"].(object)
+				expected["additionalProperties"] = false
+				expected["properties"].(object)["itemId"].(object)["maxLength"] = 128
 			case "putNodeAssignment":
 				props["body"].(object)["oneOf"] = []object{{"required": []string{"mediaId"}}, {"required": []string{"playlistId"}}, {"required": []string{"compositionId"}}}
 			case "createPlaylist", "updatePlaylist":
@@ -219,7 +249,9 @@ func manifest() []byte {
 			}
 			entry["inputSchema"] = schema
 			entry["parameters"] = params
-			if summary, ok := op["summary"].(string); ok {
+			if description, ok := adapterDescriptions[id]; ok {
+				entry["description"] = description
+			} else if summary, ok := op["summary"].(string); ok {
 				entry["description"] = summary
 			} else {
 				switch id {
@@ -260,7 +292,11 @@ func manifest() []byte {
 	return buf.Bytes()
 }
 func main() {
-	if err := os.WriteFile("manifest.json", manifest(), 0644); err != nil {
+	data := manifest()
+	if err := os.WriteFile("coverage.md", coverage(data), 0644); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile("manifest.json", data, 0644); err != nil {
 		panic(err)
 	}
 }

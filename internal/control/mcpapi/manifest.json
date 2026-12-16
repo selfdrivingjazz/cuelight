@@ -1,5 +1,8 @@
 {
   "activateProfile": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Activate profile.",
     "destructiveHint": true,
     "effect": "rollout",
@@ -43,6 +46,9 @@
     ]
   },
   "appendPlayerEvents": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -55,6 +61,9 @@
   "appendUpload": {
     "contentTypes": [
       "application/offset+octet-stream"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Append base64 data at the current upload offset (up to 750,000 decoded bytes).",
     "destructiveHint": false,
@@ -106,6 +115,9 @@
     ]
   },
   "checkSoftwareFeed": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Check software feed.",
     "destructiveHint": true,
     "effect": "host",
@@ -128,6 +140,9 @@
   "claimBrowserNode": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Claim browser node.",
     "destructiveHint": true,
@@ -174,6 +189,9 @@
     ]
   },
   "claimScreenshot": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -184,6 +202,9 @@
     "role": "protocol"
   },
   "clearNodePlacements": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Remove every placement from one screen.",
     "destructiveHint": true,
     "effect": "clear",
@@ -227,6 +248,9 @@
     ]
   },
   "clearNodeSoftwareTarget": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Clear node software target.",
     "destructiveHint": true,
     "effect": "rollout",
@@ -260,6 +284,9 @@
     ]
   },
   "completeScreenshot": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -270,6 +297,9 @@
     "role": "protocol"
   },
   "completeUpload": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Complete upload.",
     "destructiveHint": false,
     "effect": "edit",
@@ -313,6 +343,9 @@
     ]
   },
   "createAppToken": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "credential",
     "idempotentHint": false,
@@ -323,6 +356,9 @@
     "role": "protocol"
   },
   "createBrowserNodeAppToken": {
+    "credentials": [
+      "browserNodeToken"
+    ],
     "destructiveHint": false,
     "effect": "credential",
     "idempotentHint": false,
@@ -335,6 +371,9 @@
   "createComposition": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Create composition.",
     "destructiveHint": false,
@@ -556,6 +595,9 @@
     ]
   },
   "createEnrollmentToken": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Create enrollment token.",
     "destructiveHint": false,
     "effect": "credential",
@@ -592,6 +634,9 @@
   "createMedia": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Create media.",
     "destructiveHint": false,
@@ -781,6 +826,10 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken",
+      "placementToken"
+    ],
     "description": "Place content in one screen zone, replacing its active placement.",
     "destructiveHint": true,
     "effect": "replace",
@@ -927,6 +976,9 @@
     ]
   },
   "createNodeRecoveryToken": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Create node recovery token.",
     "destructiveHint": false,
     "effect": "credential",
@@ -970,6 +1022,9 @@
     ]
   },
   "createNodeRemoteLink": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Mint a phone link for the node's remote-input session, opening one for its current assignment if it has none (as after a control restart).",
     "destructiveHint": false,
     "effect": "credential",
@@ -1005,6 +1060,9 @@
   "createPlacementToken": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Create placement token.",
     "destructiveHint": false,
@@ -1100,6 +1158,9 @@
     ]
   },
   "createPlayerRemoteSession": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "credential",
     "idempotentHint": false,
@@ -1112,6 +1173,9 @@
   "createPlaylist": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Create playlist.",
     "destructiveHint": false,
@@ -1217,9 +1281,12 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Create profile.",
     "destructiveHint": false,
-    "effect": "edit",
+    "effect": "fleet",
     "idempotentHint": false,
     "inputSchema": {
       "additionalProperties": false,
@@ -1313,16 +1380,21 @@
     "contentTypes": [
       "application/json"
     ],
-    "description": "Create screenshot.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Queue one screen capture. Check its status with get_screenshot. Only the operator API returns the image.",
     "destructiveHint": false,
-    "effect": "host",
+    "effect": "create",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "body": {
+          "additionalProperties": false,
           "properties": {
             "expected": {
+              "additionalProperties": false,
               "properties": {
                 "effectiveAt": {
                   "format": "date-time",
@@ -1332,6 +1404,7 @@
                   "type": "boolean"
                 },
                 "itemId": {
+                  "maxLength": 128,
                   "type": "string"
                 },
                 "releaseDigest": {
@@ -1347,6 +1420,7 @@
             },
             "ttlSeconds": {
               "format": "int64",
+              "maximum": 900,
               "minimum": 0,
               "type": "integer"
             }
@@ -1378,7 +1452,7 @@
     },
     "path": "/screenshots",
     "readOnlyHint": false,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_write"
     ]
@@ -1386,6 +1460,9 @@
   "createUpload": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Create upload.",
     "destructiveHint": false,
@@ -1445,6 +1522,9 @@
     ]
   },
   "deleteComposition": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Delete composition.",
     "destructiveHint": true,
     "effect": "delete",
@@ -1495,6 +1575,9 @@
     ]
   },
   "deleteMedia": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Delete one web page from the library. Uploaded files cannot be deleted.",
     "destructiveHint": true,
     "effect": "delete",
@@ -1528,6 +1611,10 @@
     ]
   },
   "deleteNodePlacement": {
+    "credentials": [
+      "operatorToken",
+      "placementToken"
+    ],
     "description": "Delete node placement.",
     "destructiveHint": true,
     "effect": "delete",
@@ -1580,9 +1667,12 @@
     ]
   },
   "deleteProfile": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Delete profile.",
     "destructiveHint": true,
-    "effect": "delete",
+    "effect": "fleet",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
@@ -1613,6 +1703,7 @@
     ]
   },
   "downloadSoftwareArtifact": {
+    "credentials": null,
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1623,6 +1714,7 @@
     "role": "protocol"
   },
   "enrollPlayer": {
+    "credentials": null,
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -1633,6 +1725,9 @@
     "role": "protocol"
   },
   "getActiveProfile": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get active profile.",
     "destructiveHint": false,
     "effect": "read",
@@ -1647,12 +1742,15 @@
     "parameters": {},
     "path": "/profiles/active",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "assignment_read"
     ]
   },
   "getAppContext": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1663,6 +1761,9 @@
     "role": "protocol"
   },
   "getAppMedia": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1673,6 +1774,9 @@
     "role": "protocol"
   },
   "getAppMediaContent": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1683,6 +1787,9 @@
     "role": "protocol"
   },
   "getAppMediaThumbnail": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1693,6 +1800,9 @@
     "role": "protocol"
   },
   "getAppPlaylist": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1703,6 +1813,9 @@
     "role": "protocol"
   },
   "getAsset": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get asset.",
     "destructiveHint": false,
     "effect": "read",
@@ -1730,12 +1843,15 @@
     },
     "path": "/assets/{assetId}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "getBrowserNodePlacements": {
+    "credentials": [
+      "browserNodeToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1746,6 +1862,9 @@
     "role": "protocol"
   },
   "getComposition": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get composition.",
     "destructiveHint": false,
     "effect": "read",
@@ -1779,6 +1898,7 @@
     ]
   },
   "getHealth": {
+    "credentials": null,
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1789,6 +1909,9 @@
     "role": "protocol"
   },
   "getMedia": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get media.",
     "destructiveHint": false,
     "effect": "read",
@@ -1822,7 +1945,10 @@
     ]
   },
   "getMediaContent": {
-    "description": "Get media content.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read one byte range as base64. Pass the ETag as ifRange to pin the file revision.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1837,11 +1963,14 @@
           "type": "string"
         },
         "range": {
+          "description": "One inclusive range of up to 524288 bytes, e.g. bytes=0-65535.",
+          "pattern": "^bytes=[0-9]{1,18}-[0-9]{1,18}$",
           "type": "string"
         }
       },
       "required": [
-        "mediaId"
+        "mediaId",
+        "range"
       ],
       "type": "object"
     },
@@ -1863,13 +1992,16 @@
     },
     "path": "/media/{mediaId}/content",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "getMediaThumbnail": {
-    "description": "Get media thumbnail.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read a saved poster as base64 (up to 512 KiB).",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1904,12 +2036,15 @@
     },
     "path": "/media/{mediaId}/thumbnail",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "getMediaUsage": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get media usage.",
     "destructiveHint": false,
     "effect": "read",
@@ -1937,12 +2072,15 @@
     },
     "path": "/media/{mediaId}/usage",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "getNextScreenshot": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -1953,6 +2091,9 @@
     "role": "protocol"
   },
   "getNode": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get node.",
     "destructiveHint": false,
     "effect": "read",
@@ -1986,6 +2127,9 @@
     ]
   },
   "getNodeAssignment": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get node assignment.",
     "destructiveHint": false,
     "effect": "read",
@@ -2019,6 +2163,9 @@
     ]
   },
   "getNodeCapabilities": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get node capabilities.",
     "destructiveHint": false,
     "effect": "read",
@@ -2052,6 +2199,10 @@
     ]
   },
   "getNodePlacements": {
+    "credentials": [
+      "operatorToken",
+      "placementToken"
+    ],
     "description": "Get node placements.",
     "destructiveHint": false,
     "effect": "read",
@@ -2085,7 +2236,10 @@
     ]
   },
   "getNodeSoftware": {
-    "description": "Get node software.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Check one screen's installed and targeted player versions.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2112,12 +2266,15 @@
     },
     "path": "/software/nodes/{nodeId}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "getNodeStatus": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Read the latest screen report. Compare observed generation and release with the assignment.",
     "destructiveHint": false,
     "effect": "read",
@@ -2151,6 +2308,7 @@
     ]
   },
   "getOpenApiSpec": {
+    "credentials": null,
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2161,6 +2319,9 @@
     "role": "protocol"
   },
   "getOperatorMe": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get operator me.",
     "destructiveHint": false,
     "effect": "read",
@@ -2179,6 +2340,9 @@
     "scopes": []
   },
   "getPlayerArtifact": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2189,6 +2353,9 @@
     "role": "protocol"
   },
   "getPlayerAssignment": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2199,6 +2366,9 @@
     "role": "protocol"
   },
   "getPlayerPlacements": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2209,6 +2379,9 @@
     "role": "protocol"
   },
   "getPlayerRelease": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2219,6 +2392,9 @@
     "role": "protocol"
   },
   "getPlayerSoftwareArtifact": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2229,6 +2405,9 @@
     "role": "protocol"
   },
   "getPlayerSoftwareRelease": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2239,6 +2418,9 @@
     "role": "protocol"
   },
   "getPlaylist": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get playlist.",
     "destructiveHint": false,
     "effect": "read",
@@ -2272,7 +2454,10 @@
     ]
   },
   "getProfile": {
-    "description": "Get profile.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read a saved profile's screen assignments without activating it.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2299,13 +2484,16 @@
     },
     "path": "/profiles/{profileId}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "assignment_read"
     ]
   },
   "getRelease": {
-    "description": "Get release.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read the content release digest, presentation kind and artifact count.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2332,13 +2520,16 @@
     },
     "path": "/releases/{releaseId}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "release_read"
     ]
   },
   "getResourceUsage": {
-    "description": "Get resource usage.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Find direct references. Continue with nextCursor.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2398,13 +2589,16 @@
     },
     "path": "/usage/{kind}/{id}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "getScreenshot": {
-    "description": "Get screenshot.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Check a screen capture's status and expiry.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2431,12 +2625,15 @@
     },
     "path": "/screenshots/{jobId}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "getScreenshotContent": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Get screenshot content.",
     "destructiveHint": false,
     "effect": "read",
@@ -2470,7 +2667,10 @@
     ]
   },
   "getSoftwareOverview": {
-    "description": "Get software overview.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Check the controller version, latest release and last feed check.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2484,13 +2684,16 @@
     "parameters": {},
     "path": "/software",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "getSoftwareRelease": {
-    "description": "Get software release.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Get player version, publication date and artifact count.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2498,6 +2701,7 @@
       "additionalProperties": false,
       "properties": {
         "version": {
+          "maxLength": 128,
           "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",
           "type": "string"
         }
@@ -2517,12 +2721,15 @@
     },
     "path": "/software/releases/{version}",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "headAppMediaContent": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2533,7 +2740,10 @@
     "role": "protocol"
   },
   "headMediaContent": {
-    "description": "Head media content.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Get the file size, media type and ETag before reading byte ranges.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2560,12 +2770,15 @@
     },
     "path": "/media/{mediaId}/content",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "headPlayerArtifact": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2576,6 +2789,9 @@
     "role": "protocol"
   },
   "headPlayerSoftwareArtifact": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2586,6 +2802,9 @@
     "role": "protocol"
   },
   "headUpload": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Head upload.",
     "destructiveHint": false,
     "effect": "read",
@@ -2622,9 +2841,12 @@
     "contentTypes": [
       "multipart/form-data"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Import software release.",
     "destructiveHint": true,
-    "effect": "edit",
+    "effect": "publish",
     "idempotentHint": false,
     "inputSchema": {
       "additionalProperties": false,
@@ -2665,6 +2887,9 @@
     ]
   },
   "leaseBrowserNodeMediaToken": {
+    "credentials": [
+      "browserNodeToken"
+    ],
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -2675,6 +2900,9 @@
     "role": "protocol"
   },
   "listAdminTokens": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List admin tokens.",
     "destructiveHint": false,
     "effect": "read",
@@ -2695,6 +2923,9 @@
     ]
   },
   "listAppMedia": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2705,6 +2936,9 @@
     "role": "protocol"
   },
   "listAppPlaylists": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2715,6 +2949,9 @@
     "role": "protocol"
   },
   "listAssets": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List assets.",
     "destructiveHint": false,
     "effect": "read",
@@ -2777,12 +3014,15 @@
     },
     "path": "/assets",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "media_read"
     ]
   },
   "listAssignments": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List assignments.",
     "destructiveHint": false,
     "effect": "read",
@@ -2851,26 +3091,53 @@
     ]
   },
   "listBrowserNodes": {
-    "description": "List browser nodes.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List paired browser screens and last contact times.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "method": "GET",
     "name": "list_browser_nodes",
-    "parameters": {},
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
     "path": "/browser-nodes",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "listCompositions": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List compositions.",
     "destructiveHint": false,
     "effect": "read",
@@ -2912,6 +3179,9 @@
     ]
   },
   "listMedia": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List media.",
     "destructiveHint": false,
     "effect": "read",
@@ -3033,7 +3303,10 @@
     ]
   },
   "listNodeEvents": {
-    "description": "List node events.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List event types and times. Pass page.nextCursor to continue.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3079,32 +3352,59 @@
     },
     "path": "/nodes/{nodeId}/events",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "listNodeSoftware": {
-    "description": "List node software.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Compare installed and targeted player versions by screen.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "method": "GET",
     "name": "list_node_software",
-    "parameters": {},
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
     "path": "/software/nodes",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "listNodes": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List Cuelight screens with IDs, names, and desired generations.",
     "destructiveHint": false,
     "effect": "read",
@@ -3173,6 +3473,9 @@
     ]
   },
   "listPlacementTokens": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List placement tokens.",
     "destructiveHint": false,
     "effect": "read",
@@ -3206,6 +3509,9 @@
     ]
   },
   "listPlaylists": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List playlists.",
     "destructiveHint": false,
     "effect": "read",
@@ -3247,27 +3553,54 @@
     ]
   },
   "listProfiles": {
-    "description": "List profiles.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List saved screen profiles and screen counts.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "method": "GET",
     "name": "list_profiles",
-    "parameters": {},
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
     "path": "/profiles",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "assignment_read"
     ]
   },
   "listReleases": {
-    "description": "List releases.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List signed content releases by ID and digest.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3329,32 +3662,59 @@
     },
     "path": "/releases",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "member",
     "scopes": [
       "release_read"
     ]
   },
   "listSoftwareReleases": {
-    "description": "List software releases.",
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List imported player versions, newest first.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
-      "properties": {},
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "method": "GET",
     "name": "list_software_releases",
-    "parameters": {},
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      }
+    },
     "path": "/software/releases",
     "readOnlyHint": true,
-    "role": "native",
+    "role": "organizer",
     "scopes": [
       "node_read"
     ]
   },
   "listUploads": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "List uploads.",
     "destructiveHint": false,
     "effect": "read",
@@ -3423,6 +3783,9 @@
     ]
   },
   "pollAppRemoteEvents": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3433,6 +3796,9 @@
     "role": "protocol"
   },
   "pollBrowserNodeClaim": {
+    "credentials": [
+      "browserClaimToken"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3443,6 +3809,9 @@
     "role": "protocol"
   },
   "pollPlayerRemoteEvents": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3453,6 +3822,9 @@
     "role": "protocol"
   },
   "postPlayerReport": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -3463,6 +3835,7 @@
     "role": "protocol"
   },
   "postRemoteEvent": {
+    "credentials": null,
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -3476,9 +3849,12 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Publish release.",
     "destructiveHint": true,
-    "effect": "edit",
+    "effect": "publish",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
@@ -3603,9 +3979,12 @@
       "image/jpeg",
       "image/png"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Put media thumbnail.",
     "destructiveHint": true,
-    "effect": "edit",
+    "effect": "replace",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
@@ -3645,6 +4024,9 @@
   "putNodeAssignment": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Assign one media item, playlist or composition to one screen. Use ifMatch '\"generation:N\"' with expectedGeneration N. This ends active placements.",
     "destructiveHint": true,
@@ -3759,6 +4141,9 @@
     ]
   },
   "putPlayerCapabilities": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": true,
@@ -3769,6 +4154,7 @@
     "role": "protocol"
   },
   "readPhoneControls": {
+    "credentials": null,
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3779,6 +4165,7 @@
     "role": "protocol"
   },
   "recoverPlayer": {
+    "credentials": null,
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -3789,6 +4176,9 @@
     "role": "protocol"
   },
   "refreshMedia": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Refresh media.",
     "destructiveHint": true,
     "effect": "host",
@@ -3824,6 +4214,9 @@
   "registerLocalAsset": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Register local asset.",
     "destructiveHint": true,
@@ -3872,6 +4265,9 @@
     ]
   },
   "renewAppToken": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -3882,6 +4278,9 @@
     "role": "protocol"
   },
   "renewBrowserNodeCredential": {
+    "credentials": [
+      "browserNodeToken"
+    ],
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -3892,6 +4291,9 @@
     "role": "protocol"
   },
   "revokeAdminToken": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Revoke admin token.",
     "destructiveHint": true,
     "effect": "credential",
@@ -3935,6 +4337,9 @@
     ]
   },
   "revokeBrowserNode": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Revoke browser node.",
     "destructiveHint": true,
     "effect": "credential",
@@ -3968,6 +4373,9 @@
     ]
   },
   "revokePlacementToken": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Revoke placement token.",
     "destructiveHint": true,
     "effect": "credential",
@@ -4023,6 +4431,9 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Rollout software.",
     "destructiveHint": true,
     "effect": "rollout",
@@ -4069,6 +4480,9 @@
     ]
   },
   "rotatePlayerCredential": {
+    "credentials": [
+      "nodeMTLS"
+    ],
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -4079,6 +4493,9 @@
     "role": "protocol"
   },
   "setAppControls": {
+    "credentials": [
+      "appToken"
+    ],
     "destructiveHint": true,
     "effect": "edit",
     "idempotentHint": false,
@@ -4091,6 +4508,9 @@
   "setNodeSoftwareTarget": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Set node software target.",
     "destructiveHint": true,
@@ -4138,6 +4558,7 @@
     ]
   },
   "startBrowserNodeClaim": {
+    "credentials": null,
     "destructiveHint": true,
     "effect": "credential",
     "idempotentHint": false,
@@ -4148,6 +4569,9 @@
     "role": "protocol"
   },
   "unregisterNode": {
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Unregister node.",
     "destructiveHint": true,
     "effect": "credential",
@@ -4193,6 +4617,9 @@
   "updateComposition": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Replace the composition, including its layers. Supply the current ETag.",
     "destructiveHint": true,
@@ -4434,6 +4861,9 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Update media.",
     "destructiveHint": true,
     "effect": "edit",
@@ -4576,6 +5006,9 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Update node.",
     "destructiveHint": true,
     "effect": "edit",
@@ -4636,6 +5069,9 @@
   "updatePlaylist": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Replace the playlist, including the ordered item list. Supply the current ETag.",
     "destructiveHint": true,
@@ -4749,9 +5185,12 @@
     "contentTypes": [
       "application/json"
     ],
+    "credentials": [
+      "operatorToken"
+    ],
     "description": "Update profile.",
     "destructiveHint": true,
-    "effect": "edit",
+    "effect": "fleet",
     "idempotentHint": true,
     "inputSchema": {
       "additionalProperties": false,
@@ -4863,6 +5302,9 @@
   "updateScreenPreferences": {
     "contentTypes": [
       "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
     ],
     "description": "Update screen preferences.",
     "destructiveHint": true,

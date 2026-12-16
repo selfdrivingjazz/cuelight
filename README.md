@@ -185,7 +185,7 @@ Each entry needs `tokenSha256` (hex digest of an independent random bearer),
 `issuer`, `audience` (the HTTPS `/mcp` URL), `publicKey` (base64url Ed25519
 SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
 (selected from `node_read`, `node_write`, `assignment_read`,
-`assignment_write`, `media_read`, `media_write`, `import`). An `import`-only
+`assignment_write`, `media_read`, `media_write`, `release_read`, `import`). An `import`-only
 grant cannot list the library or control screens. These bearers do not work
 on REST. Restart control after rotating or removing a grant.
 
@@ -201,12 +201,27 @@ Members can collaborate on playlists and compositions, change preferences
 and assign one screen. They can remove only their own items and cannot
 clear placements or replace multiple items at once. Organizers can remove
 others' items within their scopes. Web pages added by members get neither
-app access nor server-side browser capture. Enrollment, credentials, local
-files, profiles and software rollouts aren't exposed.
+app access nor server-side browser capture.
 
-The reviewed inventory is generated from `api/openapi.yaml`. After changing
-the contract, run `go generate ./internal/control/mcpapi`. CI checks policy
-coverage, unique names, handler bindings and generated output.
+Use `list_assets`, `get_media_usage` and `get_resource_usage` to inspect the
+library. For file bytes, call `head_media_content`, then `get_media_content`
+with `range: "bytes=0-65535"` and `ifRange` set to the returned ETag. A call
+returns up to 512 KiB as base64 `data`. `get_media_thumbnail` has the same
+limit. Larger posters require the operator API.
+
+Members can read saved screen assignments and content release summaries.
+Only organizers with `node_read` can inspect browser screen, software, event
+and capture metadata. `create_screenshot` also needs organizer access and
+`node_write`; use `get_screenshot` for status. Images stay in the operator
+API because they may include phone links. Profile changes and activation,
+software updates, release publication, host access, pairing, revocation and
+credential management also require the native API. Player, browser, app,
+placement and phone credentials never authorize MCP.
+
+See [endpoint coverage](internal/control/mcpapi/coverage.md) for each route,
+minimum role and scope. After changing `api/openapi.yaml`, run
+`go generate ./internal/control/mcpapi`. CI checks route registrations,
+policy coverage, unique names, handler bindings and generated output.
 
 ## Development
 

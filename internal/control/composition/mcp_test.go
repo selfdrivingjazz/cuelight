@@ -10,55 +10,27 @@ import (
 	"image/png"
 	"net/http/httptest"
 	"os"
-	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/mcpapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
-	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
+	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
-	"github.com/selfdrivingjazz/cuelight/migrations"
 )
 
 func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	ctx := t.Context()
-	dsn := os.Getenv("CUELIGHT_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("needs CUELIGHT_POSTGRES_TEST_DSN")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin := stdlib.OpenDB(*config)
-	defer admin.Close()
-	schema := "retry_" + strings.ReplaceAll(randomID(), "-", "")
-	if _, err = admin.Exec("CREATE SCHEMA " + schema); err != nil {
-		t.Fatal(err)
-	}
-	defer admin.Exec("DROP SCHEMA " + schema + " CASCADE")
-	config.RuntimeParams["search_path"] = schema
-	db := stdlib.OpenDB(*config)
-	defer db.Close()
-	if err = persistence.ApplyMigrations(ctx, db, migrations.FS); err != nil {
-		t.Fatal(err)
-	}
-	repo, err := store.New(db)
-	if err != nil {
-		t.Fatal(err)
-	}
+	repo, db := testdb.New(t)
 	actor := randomID()
-	if err = repo.EnsureActor(ctx, actor, "uploader"); err != nil {
+	if err := repo.EnsureActor(ctx, actor, "uploader"); err != nil {
 		t.Fatal(err)
 	}
 	authn := auth.NewService(repo, pki.SystemClock(), rand.Reader)
-	token, err := authn.Create(ctx, actor, []string{"media_write"})
+	token, err := authn.Create(ctx, actor, []string{"media_read", "media_write"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +46,14 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := mcpapi.New("test", "", repo, authn, operatorapi.Dependencies{Auth: authn, Media: svc}, media.OperatorDependencies{})
+	library, err := media.NewAuthoredService(store.NewOperatorAdapter(repo), randomID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := mcpapi.New("test", "", repo, authn, mcpapi.Services{
+		Operator: operatorapi.Dependencies{Auth: authn, Media: svc, Assets: repo},
+		Media:    media.OperatorDependencies{Service: library, Content: media.NewLocalCASContent(cas), MaxJSONBytes: 1 << 20},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,4 +118,20 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	if _, err = os.Stat(tmp.path(id)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("temporary file after commit: %v", err)
 	}
+	call("get_asset", args{"assetId": asset["id"]}, false)
+	file := call("create_media", args{"idempotencyKey": randomID(), "body": args{
+		"kind": "file", "title": "Poster", "assetId": asset["id"], "playback": args{"fit": "fit", "loop": true, "muted": true, "volume": 0, "orientation": 0},
+	}}, false)
+	head := call("head_media_content", args{"mediaId": file["id"]}, false)
+	if head["length"] != float64(data.Len()) || head["data"] != nil || head["etag"] == nil {
+		t.Fatalf("unexpected HEAD: %v", head)
+	}
+	part := call("get_media_content", args{"mediaId": file["id"], "range": "bytes=2-7", "ifRange": head["etag"]}, false)
+	if part["data"] != base64.StdEncoding.EncodeToString(data.Bytes()[2:8]) || part["length"] != float64(6) || part["etag"] != head["etag"] {
+		t.Fatalf("wrong range: %v", part)
+	}
+	for _, value := range []string{"bytes=0-524288", "bytes=0-", "bytes=2-1", "bytes=0-5,7-8"} {
+		call("get_media_content", args{"mediaId": file["id"], "range": value}, true)
+	}
+	call("get_media_content", args{"mediaId": file["id"], "range": "bytes=2-7", "ifRange": `"stale"`}, true)
 }

@@ -224,10 +224,10 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	usageHandler := usage.NewHandler(usageService)
 	api := http.NewServeMux()
 	pkiHandler := newPKIHandler(pkiService, config.MaxBodyBytes)
-	api.Handle("/player/enroll", pkiHandler)
-	api.Handle("/player/recover", pkiHandler)
-	api.Handle("/player/credentials:rotate", pkiHandler)
-	api.Handle("/player/credentials/rotate", pkiHandler)
+	api.Handle("POST /player/enroll", pkiHandler)
+	api.Handle("POST /player/recover", pkiHandler)
+	api.Handle("POST /player/credentials:rotate", pkiHandler)
+	api.Handle("POST /player/credentials/rotate", pkiHandler)
 	remoteHandler := remote.NewHandler(remoteService, nil)
 	api.Handle("/player/remote-sessions", remoteHandler)
 	api.Handle("/player/remote-sessions/", remoteHandler)
@@ -295,7 +295,10 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	api.Handle("/browser-nodes/", browserNodeOperator)
 	api.Handle("/", operator)
 	root := http.NewServeMux()
-	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, operatorDependencies, mediaDependencies)
+	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, mcpapi.Services{
+		Operator: operatorDependencies, Media: mediaDependencies, Usage: usageService,
+		Screenshots: previewService, Browsers: browserNodes, Software: softwareService,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("configure MCP: %w", err)
 	}

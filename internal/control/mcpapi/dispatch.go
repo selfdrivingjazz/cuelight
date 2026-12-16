@@ -194,7 +194,7 @@ func (op *operation) request(ctx context.Context, args map[string]any) (*http.Re
 		}
 		switch parameter.In {
 		case "path":
-			if key != "zoneId" && validID(v) == "" {
+			if key != "zoneId" && key != "kind" && key != "version" && validID(v) == "" {
 				return nil, nil, invalid
 			}
 			r.SetPathValue(parameter.Name, text(v))
@@ -228,30 +228,66 @@ func (op *operation) request(ctx context.Context, args map[string]any) (*http.Re
 			return nil, nil, invalid
 		}
 	}
+	if op.Name == "get_media_content" {
+		first, last, ok := strings.Cut(strings.TrimPrefix(r.Header.Get("Range"), "bytes="), "-")
+		start, e1 := strconv.ParseInt(first, 10, 64)
+		end, e2 := strconv.ParseInt(last, 10, 64)
+		if !ok || e1 != nil || e2 != nil || start < 0 || end < start || end-start >= maxBinary {
+			return nil, nil, invalid
+		}
+	}
 	r.URL.RawQuery = q.Encode()
 	return r, body, nil
 }
 
+const maxBinary = 512 << 10
+
 type response struct {
 	headers http.Header
 	status  int
+	limit   int
 	body    bytes.Buffer
 }
 
 func (w *response) Header() http.Header  { return w.headers }
 func (w *response) WriteHeader(code int) { w.status = code }
 func (w *response) Write(data []byte) (int, error) {
-	if w.body.Len()+len(data) > 900000 {
+	if w.body.Len()+len(data) > w.limit {
 		w.status = 413
 		return 0, tooLarge
 	}
 	return w.body.Write(data)
 }
 func (op *operation) execute(r *http.Request) (json.RawMessage, error) {
-	w := &response{headers: http.Header{}, status: 200}
+	w := &response{headers: http.Header{}, status: 200, limit: 900000}
+	binary := op.Name == "head_media_content" || op.Name == "get_media_content" || op.Name == "get_media_thumbnail"
+	if binary {
+		w.limit = maxBinary
+	}
 	op.handler(w, r)
 	if w.status < 200 || w.status >= 300 {
 		return nil, StatusError(w.status)
+	}
+	if binary {
+		if op.Name == "get_media_content" && w.status != http.StatusPartialContent {
+			// ServeContent falls back to the entire object on stale If-Range.
+			return nil, conflict
+		}
+		result := map[string]any{"etag": w.headers.Get("ETag"), "mediaType": w.headers.Get("Content-Type")}
+		if value := w.headers.Get("Content-Length"); value != "" {
+			n, err := strconv.ParseInt(value, 10, 64)
+			if err != nil || op.Method == "GET" && n != int64(w.body.Len()) {
+				return nil, errors.New("invalid media length")
+			}
+			result["length"] = n
+		}
+		if op.Method == "GET" {
+			result["data"] = w.body.Bytes()
+			if value := w.headers.Get("Content-Range"); value != "" {
+				result["contentRange"] = value
+			}
+		}
+		return json.Marshal(result)
 	}
 	if w.body.Len() == 0 {
 		out := map[string]int64{}

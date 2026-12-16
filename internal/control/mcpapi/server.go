@@ -61,13 +61,14 @@ func (o *operation) allowed(p principal) bool {
 	}
 	return true
 }
-func operations(operator operatorapi.Dependencies, library media.OperatorDependencies) (map[string]*operation, error) {
+func operations(deps Services) (map[string]*operation, error) {
 	var ops map[string]*operation
 	if err := json.Unmarshal(manifest, &ops); err != nil {
 		return nil, err
 	}
-	handlers := operatorapi.MCPHandlers(operator)
-	maps.Copy(handlers, media.MCPHandlers(library))
+	handlers := operatorapi.MCPHandlers(deps.Operator)
+	maps.Copy(handlers, media.MCPHandlers(deps.Media))
+	maps.Copy(handlers, deps.adapters())
 	for id, op := range ops {
 		if op.Role != "member" && op.Role != "organizer" {
 			delete(ops, id)
@@ -112,12 +113,12 @@ type service struct {
 
 type principalKey struct{}
 
-func New(version, config string, repository *store.Store, authn *auth.Service, operator operatorapi.Dependencies, library media.OperatorDependencies) (http.Handler, error) {
+func New(version, config string, repository *store.Store, authn *auth.Service, deps Services) (http.Handler, error) {
 	grants, err := parseGrants(config)
 	if err != nil {
 		return nil, err
 	}
-	ops, err := operations(operator, library)
+	ops, err := operations(deps)
 	if err != nil {
 		return nil, err
 	}

@@ -6,34 +6,33 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
-	"os"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
-	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
+	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
+	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
+	"github.com/selfdrivingjazz/cuelight/internal/control/software"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
-	"github.com/selfdrivingjazz/cuelight/migrations"
+	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
+	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
+	"github.com/selfdrivingjazz/cuelight/internal/control/webnode"
 )
 
 type args = map[string]any
 
 func TestCatalog(t *testing.T) {
-	ops, err := operations(operatorapi.Dependencies{}, media.OperatorDependencies{})
+	ops, err := operations(Services{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,33 +89,6 @@ func TestCatalog(t *testing.T) {
 		t.Fatalf("invalid offset: %v", err)
 	}
 }
-func testStore(t *testing.T) (*store.Store, *sql.DB) {
-	t.Helper()
-	dsn := os.Getenv("CUELIGHT_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("needs CUELIGHT_POSTGRES_TEST_DSN")
-	}
-	config, err := pgx.ParseConfig(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin := stdlib.OpenDB(*config)
-	schema := "mcp_" + strings.ReplaceAll(randomID(), "-", "")
-	if _, err = admin.Exec(`CREATE SCHEMA ` + schema); err != nil {
-		t.Fatal(err)
-	}
-	config.RuntimeParams["search_path"] = schema
-	db := stdlib.OpenDB(*config)
-	t.Cleanup(func() { db.Close(); admin.Exec(`DROP SCHEMA ` + schema + ` CASCADE`); admin.Close() })
-	if err = persistence.ApplyMigrations(t.Context(), db, migrations.FS); err != nil {
-		t.Fatal(err)
-	}
-	st, err := store.New(db)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return st, db
-}
 func enc(x any) []byte {
 	data, err := json.Marshal(x)
 	if err != nil {
@@ -125,7 +97,7 @@ func enc(x any) []byte {
 	return data
 }
 func TestDelegatedWorkflows(t *testing.T) {
-	st, db := testStore(t)
+	st, db := testdb.New(t)
 	ctx := t.Context()
 	clock := pki.SystemClock()
 	authn := auth.NewService(st, clock, rand.Reader)
@@ -162,7 +134,14 @@ func TestDelegatedWorkflows(t *testing.T) {
 	}
 	publisher := release.TargetPublisher{Catalog: st, Compositions: st, Releases: st, Signer: signer, MinimumProtocolVersion: "1.0"}
 	operator := operatorapi.Dependencies{Auth: authn, Nodes: adapter, Assignments: st, AssignmentPages: st, Playlists: st, Compositions: st, Placements: placement.Service{Repository: st}, Assigner: assignment.Service{Assignments: st, Releases: publisher, Features: st}}
-	handler, err := New("test", string(enc([]grant{g})), st, authn, operator, media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20})
+	operator.Assets = st
+	operator.ReleasePages = st
+	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
+	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
+		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
+		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
+		Browsers: &webnode.Service{Repository: st, NewID: func() (string, error) { return randomID(), nil }}, Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,6 +264,44 @@ func TestDelegatedWorkflows(t *testing.T) {
 	exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web','https://example.com/protected','profile',$2,$2)`, protected, actor)
 	exec(`INSERT INTO profile_screens(profile_id,node_id,media_id) VALUES($1,$2,$3)`, profile, node, protected)
 	call("one", "delete_media", args{"mediaId": protected}, true)
+	if result := call("one", "get_resource_usage", args{"kind": "media", "id": mediaID}, false); len(arrayValue(result["references"])) == 0 {
+		t.Fatal("missing playlist reference")
+	}
+	call("one", "get_media_usage", args{"mediaId": mediaID}, false)
+	call("one", "list_assets", args{"limit": 1}, false)
+	if result := call("one", "list_releases", args{"limit": 1}, false); len(arrayValue(result["items"])) != 1 || bytes.Contains(enc(result), []byte("payload")) {
+		t.Fatal("missing or unredacted release")
+	}
+	exec(`UPDATE profile_screens SET settings='{"private":"sensitive"}' WHERE profile_id=$1`, profile)
+	if result := call("one", "get_profile", args{"profileId": profile}, false); bytes.Contains(enc(result), []byte("sensitive")) || len(arrayValue(result["screens"])) != 1 {
+		t.Fatal("profile projection")
+	}
+	exec(`INSERT INTO profiles(id,name,created_by,updated_by) VALUES($1,'Other',$2,$2)`, randomID(), actor)
+	pageOne := call("one", "list_profiles", args{"limit": 1}, false)
+	cursor := text(objectValue(pageOne["page"])["nextCursor"])
+	pageTwo := call("one", "list_profiles", args{"limit": 1, "cursor": cursor}, false)
+	if cursor == "" || objectValue(arrayValue(pageOne["items"])[0])["id"] == objectValue(arrayValue(pageTwo["items"])[0])["id"] || objectValue(pageTwo["page"])["hasMore"] != false {
+		t.Fatal("profile cursor")
+	}
+	call("organizer", "list_browser_nodes", args{"cursor": cursor}, true)
+	for _, tool := range []string{"list_browser_nodes", "get_software_overview", "list_node_software", "list_software_releases", "get_active_profile"} {
+		call("one", tool, args{}, true)
+		if bytes.Contains(enc(call("organizer", tool, args{}, false)), []byte("sensitive")) {
+			t.Fatal("sensitive response", tool)
+		}
+	}
+	capture := args{"idempotencyKey": randomID(), "body": args{"nodeId": node}}
+	call("one", "create_screenshot", capture, true)
+	shot := call("organizer", "create_screenshot", capture, false)
+	if shot["status"] != "queued" || call("organizer", "create_screenshot", capture, false)["id"] != shot["id"] {
+		t.Fatal("screenshot replay")
+	}
+	call("one", "get_screenshot", args{"jobId": shot["id"]}, true)
+	call("organizer", "get_screenshot", args{"jobId": shot["id"]}, false)
+	var receipts int
+	if err := db.QueryRow(`SELECT count(*) FROM audit_events WHERE action='mcp.create_screenshot' AND result->>'nodeId'=$1 AND result->>'resource'=$2 AND result->>'outcome'='ok'`, node, shot["id"]).Scan(&receipts); err != nil || receipts != 1 {
+		t.Fatal("screenshot audit", receipts, err)
+	}
 	for i := range 6 {
 		id := randomID()
 		exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web',$2,'sample',$3,$3)`, id, "https://example.com/"+id, actor)

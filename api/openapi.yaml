@@ -62,6 +62,8 @@ tags:
       /app/remote/events and renders the phone-remote QR itself from the remote field.
 paths:
   /health:
+    servers:
+      - url: https://localhost:8443
     get:
       tags: [system]
       operationId: getHealth

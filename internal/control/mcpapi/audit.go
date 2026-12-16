@@ -47,7 +47,10 @@ func newEvent(p principal, name string, args map[string]any) *event {
 	if e.correlation == "" {
 		e.correlation = randomID()
 	}
-	for _, key := range []string{"placementId", "mediaId", "compositionId", "playlistId", "uploadId", "nodeId"} {
+	if name == "create_screenshot" {
+		e.Node = validID(objectValue(args["body"])["nodeId"])
+	}
+	for _, key := range []string{"jobId", "assetId", "profileId", "releaseId", "id", "placementId", "mediaId", "compositionId", "playlistId", "uploadId", "nodeId"} {
 		if e.Resource = validID(args[key]); e.Resource != "" {
 			break
 		}

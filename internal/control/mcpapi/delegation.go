@@ -26,7 +26,7 @@ var denied = errors.New("Permission denied.")
 var invalid = errors.New("Invalid tool arguments.")
 var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var via = regexp.MustCompile(`^(oauth|eval|member-agent|cable|service:[a-zA-Z0-9_-]{1,64})$`)
-var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "import"}
+var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import"}
 
 type grant struct {
 	TokenSHA256, PublicKey, Issuer, Audience, Role string
