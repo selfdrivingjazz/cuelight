@@ -38,6 +38,7 @@ type fields = map[string]any
 func (s Services) adapters() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"getResourceUsage": projected(s.usage),
+		"getNodeStatus":    projected(s.status),
 		"listReleases":     projected(s.releases), "getRelease": projected(s.release),
 		"listProfiles": s.metadata("listProfiles"), "getProfile": projected(s.profile),
 		"getNodeCapabilities": projected(s.capabilities),
@@ -132,6 +133,19 @@ func (s Services) profile(r *http.Request) (any, error) {
 	}
 	out["screens"] = screens
 	return out, nil
+}
+
+func (s Services) status(r *http.Request) (any, error) {
+	report, err := s.Operator.Nodes.GetNodeStatus(r.Context(), r.PathValue("nodeId"))
+	if err != nil {
+		return nil, err
+	}
+	// Messages can contain raw player errors, URLs or storage capacity.
+	// Keep the structured condition and playback evidence used by play.
+	for i := range report.Conditions {
+		report.Conditions[i].Message = ""
+	}
+	return report, nil
 }
 
 func (s Services) capabilities(r *http.Request) (any, error) {

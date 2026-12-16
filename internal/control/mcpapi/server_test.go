@@ -247,6 +247,24 @@ func TestDelegatedWorkflows(t *testing.T) {
 			t.Fatal("spurious continuation")
 		}
 	})
+	t.Run("raw condition messages stay native", func(t *testing.T) {
+		exec(`INSERT INTO node_report_snapshots(node_id,event_epoch,sequence,report,updated_at) VALUES($1,$1,1,
+			'{"observedGeneration":3,"conditions":[{"type":"CacheReady","status":false,"reason":"NoSpace","message":"need 2048 bytes, have 42"}]}',now())`, node)
+		for _, subject := range []string{"one", "organizer"} {
+			out := call(subject, "get_node_status", args{"nodeId": node}, false)
+			condition := objectValue(arrayValue(out["conditions"])[0])
+			if out["observedGeneration"] != float64(3) || condition["type"] != "CacheReady" || condition["status"] != false || condition["reason"] != "NoSpace" || condition["message"] != nil {
+				t.Fatal("wrong status projection", subject)
+			}
+		}
+		r := httptest.NewRequest("GET", "/nodes/"+node+"/status", nil)
+		r.Header.Set("Authorization", "Bearer "+native.Secret)
+		w := httptest.NewRecorder()
+		rest.ServeHTTP(w, r)
+		if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte("need 2048 bytes, have 42")) {
+			t.Fatal("missing native condition message", w.Code)
+		}
+	})
 	sig := signature("one", "list_nodes", args{})
 	for i, s := range []string{"", sig, sig} {
 		reply := rpc(bearer, s, "tools/call", args{"name": "list_nodes", "arguments": args{}})
