@@ -1,24 +1,23 @@
 package mcpapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/page"
+	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
 	"github.com/selfdrivingjazz/cuelight/internal/control/software"
+	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
-	"github.com/selfdrivingjazz/cuelight/internal/control/webnode"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -30,7 +29,7 @@ type Services struct {
 	Media       media.OperatorDependencies
 	Usage       *usage.Service
 	Screenshots *preview.Service
-	Browsers    *webnode.Service
+	store       *store.Store
 	Software    *software.Service
 }
 
@@ -40,14 +39,15 @@ func (s Services) adapters() map[string]http.HandlerFunc {
 	return map[string]http.HandlerFunc{
 		"getResourceUsage": projected(s.usage),
 		"listReleases":     projected(s.releases), "getRelease": projected(s.release),
-		"listProfiles": snapshot(s.profiles, profileSummary), "getProfile": projected(s.profile),
-		"listNodeEvents":   projected(s.events),
-		"createScreenshot": projected(s.screenshot), "getScreenshot": projected(s.screenshot),
-		"listBrowserNodes":     snapshot(s.Browsers.ListNodes, browserSummary),
+		"listProfiles": s.metadata("listProfiles"), "getProfile": projected(s.profile),
+		"getNodeCapabilities": projected(s.capabilities),
+		"listNodeEvents":      s.metadata("listNodeEvents"),
+		"createScreenshot":    projected(s.screenshot), "getScreenshot": projected(s.screenshot),
+		"listBrowserNodes":     s.metadata("listBrowserNodes"),
 		"getSoftwareOverview":  projected(s.overview),
-		"listSoftwareReleases": snapshot(s.Software.Releases, softwareSummary),
+		"listSoftwareReleases": s.metadata("listSoftwareReleases"),
 		"getSoftwareRelease":   projected(s.softwareRelease),
-		"listNodeSoftware":     snapshot(s.Software.NodeStatuses, nodeSummary),
+		"listNodeSoftware":     s.metadata("listNodeSoftware"),
 		"getNodeSoftware":      projected(s.nodeSoftware),
 	}
 }
@@ -62,7 +62,7 @@ func projected(read func(*http.Request) (any, error)) http.HandlerFunc {
 				status = http.StatusBadRequest
 			case errors.Is(err, usage.ErrForbidden), errors.Is(err, preview.ErrForbidden):
 				status = http.StatusForbidden
-			case errors.Is(err, profile.ErrNotFound), errors.Is(err, usage.ErrNotFound), errors.Is(err, preview.ErrNotFound), errors.Is(err, software.ErrNotFound), errors.Is(err, playerapi.ErrNotFound):
+			case errors.Is(err, profile.ErrNotFound), errors.Is(err, usage.ErrNotFound), errors.Is(err, preview.ErrNotFound), errors.Is(err, software.ErrNotFound), errors.Is(err, playerapi.ErrNotFound), errors.Is(err, pki.ErrNodeNotFound):
 				status = http.StatusNotFound
 			case errors.Is(err, preview.ErrIdempotencyConflict):
 				status = http.StatusConflict
@@ -74,50 +74,13 @@ func projected(read func(*http.Request) (any, error)) http.HandlerFunc {
 	}
 }
 
-// Snapshot services have no REST cursor. Page by the last returned identity,
-// not an offset into a mutable list; never encode an earlier token in the next.
-func snapshot[T any](list func(context.Context) ([]T, error), summary func(T) fields) http.HandlerFunc {
+func (s Services) metadata(operation string) http.HandlerFunc {
 	return projected(func(r *http.Request) (any, error) {
 		q, err := page.Parse(r.URL.Query())
 		if err != nil {
 			return nil, invalid
 		}
-		var after string
-		if q.Cursor != "" {
-			pos, err := page.DecodeCursor(q.Cursor)
-			if err != nil || pos.Resource != r.URL.Path || pos.ID == "" {
-				return nil, invalid
-			}
-			after = pos.ID
-		}
-		values, err := list(r.Context())
-		if err != nil {
-			return nil, err
-		}
-		items := make([]fields, 0, min(len(values), q.Limit))
-		var next *string
-		for _, value := range values {
-			if len(items) == q.Limit {
-				token, err := page.EncodeCursor(page.Position{Resource: r.URL.Path, ID: text(items[len(items)-1]["id"])})
-				if err != nil {
-					return nil, err
-				}
-				next = &token
-				break
-			}
-			item := summary(value)
-			if after != "" {
-				if item["id"] == after {
-					after = ""
-				}
-				continue
-			}
-			items = append(items, item)
-		}
-		if after != "" {
-			return nil, invalid
-		}
-		return page.NewResponse(items, next, nil, next != nil), nil
+		return s.store.MCPMetadataPage(r.Context(), operation, r.PathValue("nodeId"), q)
 	})
 }
 
@@ -156,9 +119,6 @@ func (s Services) release(r *http.Request) (any, error) {
 func profileSummary(v profile.Profile) fields {
 	return fields{"id": v.ID, "name": v.Name, "version": v.Version, "active": v.Active, "screenCount": len(v.Screens)}
 }
-func (s Services) profiles(ctx context.Context) ([]profile.Profile, error) {
-	return s.Operator.Profiles.List(ctx)
-}
 func (s Services) profile(r *http.Request) (any, error) {
 	v, err := s.Operator.Profiles.Get(r.Context(), r.PathValue("profileId"))
 	if err != nil {
@@ -174,26 +134,23 @@ func (s Services) profile(r *http.Request) (any, error) {
 	return out, nil
 }
 
-func (s Services) events(r *http.Request) (any, error) {
-	q, err := page.Parse(r.URL.Query())
-	if err != nil {
-		return nil, invalid
+func (s Services) capabilities(r *http.Request) (any, error) {
+	service, ok := s.Operator.Nodes.(operatorapi.NodeCapabilityService)
+	if !ok {
+		return nil, errors.New("node capability service is not configured")
 	}
-	limit := q.Limit
-	values, next, err := s.Operator.Nodes.ListNodeEvents(r.Context(), r.PathValue("nodeId"), q.Cursor)
+	v, err := service.GetNodeCapabilities(r.Context(), r.PathValue("nodeId"))
 	if err != nil {
 		return nil, err
 	}
-	if len(values) > limit {
-		values = values[:limit]
-		last := strconv.FormatInt(values[limit-1].Sequence, 10)
-		next = &last
+	out := fields{"features": v.Features, "acceptedMediaTypes": v.AcceptedMediaTypes, "outputReady": v.OutputReady, "outputStandby": v.OutputStandby}
+	if p, _ := r.Context().Value(principalKey{}).(principal); p.role == "organizer" {
+		out["platform"], out["architecture"] = v.Platform, v.Architecture
+		out["protocolVersion"], out["rendererVersion"] = v.ProtocolVersion, v.RendererVersion
+		out["softwareVersion"], out["channel"], out["updateMethod"] = v.SoftwareVersion, v.Channel, v.UpdateMethod
+		out["clockReliable"], out["freeBytes"] = v.ClockReliable, v.FreeBytes
 	}
-	items := make([]fields, len(values))
-	for i, v := range values {
-		items[i] = fields{"id": v.ID, "type": v.Type, "occurredAt": v.OccurredAt, "sequence": v.Sequence}
-	}
-	return page.NewResponse(items, next, nil, next != nil), nil
+	return out, nil
 }
 
 func (s Services) screenshot(r *http.Request) (any, error) {
@@ -223,9 +180,6 @@ func (s Services) screenshot(r *http.Request) (any, error) {
 	return fields{"id": job.ID, "nodeId": job.NodeID, "status": job.Status, "requestedAt": job.RequestedAt, "expiresAt": job.ExpiresAt, "completionAt": job.CompletionAt}, nil
 }
 
-func browserSummary(v webnode.Node) fields {
-	return fields{"id": v.ID, "name": v.Name, "lastSeenAt": v.LastSeenAt, "createdAt": v.CreatedAt}
-}
 func softwareSummary(v software.Release) fields {
 	return fields{"id": v.Version, "version": v.Version, "channel": v.Channel, "publishedAt": v.PublishedAt, "artifactCount": len(v.Artifacts), "minimumProtocolVersion": v.MinimumProtocolVersion}
 }

@@ -211,7 +211,13 @@ limit. Larger posters require the operator API.
 
 Members can read saved screen assignments and content release summaries.
 Only organizers with `node_read` can inspect browser screen, software, event
-and capture metadata. `create_screenshot` also needs organizer access and
+and capture metadata. Members get media types, features and output state from
+`get_node_capabilities`; software and platform details require an organizer.
+`list_node_events` uses `page.nextCursor` because sequences restart on recovery.
+`get_media_usage` counts distinct signed control releases by direct assignment,
+asset, file digest or URL. `scheduleCount` is the subset of schedule releases,
+not individual plays or external Cable schedules. `get_media_thumbnail`
+excludes posters adopted from screens. `create_screenshot` needs organizer access and
 `node_write`; use `get_screenshot` for status. Images stay in the operator
 API because they may include phone links. Profile changes and activation,
 software updates, release publication, host access, pairing, revocation and

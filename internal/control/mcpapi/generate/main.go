@@ -168,7 +168,7 @@ func manifest() []byte {
 			parameters := append(array(methods["parameters"]), array(op["parameters"])...)
 			switch id {
 			case "listProfiles", "listBrowserNodes", "listSoftwareReleases", "listNodeSoftware":
-				// These services return whole snapshots. The MCP adapter pages them.
+				// MCP pages the projected metadata rather than the native snapshot.
 				parameters = append(parameters, object{"$ref": "#/components/parameters/PageCursor"}, object{"$ref": "#/components/parameters/PageLimit"})
 			}
 			for _, raw := range parameters {
@@ -180,6 +180,11 @@ func manifest() []byte {
 				schema := p["schema"].(object)
 				if desc := p["description"]; desc != nil {
 					schema["description"] = desc
+				}
+				if id == "listNodeEvents" && key == "cursor" {
+					// Sequence alone cannot identify events across recovery epochs.
+					schema = resolve(doc, object{"$ref": "#/components/parameters/PageCursor"}, 0).(object)["schema"].(object)
+					schema["description"] = "Opaque page.nextCursor from this screen's events."
 				}
 				if id == "getMediaContent" && key == "range" {
 					schema["pattern"] = `^bytes=[0-9]{1,18}-[0-9]{1,18}$`

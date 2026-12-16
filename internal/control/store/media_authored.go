@@ -467,7 +467,24 @@ var _ media.ThumbnailRepository = (*Store)(nil)
 
 func (s *Store) GetMediaUsage(ctx context.Context, id string) (media.MediaUsage, error) {
 	var result media.MediaUsage
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT m.id::text, 0::bigint, 0::bigint FROM media m WHERE m.id=$1`, id).Scan(&result.MediaID, &result.ReleaseCount, &result.ScheduleCount)
+	// Count immutable releases, not assignment rows or occurrences. Direct
+	// assignments retain the media ID even after an edit; signed schedules
+	// reference file digests and web URLs rather than mutable playlist IDs.
+	err := s.q(ctx).QueryRowContext(ctx, `
+		SELECT m.id::text, count(r.id), count(r.id) FILTER (WHERE r.payload #>> '{presentation,kind}' = 'media-schedule')
+		FROM media m LEFT JOIN releases r ON
+			EXISTS (SELECT 1 FROM assignments a WHERE a.media_id=m.id AND a.release_id=r.id)
+			OR r.payload #>> '{presentation,web,mediaId}' = m.id::text
+			OR r.payload #>> '{presentation,media,playback,assetId}' = m.asset_id::text
+			OR r.payload #>> '{playback,assetId}' = m.asset_id::text
+			OR (m.asset_id IS NOT NULL AND EXISTS (
+				SELECT 1 FROM asset_artifacts aa JOIN release_artifacts ra ON ra.artifact_digest=aa.artifact_digest
+				WHERE aa.asset_id=m.asset_id AND aa.role='original' AND ra.release_id=r.id))
+			OR (m.url IS NOT NULL AND (
+				r.payload #>> '{presentation,web,url}' = m.url
+				OR r.payload #> '{presentation,mediaSchedule,items}' @> jsonb_build_array(jsonb_build_object('web',jsonb_build_object('url',m.url)))
+				OR r.payload #> '{presentation,composition,layers}' @> jsonb_build_array(jsonb_build_object('content',jsonb_build_object('url',m.url)))))
+		WHERE m.id=$1 GROUP BY m.id`, id).Scan(&result.MediaID, &result.ReleaseCount, &result.ScheduleCount)
 	if errors.Is(err, sql.ErrNoRows) {
 		return media.MediaUsage{}, media.ErrNotFound
 	}

@@ -52,7 +52,10 @@ func NewOperatorHandler(deps OperatorDependencies) http.Handler {
 // multiple resource handlers.
 func NewMediaHandler(deps OperatorDependencies) http.Handler { return NewOperatorHandler(deps) }
 
-type operatorHandler struct{ deps OperatorDependencies }
+type operatorHandler struct {
+	deps                OperatorDependencies
+	excludeNodeCaptures bool
+}
 
 func (h *operatorHandler) actor(r *http.Request, action, resourceID string) (auth.Actor, error) {
 	actor, ok := auth.ActorFromContext(r.Context())
@@ -347,7 +350,9 @@ func (h *operatorHandler) thumbnail(w http.ResponseWriter, r *http.Request) {
 		writeMediaError(w, err)
 		return
 	}
-	if value.Thumbnail == nil {
+	// A web poster may be an adopted screen capture. Check the same
+	// snapshot we open, before returning even the digest or cache state.
+	if value.Thumbnail == nil || h.excludeNodeCaptures && value.Thumbnail.Source == "node" {
 		writeMediaError(w, ErrNotFound)
 		return
 	}

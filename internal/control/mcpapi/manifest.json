@@ -2001,7 +2001,7 @@
     "credentials": [
       "operatorToken"
     ],
-    "description": "Read a saved poster as base64 (up to 512 KiB).",
+    "description": "Read a saved poster as base64 (up to 512 KiB). Screen captures are private.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2045,7 +2045,7 @@
     "credentials": [
       "operatorToken"
     ],
-    "description": "Get media usage.",
+    "description": "Count matching signed content releases and the subset containing schedules. Excludes external Cable schedules.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -2166,7 +2166,7 @@
     "credentials": [
       "operatorToken"
     ],
-    "description": "Get node capabilities.",
+    "description": "Check media types, renderer features and output readiness. Organizers also see platform and software versions.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,
@@ -3314,8 +3314,8 @@
       "additionalProperties": false,
       "properties": {
         "cursor": {
-          "description": "Last consumed event sequence; this is not a keyset cursor.",
-          "pattern": "^[0-9]+$",
+          "description": "Opaque page.nextCursor from this screen's events.",
+          "maxLength": 2048,
           "type": "string"
         },
         "limit": {
@@ -3671,7 +3671,7 @@
     "credentials": [
       "operatorToken"
     ],
-    "description": "List imported player versions, newest first.",
+    "description": "List imported player versions by publication date, newest first.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,

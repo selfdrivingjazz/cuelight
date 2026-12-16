@@ -26,7 +26,6 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
 	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
-	"github.com/selfdrivingjazz/cuelight/internal/control/webnode"
 )
 
 type args = map[string]any
@@ -112,7 +111,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 		}
 	}
 	exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'QA','active',$1)`, node)
-	exec(`INSERT INTO node_capability_reports(node_id,report,updated_at) VALUES($1,'{"features":["composition"]}',now())`, node)
+	exec(`INSERT INTO node_capability_reports(node_id,report,updated_at) VALUES($1,'{"features":["composition"],"outputReady":true,"acceptedMediaTypes":["video/mp4"],"platform":"linux","architecture":"amd64","softwareVersion":"1.0.0","protocolVersion":"1","rendererVersion":"2","channel":"stable","updateMethod":"desktop","profileId":"private","freeBytes":123}',now())`, node)
 	native, err := authn.Create(ctx, adminID, []string{"node_read"})
 	if err != nil {
 		t.Fatal(err)
@@ -140,7 +139,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
-		Browsers: &webnode.Service{Repository: st, NewID: func() (string, error) { return randomID(), nil }}, Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
+		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -205,6 +204,49 @@ func TestDelegatedWorkflows(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("capabilities use signed role, not grant ceiling", func(t *testing.T) {
+		for _, sub := range []string{"organizer", "one", "organizer"} {
+			out := call(sub, "get_node_capabilities", args{"nodeId": node}, false)
+			if out["outputReady"] != true || arrayValue(out["features"])[0] != "composition" || arrayValue(out["acceptedMediaTypes"])[0] != "video/mp4" || out["profileId"] != nil {
+				t.Fatal("unsafe or incomplete capabilities", sub)
+			}
+			for _, key := range []string{"platform", "architecture", "softwareVersion", "protocolVersion", "rendererVersion", "channel", "updateMethod", "freeBytes"} {
+				if _, ok := out[key]; ok != (sub == "organizer") {
+					t.Fatal(sub, key)
+				}
+			}
+		}
+	})
+	t.Run("events continue across recovery", func(t *testing.T) {
+		epoch1, epoch2 := randomID(), randomID()
+		screen := randomID()
+		exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Recovery','active',$2)`, screen, epoch1)
+		appendEvent := func(epoch string, seq int, when string) string {
+			id := randomID()
+			exec(`INSERT INTO node_events(node_id,event_epoch,sequence,event_id,event,created_at) VALUES($1,$2,$3,$4,$5,$6)`, screen, epoch, seq, id, enc(args{"id": id, "epoch": epoch, "sequence": seq, "type": "status", "data": args{"secret": true}}), when)
+			return id
+		}
+		first := appendEvent(epoch1, 1, "2026-01-01T00:00:00Z")
+		second := appendEvent(epoch1, 2, "2026-01-01T00:00:00Z")
+		input := args{"nodeId": screen, "limit": 1}
+		call("one", "list_node_events", input, true)
+		read := func(want string) {
+			result := call("organizer", "list_node_events", input, false)
+			if len(arrayValue(result["items"])) != 1 || objectValue(arrayValue(result["items"])[0])["id"] != want || bytes.Contains(enc(result), []byte("secret")) {
+				t.Fatal("bad event page")
+			}
+			input["cursor"] = objectValue(result["page"])["nextCursor"]
+		}
+		read(first)
+		call("organizer", "list_node_events", args{"nodeId": node, "cursor": input["cursor"]}, true)
+		exec(`UPDATE nodes SET event_epoch=$2 WHERE id=$1`, screen, epoch2)
+		third := appendEvent(epoch2, 1, "2026-01-02T00:00:00Z")
+		read(second)
+		read(third)
+		if input["cursor"] != nil {
+			t.Fatal("spurious continuation")
+		}
+	})
 	sig := signature("one", "list_nodes", args{})
 	for i, s := range []string{"", sig, sig} {
 		reply := rpc(bearer, s, "tools/call", args{"name": "list_nodes", "arguments": args{}})
@@ -267,7 +309,18 @@ func TestDelegatedWorkflows(t *testing.T) {
 	if result := call("one", "get_resource_usage", args{"kind": "media", "id": mediaID}, false); len(arrayValue(result["references"])) == 0 {
 		t.Fatal("missing playlist reference")
 	}
-	call("one", "get_media_usage", args{"mediaId": mediaID}, false)
+	t.Run("usage counts immutable releases, not occurrences", func(t *testing.T) {
+		target := randomID()
+		exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Usage','active',$1)`, target)
+		assign := func(key string, id any, expected int) {
+			call("one", "put_node_assignment", args{"nodeId": target, "body": args{key: id, "deliveryMode": "stream", "expectedGeneration": expected}, "ifMatch": fmt.Sprintf(`"generation:%d"`, expected), "idempotencyKey": randomID()}, false)
+		}
+		assign("mediaId", mediaID, 0)
+		assign("playlistId", first["id"], 1)
+		if out := call("one", "get_media_usage", args{"mediaId": mediaID}, false); out["releaseCount"] != float64(2) || out["scheduleCount"] != float64(1) {
+			t.Fatal(out)
+		}
+	})
 	call("one", "list_assets", args{"limit": 1}, false)
 	if result := call("one", "list_releases", args{"limit": 1}, false); len(arrayValue(result["items"])) != 1 || bytes.Contains(enc(result), []byte("payload")) {
 		t.Fatal("missing or unredacted release")
@@ -290,6 +343,24 @@ func TestDelegatedWorkflows(t *testing.T) {
 			t.Fatal("sensitive response", tool)
 		}
 	}
+	t.Run("fleet metadata pages exclude native detail", func(t *testing.T) {
+		for i := range 2 {
+			id := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,node_class,event_epoch) VALUES($1,'Browser','active','browser',$1)`, id)
+			exec(`INSERT INTO browser_node_claims(id,node_id,user_agent,code_hash,poll_token_hash,expires_at,created_at) VALUES($1,$1,'sensitive', $2, $2,now(),now())`, id, []byte(id))
+			exec(`INSERT INTO software_releases(version,channel,published_at,minimum_protocol_version,key_id,envelope,source)
+				VALUES($1,'stable','2026-01-01T00:00:00Z','1','sensitive','sensitive','cli')`, fmt.Sprintf("1.0.%d", i))
+		}
+		for _, tool := range []string{"list_browser_nodes", "list_node_software", "list_software_releases"} {
+			first := call("organizer", tool, args{"limit": 1}, false)
+			next := text(objectValue(first["page"])["nextCursor"])
+			second := call("organizer", tool, args{"limit": 1, "cursor": next}, false)
+			one, two := arrayValue(first["items"]), arrayValue(second["items"])
+			if next == "" || len(one) != 1 || len(two) != 1 || objectValue(one[0])["id"] == objectValue(two[0])["id"] || bytes.Contains(enc([]args{first, second}), []byte("sensitive")) {
+				t.Fatal("unsafe page", tool)
+			}
+		}
+	})
 	capture := args{"idempotencyKey": randomID(), "body": args{"nodeId": node}}
 	call("one", "create_screenshot", capture, true)
 	shot := call("organizer", "create_screenshot", capture, false)

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/mcpapi"
@@ -134,4 +135,29 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 		call("get_media_content", args{"mediaId": file["id"], "range": value}, true)
 	}
 	call("get_media_content", args{"mediaId": file["id"], "range": "bytes=2-7", "ifRange": `"stale"`}, true)
+	t.Run("adopted screenshots remain native", func(t *testing.T) {
+		web := randomID()
+		if _, err := db.Exec(`INSERT INTO media(id,kind,url,title,created_by,updated_by) VALUES($1,'web','https://example.com','Poster',$2,$2)`, web, actor); err != nil {
+			t.Fatal(err)
+		}
+		captures := store.WebCaptureRepository{Store: repo, CAS: cas}
+		now := time.Now()
+		if err := captures.StoreWebThumbnail(ctx, web, data.Bytes(), "server", now); err != nil {
+			t.Fatal(err)
+		}
+		if out := call("get_media_thumbnail", args{"mediaId": web}, false); out["data"] != chunk["data"] {
+			t.Fatal("poster unavailable")
+		}
+		if err := captures.StoreWebThumbnail(ctx, web, data.Bytes(), "node", now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		call("get_media_thumbnail", args{"mediaId": web}, true)
+		native := media.NewOperatorHandler(media.OperatorDependencies{Service: library, Content: media.NewLocalCASContent(cas)})
+		r := httptest.NewRequestWithContext(auth.WithActor(ctx, auth.Actor{ID: actor}), "GET", "/media/"+web+"/thumbnail", nil)
+		w := httptest.NewRecorder()
+		native.ServeHTTP(w, r)
+		if w.Code != 200 || !bytes.Equal(w.Body.Bytes(), data.Bytes()) {
+			t.Fatal("native thumbnail blocked", w.Code)
+		}
+	})
 }

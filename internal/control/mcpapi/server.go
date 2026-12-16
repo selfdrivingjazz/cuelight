@@ -118,6 +118,7 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 	if err != nil {
 		return nil, err
 	}
+	deps.store = repository
 	ops, err := operations(deps)
 	if err != nil {
 		return nil, err
@@ -229,6 +230,9 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 		return nil, invalid
 	}
 	ctx = auth.WithActor(ctx, p.actor)
+	// Projections must see the verified requester's role, not the transport
+	// grant's ceiling from catalog discovery.
+	ctx = context.WithValue(ctx, principalKey{}, p)
 	switch id {
 	case "auditEvents":
 		if args["resourceId"] != nil && validID(args["resourceId"]) == "" {

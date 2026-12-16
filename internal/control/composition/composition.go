@@ -297,7 +297,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	root := http.NewServeMux()
 	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, mcpapi.Services{
 		Operator: operatorDependencies, Media: mediaDependencies, Usage: usageService,
-		Screenshots: previewService, Browsers: browserNodes, Software: softwareService,
+		Screenshots: previewService, Software: softwareService,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure MCP: %w", err)
