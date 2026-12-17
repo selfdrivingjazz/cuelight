@@ -205,7 +205,7 @@ func (c playerConfig) runtimePresentationMode() release.PresentationKind {
 func capabilityReport(c playerConfig) playerclient.CapabilityReport {
 	return playerclient.CapabilityReport{
 		Platform: goruntime.GOOS, Architecture: goruntime.GOARCH, ProtocolVersion: release.ProtocolV1, RendererVersion: c.RendererVersion, ProfileID: c.ProfileID,
-		Features: playerFeatures(c.Features), AcceptedMediaTypes: slices.Clone(c.AcceptedMediaTypes), OutputReady: true, ClockReliable: true,
+		Features: playerFeatures(c.Features), AcceptedMediaTypes: slices.Clone(c.AcceptedMediaTypes), OutputReady: true,
 		SoftwareVersion: buildinfo.Version, Channel: c.Channel, UpdateMethod: c.UpdateMethod,
 	}
 }

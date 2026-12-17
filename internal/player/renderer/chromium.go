@@ -645,6 +645,9 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 		if err != nil {
 			return fmt.Errorf("mint app token: %w", err)
 		}
+		if token.AppAssets && !playerclient.ClockTrusted(time.Now(), token.ServerTime) {
+			return errors.New("app launch requires a synchronized clock")
+		}
 		launch.URL = WithAppToken(launch.URL, token.Token, token.APIURL)
 		if token.AppAssets && state.candidate.LaunchAssets != nil {
 			launch.AppAssets = state.candidate.LaunchAssets()

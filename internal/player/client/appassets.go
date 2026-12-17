@@ -8,6 +8,11 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
 )
 
+// ClockTrusted compares wall time to an authenticated control response.
+func ClockTrusted(now, server time.Time) bool {
+	return !server.IsZero() && now.UTC().Sub(server).Abs() <= 30*time.Second
+}
+
 // GetAppAssets returns nil on explicit withdrawal or an unsupported control.
 // Date is the authenticated control clock, never supplied by the web page.
 func (c *Client) GetAppAssets(ctx context.Context) (*appassets.Envelope, time.Time, error) {

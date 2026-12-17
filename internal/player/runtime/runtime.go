@@ -25,6 +25,8 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
+var errAppLaunch = errors.New("app launch failed")
+
 type Reconciler struct {
 	config Config
 	deps   Dependencies
@@ -162,6 +164,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	defer r.stopAssets()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
+	var retry *playerclient.Assignment
+	retryDelay := r.config.ReconnectMinimum
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -199,7 +203,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		}
 
-		result, err := r.deps.Controller.GetAssignment(ctx, r.etag, r.config.PollWait)
+		wait := r.config.PollWait
+		if retry != nil {
+			wait = 0 // The retry already waited. Check for supersession first.
+		}
+		result, err := r.deps.Controller.GetAssignment(ctx, r.etag, wait)
 		// 404: control is reachable but has nothing for this node yet (never assigned, no
 		// software target). It answers at once, so pace polls instead of flapping
 		// controller_lost/controller_restored once per reconnect.
@@ -222,6 +230,13 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		if result.ETag != "" {
 			r.etag = result.ETag
 		}
+		if !unassigned {
+			trusted := playerclient.ClockTrusted(r.deps.Clock.Now(), result.ServerTime)
+			if trusted != r.config.Capabilities.ClockReliable {
+				r.config.Capabilities.ClockReliable = trusted
+				capabilitiesSent = false
+			}
+		}
 		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
 			r.stopAssets()
 			r.stopSignals()
@@ -234,12 +249,27 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
 			}
 		}
+		if retry != nil && result.NotModified && !unassigned {
+			result.Assignment = *retry
+			result.NotModified = false
+		} else {
+			retryDelay = r.config.ReconnectMinimum
+		}
+		retry = nil
 		if !result.NotModified && result.Assignment.ReleaseID != "" {
 			reconcileErr := r.Reconcile(ctx, result.Assignment)
 			if reconcileErr != nil {
 				var requestErr *playerclient.RequestError
 				var statusErr *playerclient.StatusError
-				if errors.As(reconcileErr, &requestErr) || errors.As(reconcileErr, &statusErr) {
+				transport := errors.As(reconcileErr, &requestErr)
+				httpError := errors.As(reconcileErr, &statusErr)
+				// A retry may lose the connection before reaching the token
+				// mint. Never strand a web assignment on that intermediate 304.
+				if errors.Is(reconcileErr, errAppLaunch) || (result.Assignment.PresentationKind == release.PresentationWeb &&
+					(transport || httpError && statusErr.StatusCode >= 500)) {
+					retry = &result.Assignment
+				}
+				if transport || httpError {
 					r.controllerLost(reconcileErr)
 					capabilitiesSent = false
 				}
@@ -268,7 +298,12 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.event("screenshot_execution_failed", r.snapshot.ObservedGeneration, map[string]any{"reason": screenshotErr.Error()})
 			}
 		}
-		if unassigned {
+		if retry != nil {
+			if err := r.deps.Clock.Sleep(ctx, retryDelay); err != nil {
+				return err
+			}
+			retryDelay = nextBackoff(retryDelay, r.config.ReconnectMaximum)
+		} else if unassigned {
 			if err := r.deps.Clock.Sleep(ctx, r.config.ReconnectMinimum); err != nil {
 				return err
 			}
@@ -386,6 +421,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 		return r.fail(ctx, generation, "persist rendering", err)
 	}
 	if err := r.deps.Renderer.Start(ctx, candidate); err != nil {
+		if candidate.AppAccess {
+			err = errors.Join(errAppLaunch, err)
+		}
 		return r.fail(ctx, generation, "start renderer", err)
 	}
 	r.snapshot.RenderingDigest = candidate.ReleaseDigest
@@ -776,6 +814,13 @@ func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candid
 	candidate.LaunchAssets = nil
 	r.lkg = candidate
 	r.lkgAssignment = assignmentID
+	if f := r.assets.live.Load(); f != nil {
+		// The previous candidate and its placements are no longer rollback
+		// targets. In particular, a damaged old file can now be replaced.
+		f.mu.Lock()
+		f.pins = nil
+		f.mu.Unlock()
+	}
 	r.syncPlacements(assignmentID, candidate)
 }
 

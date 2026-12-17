@@ -164,12 +164,13 @@ func (c *Client) GetAssignment(ctx context.Context, etag string, wait time.Durat
 	}
 	defer cancel()
 	defer response.Body.Close()
+	serverTime, _ := http.ParseTime(response.Header.Get("Date"))
 	if response.StatusCode == http.StatusNotModified {
 		responseETag := response.Header.Get("ETag")
 		if responseETag == "" {
 			responseETag = etag
 		}
-		return AssignmentResult{ETag: responseETag, NotModified: true}, nil
+		return AssignmentResult{ETag: responseETag, NotModified: true, ServerTime: serverTime}, nil
 	}
 	if response.StatusCode != http.StatusOK {
 		return AssignmentResult{}, responseError(response, http.MethodGet, "/player/assignment")
@@ -188,7 +189,7 @@ func (c *Client) GetAssignment(ctx context.Context, etag string, wait time.Durat
 	if !contentless && assignment.PresentationKind != release.PresentationMedia && assignment.PresentationKind != release.PresentationMediaSchedule && assignment.PresentationKind != release.PresentationWeb && assignment.PresentationKind != release.PresentationComposition {
 		return AssignmentResult{}, &ProtocolError{Method: http.MethodGet, Path: "/player/assignment", Reason: "invalid presentation kind"}
 	}
-	return AssignmentResult{Assignment: assignment, ETag: responseETag}, nil
+	return AssignmentResult{Assignment: assignment, ETag: responseETag, ServerTime: serverTime}, nil
 }
 
 // GetPlacements long-polls the zone placement feed. An empty after returns the
@@ -324,12 +325,28 @@ func (c *Client) CreateAppToken(ctx context.Context, mediaID string) (AppToken, 
 	if strings.TrimSpace(mediaID) == "" {
 		return AppToken{}, errors.New("media ID is required")
 	}
-	var token AppToken
-	err := c.jsonOperation(ctx, http.MethodPost, "/player/app-tokens", nil, map[string]string{"mediaId": mediaID}, "", []int{http.StatusOK, http.StatusCreated}, &token, 0)
-	if err == nil && (token.Token == "" || token.APIURL == "") {
-		err = &ProtocolError{Method: http.MethodPost, Path: "/player/app-tokens", Reason: "missing app token or API URL"}
+	const path = "/player/app-tokens"
+	body, err := json.Marshal(map[string]string{"mediaId": mediaID})
+	if err != nil {
+		return AppToken{}, err
 	}
-	return token, err
+	response, cancel, err := c.do(ctx, http.MethodPost, path, nil, body, http.Header{"Content-Type": {"application/json"}}, "", 0)
+	if err != nil {
+		return AppToken{}, err
+	}
+	defer cancel()
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusCreated {
+		return AppToken{}, responseError(response, http.MethodPost, path)
+	}
+	var token AppToken
+	if decodeJSON(response.Body, &token) != nil || token.Token == "" || token.APIURL == "" {
+		return AppToken{}, &ProtocolError{Method: http.MethodPost, Path: path, Reason: "invalid app token response"}
+	}
+	// Use the authenticated mint response, never a page-supplied timestamp
+	// or a manifest poll (a new app can legitimately have no manifest).
+	token.ServerTime, _ = http.ParseTime(response.Header.Get("Date"))
+	return token, nil
 }
 
 // ErrRemoteSessionGone reports that the control plane no longer knows the

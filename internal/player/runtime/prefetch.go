@@ -35,12 +35,6 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		f.mu.Lock()
-		known := f.verified[a.SHA256] != nil
-		f.mu.Unlock()
-		if known {
-			continue
-		}
 		if err := f.checkCached(ctx, a); !errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -51,9 +45,12 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 		if err != nil || free < prefetchReserve+a.Bytes {
 			continue
 		}
+		f.mu.Lock()
+		pins := f.pins
+		f.mu.Unlock()
 		plan := localcas.CachePlan{
 			MaxBytes: f.config.CacheMaxBytes, Available: free - prefetchReserve, Required: a.Bytes,
-			PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: f.pins,
+			PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
 			Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
 		}
 		if err := f.cache.PrepareCache(plan); err != nil {
@@ -95,19 +92,45 @@ func (f *assetFeed) checkCached(ctx context.Context, a appassets.Asset) error {
 	}
 	defer file.Close()
 	before, err := file.Stat()
-	if err != nil || !before.Mode().IsRegular() || before.Size() != a.Bytes {
+	if err != nil || !before.Mode().IsRegular() {
 		return ErrReleaseBinding
+	}
+	f.mu.Lock()
+	known := sameObject(before, f.verified[a.SHA256]) && before.Size() == a.Bytes
+	if !known {
+		delete(f.verified, a.SHA256)
+	}
+	f.mu.Unlock()
+	if known {
+		return nil
+	}
+	if before.Size() != a.Bytes {
+		return f.discard(a.SHA256, before)
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, cancellableReader{ctx, file}); err != nil {
 		return err
 	}
 	after, err := file.Stat()
-	if err != nil || !sameObject(before, after) || hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+	if err != nil || !sameObject(before, after) {
 		return ErrReleaseBinding
+	}
+	if hex.EncodeToString(h.Sum(nil)) != a.SHA256 {
+		return f.discard(a.SHA256, after)
 	}
 	f.remember(ctx, a.SHA256, after)
 	return nil
+}
+
+func (f *assetFeed) discard(digest string, observed os.FileInfo) error {
+	f.mu.Lock()
+	pins := f.pins
+	f.mu.Unlock()
+	if err := f.cache.DiscardCorrupt(digest, observed, pins); err != nil {
+		return err
+	}
+	// Re-enter normal admission, including pressure and priority checks.
+	return os.ErrNotExist
 }
 
 type cancellableReader struct {

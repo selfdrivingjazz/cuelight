@@ -65,7 +65,7 @@ func opaqueToken() string {
 }
 
 func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignment, c renderer.Candidate) *renderer.AppAssetBridge {
-	if c.Kind != release.PresentationWeb || !c.AppAccess || assignment.NodeID != r.config.NodeID || !r.config.Capabilities.ClockReliable {
+	if c.Kind != release.PresentationWeb || !c.AppAccess || assignment.NodeID != r.config.NodeID {
 		return nil
 	}
 	origin, err := appassets.Origin(c.WebURL)
@@ -111,8 +111,6 @@ func accessDenied(err error) bool {
 // The mTLS response Date establishes trusted time anew on every valid poll.
 // Advance it using elapsed monotonic time. Reject a bad RTC, clock steps and
 // suspend gaps instead of extending the window by rolling wall time back.
-const maxClockSkew = 30 * time.Second
-
 func (f *assetFeed) validLocked() bool {
 	if f.current == nil || f.ctx.Err() != nil {
 		return false
@@ -121,14 +119,14 @@ func (f *assetFeed) validLocked() bool {
 	elapsed := now.Sub(f.received)
 	trusted := f.server.Add(elapsed)
 	expires := f.current.Manifest.ExpiresAt
-	return elapsed >= 0 && now.UTC().Sub(trusted).Abs() <= maxClockSkew && trusted.Before(expires) && now.Before(expires)
+	return elapsed >= 0 && client.ClockTrusted(now, trusted) && trusted.Before(expires) && now.Before(expires)
 }
 
 func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 	now := f.clock.Now()
 	m := e.Manifest
 	if m.Node != f.config.NodeID || m.CredentialEpoch != f.config.EventEpoch || m.Generation != f.generation || m.ReleaseDigest != f.digest || m.AppOrigin != f.origin ||
-		now.UTC().Sub(server).Abs() > maxClockSkew || !now.Before(m.ExpiresAt) || appassets.Verify(*e, f.config.PublisherKeyID, f.config.PublisherPublicKey, server) != nil {
+		!client.ClockTrusted(now, server) || !now.Before(m.ExpiresAt) || appassets.Verify(*e, f.config.PublisherKeyID, f.config.PublisherPublicKey, server) != nil {
 		return false
 	}
 	f.mu.Lock()
