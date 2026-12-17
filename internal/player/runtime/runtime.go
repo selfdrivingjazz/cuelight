@@ -164,7 +164,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	defer r.stopAssets()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
-	var retry *playerclient.Assignment
+	var retry, activeApp *playerclient.Assignment
 	retryDelay := r.config.ReconnectMinimum
 	for {
 		if err := ctx.Err(); err != nil {
@@ -237,6 +237,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				capabilitiesSent = false
 			}
 		}
+		if unassigned || !result.NotModified {
+			activeApp = nil
+		}
 		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
 			r.stopAssets()
 			r.stopSignals()
@@ -273,9 +276,18 @@ func (r *Reconciler) Run(ctx context.Context) error {
 					r.controllerLost(reconcileErr)
 					capabilitiesSent = false
 				}
+			} else if r.lkg.AppAccess && r.lkgAssignment == result.Assignment.ID &&
+				r.lkg.ReleaseDigest == result.Assignment.ReleaseDigest &&
+				int64(r.snapshot.ObservedGeneration) == result.Assignment.DesiredGeneration {
+				activeApp = &result.Assignment
 			}
-		} else {
-			r.inspectActive(ctx)
+		} else if r.inspectActive(ctx) && activeApp != nil {
+			// The committed app died. Retire its grant immediately and retry
+			// through the normal assignment check, not a credential-less
+			// rollback to the very same dead app.
+			r.stopActive(ctx)
+			r.lkg, r.lkgAssignment = renderer.Candidate{}, ""
+			retry, activeApp = activeApp, nil
 		}
 		if r.deps.Hooks != nil {
 			for _, external := range r.deps.Hooks.DrainEvents() {
@@ -873,9 +885,10 @@ func (r *Reconciler) stopActive(ctx context.Context) {
 	r.snapshot.CurrentContent = nil
 }
 
-func (r *Reconciler) inspectActive(ctx context.Context) {
+// inspectActive reports confirmed renderer death, not a failed health probe.
+func (r *Reconciler) inspectActive(ctx context.Context) (dead bool) {
 	if r.lkg.ReleaseDigest == "" {
-		return
+		return false
 	}
 	status, err := r.deps.Renderer.Health(ctx, r.lkg)
 	healthy := err == nil && status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
@@ -897,6 +910,7 @@ func (r *Reconciler) inspectActive(ctx context.Context) {
 		}
 	}
 	r.snapshot.CurrentContent = status.Current
+	return err == nil && !status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
 }
 
 func (r *Reconciler) controllerLost(err error) {
