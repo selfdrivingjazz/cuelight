@@ -4,12 +4,12 @@
 // All credentials, media and clocks belong to a new disposable stack.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { setDefaultCACertificates } from "node:tls";
@@ -89,14 +89,51 @@ async function request(url, token, body, method = "POST", headers = {}) {
   if (response.status !== 204) return response.json();
 }
 
-async function publish(api, dir, width) {
+const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
+
+async function publish(api, dir, width, long = false) {
   const name = `test-${width}.mp4`, file = join(dir, name);
-  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x180:rate=24:duration=6`, "-c:v", "libx264", "-movflags", "+faststart", file]);
+  const timing = long ? "rate=2:duration=660" : "rate=24:duration=6";
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x180:${timing}`, "-c:v", "libx264",
+    "-threads", "2", ...(long ? ["-preset", "veryfast", "-crf", "40", "-g", "8"] : []), "-movflags", "+faststart", file]);
   const bytes = readFileSync(file);
   const upload = await api("uploads", { name, length: bytes.length, mediaType: "video/mp4" });
-  await api(`uploads/${upload.id}`, bytes, "PATCH", { "Content-Type": "application/offset+octet-stream", "Upload-Offset": "0" });
+  for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
+    await api(`uploads/${upload.id}`, bytes.subarray(offset, offset + 512 * 1024), "PATCH",
+      { "Content-Type": "application/offset+octet-stream", "Upload-Offset": String(offset) });
+  }
   const asset = await api(`uploads/${upload.id}/complete`);
-  return api("media", { assetId: asset.id, title: name, tags: [], playback: { fit: "fit", loop: true, muted: true, volume: 0, orientation: 0 } });
+  const { id } = await api("media", { assetId: asset.id, title: name, tags: [], playback: { fit: "fit", loop: true, muted: true, volume: 0, orientation: 0 } });
+  return { id, digest: sha256(bytes), size: bytes.length };
+}
+
+async function proveLongPlayback(page, long) {
+  // Exercise the same missing-handle response as expiry, without sleeping
+  // five minutes: fill the real per-document handle table while offline.
+  const previous = await page.evaluate(async ({ id, digest }) => {
+    const video = document.querySelector("video");
+    // Reusing the element's buffered URL can replay decoded data without
+    // touching the scheme handler. Reserve a second handle for the same file
+    // and let it expire unused. Only the guide can replace it after failure.
+    const old = await window.cuelightAssets.resolveAsset(id, digest);
+    if (!old) throw Error("Missing local file");
+    for (let i = 0; i < 256; i++) {
+      if (!await window.cuelightAssets.resolveAsset(id, digest)) throw Error("Lost access to cached programme");
+    }
+    const denied = await fetch(old, { method: "HEAD" }).then(r => !r.ok, () => true);
+    if (!denied) throw Error("Old handle remained live");
+    const start = video.currentTime;
+    video.src = old;
+    return start;
+  }, long);
+  assert.ok(previous > 300);
+  const position = await until("new local handle after five minutes", () => page.evaluate(previous => {
+    const video = document.querySelector("video");
+    return video?.currentSrc.startsWith("cuelight-asset:") && !video.paused && video.readyState >= 2 &&
+      video.currentTime > previous && video.currentTime;
+  }, previous));
+  assert.ok(position - previous < 10, "resumed near live position");
+  return position;
 }
 
 test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {
@@ -128,7 +165,9 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
   const clips = await Promise.all([320, 480].map(width => publish(api, dir, width)));
-  const uploaded = [320, 480].reduce((sum, width) => sum + statSync(join(dir, `test-${width}.mp4`)).size, 0);
+  const long = await publish(api, dir, 512, true);
+  const uploaded = clips[0].size + clips[1].size;
+  assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
   const cableEnv = { ...env, CUELIGHT_URL: controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
     CABLE_DB_PATH: join(dir, "cable.db"), PORT: String(cablePort), HOST: host, CABLE_PUBLIC_URL: origin };
   const startCable = () => service(cleanup, process.execPath, ["src/server/main.ts"], cableEnv, cable);
@@ -141,11 +180,14 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   const segments = clips.map(clip => ({ mediaId: clip.id, durationSeconds: 6 }));
   await post(`channels/${channel.id}/blocks`, { title: "Two sizes", startsAt: new Date(Date.now() - 2000), endsAt: new Date(Date.now() + 240000), segments: Array(20).fill(segments).flat() });
   const game = await api("media", { kind: "web", title: "The Bell Below", url: `${origin}/bell-below/#cable-sandbox=play/` });
-  const gameChannel = await post(`${base}/channels`, { number: 9, name: "Game" });
+  const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
+  await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(Date.now() - 301000),
+    endsAt: new Date(Date.now() + 359000), mediaId: long.id, seekPolicy: "live" });
+  const gameChannel = await post(`${base}/channels`, { number: 10, name: "Game" });
   await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
     endsAt: new Date(Date.now() + 240000), mediaId: game.id });
   const { media } = await post(`${base}/cuelight-media`);
-  const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: clips.map(c => c.id) });
+  const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: [...clips, long].map(c => c.id) });
   await stop();
   cableEnv.CABLE_APP_ASSETS = JSON.stringify([{ deploymentId: deployment.id, token: grant.token }]);
   startCable();
@@ -159,17 +201,27 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   assert.equal(code, 0, "player enrollment");
   const { nodeId } = JSON.parse(readFileSync(join(network, "identity/node.json")));
   writeFileSync(join(profile, "settings.json"), JSON.stringify({ networks: [{ id: "kiosk", name: "Test", controlUrl, enabled: true }] }));
+  const cas = ({ digest }) => join(network, "state/cas/sha256", digest.slice(0, 2), digest);
+  const intact = clip => existsSync(cas(clip)) && sha256(readFileSync(cas(clip))) === clip.digest;
+  mkdirSync(dirname(cas(clips[0])), { recursive: true });
+  writeFileSync(cas(clips[0]), Buffer.alloc(clips[0].size));
   const debug = await port();
   service(cleanup, join(desktop, "node_modules/electron/dist/electron"), [".", `--remote-debugging-port=${debug}`],
-    { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: player, CUELIGHT_PLAYER_POLL_WAIT: "1s" }, desktop);
+    { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: player, CUELIGHT_PLAYER_POLL_WAIT: "1s",
+      CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(4 * long.size) }, desktop);
   const endpoint = `http://${host}:${debug}`;
   await ready(`${endpoint}/json/version`);
   const browser = await chromium.connectOverCDP(endpoint);
   cleanup.defer(() => browser.close());
   await until("player registration", async () => (await fetch(`${controlUrl}/api/v1/nodes/${nodeId}/status`, { headers: { Authorization: `Bearer ${admin}` } })).ok);
+  const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
+  guide.enable(false);
   await api(`nodes/${nodeId}/assignment`, { mediaId: media.id, deliveryMode: "stream", expectedGeneration: 0 }, "PUT", { "If-Match": '"generation:0"' });
+  await until("guide launch failure", async () => (await events()).some(e => e.type === "release_failed"));
+  guide.enable(true);
   const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
   await page.getByText("Offline playback", { exact: true }).first().waitFor({ timeout: 10000 });
+  t.diagnostic("Guide recovered from failed launch without a second assignment");
   await page.keyboard.press("Enter");
   const localWidth = () => page.evaluate(() => {
     const video = document.querySelector("video");
@@ -178,6 +230,8 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   const capture = async name => {
     if (process.env.CUELIGHT_PROOF_DIR) await page.screenshot({ path: join(process.env.CUELIGHT_PROOF_DIR, `${name}.png`) });
   };
+  await until("initial cache repair", () => clips.every(intact), 30000);
+  t.diagnostic(`Repaired same-size corrupt CAS file (${clips[0].size} bytes), SHA-256 verified`);
   const before = await until("local playback", localWidth, 30000);
   guide.enable(false);
   server.enable(false);
@@ -191,6 +245,27 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   await capture("next");
   server.enable(true);
   guide.enable(true);
+
+  await page.keyboard.press("PageUp");
+  await until("long programme admission", () => intact(long), 25000);
+  assert.ok(clips.every(c => !existsSync(cas(c))));
+  guide.enable(false);
+  server.enable(false);
+  // Rejoin the already-cached channel offline, without the original stream.
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("PageUp");
+  await until("offline long programme", async () => (await localWidth()) === 512);
+  const position = await proveLongPlayback(page, long);
+  t.diagnostic(`Offline: 660s programme recovered from an invalidated handle at ${position.toFixed(1)}s`);
+  await capture("long");
+  server.enable(true);
+  guide.enable(true);
+  await page.keyboard.press("PageDown");
+  await until("re-admission after tune", () => clips.every(intact), 25000);
+  assert.equal(existsSync(cas(long)), false);
+  await until("re-tuned local playback", async () => [320, 480].includes(await localWidth()));
+  t.diagnostic("Priority switch evicted both shorts; tuning back re-fetched both and evicted the long programme");
+
   await api(`app-assets/grants/${grant.id}`, undefined, "DELETE");
   await until("revocation and network fallback", () => page.evaluate(() => {
     const video = document.querySelector("video");
@@ -209,7 +284,9 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   });
   const controls = page.waitForRequest(request => request.url().endsWith("/remote/controls") &&
     request.postDataJSON().controls?.title === "The Bell Below", { timeout: 10000 });
-  await page.keyboard.press("PageUp");
+  await page.keyboard.press("1");
+  await page.keyboard.press("0");
+  await page.keyboard.press("Enter");
   await controls;
   const frame = page.frame({ url: `${origin}/bell-below/play/` });
   assert.ok(frame);
@@ -219,8 +296,14 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
     try { return typeof parent.cuelightAssets === "undefined"; }
     catch (error) { return error.name === "SecurityError"; }
   }), true);
+  await page.route("**/presentation", route => route.fulfill({ status: 500 }));
+  const failedSchedule = page.waitForResponse(r => r.url().endsWith("/presentation") && r.status() === 500, { timeout: 5000 });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await failedSchedule;
   await page.keyboard.press("Enter");
   await frame.getByRole("heading", { name: "Moth market" }).waitFor({ timeout: 3000 });
+  t.diagnostic("Schedule HTTP 500: the same healthy web frame remained interactive");
+  await page.unroute("**/presentation");
   t.diagnostic("Bell Below: isolated game accepted guide input and could not read parent.cuelightAssets");
   await capture("game");
 
@@ -232,11 +315,9 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   await capture("slate");
   guide.enable(true);
 
-  const counters = await until("cache telemetry", async () => {
-    const { items } = await api(`nodes/${nodeId}/events`, undefined, "GET");
-    return items.findLast(e => e.type === "app_assets_cache" && e.data.bytesServed > 0)?.data;
-  });
-  assert.equal(counters.bytesFetched, uploaded);
-  assert.ok(counters.hits >= 2);
-  t.diagnostic(`CAS: ${uploaded} bytes uploaded, ${counters.bytesFetched} fetched, ${counters.bytesServed} served, ${counters.hits} hits`);
+  const counters = await until("cache telemetry", async () =>
+    (await events()).findLast(e => e.type === "app_assets_cache" && e.data.bytesServed > 0)?.data);
+  assert.equal(counters.bytesFetched, 2 * uploaded + long.size);
+  assert.ok(counters.hits >= 259);
+  t.diagnostic(`CAS: ${long.size + uploaded} unique bytes plus ${uploaded} re-fetched, ${counters.bytesFetched} fetched, ${counters.bytesServed} served`);
 });
