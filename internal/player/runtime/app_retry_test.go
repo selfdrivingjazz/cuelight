@@ -21,7 +21,13 @@ type retryController struct {
 }
 
 func (c retryController) GetAssignment(_ context.Context, etag string, _ time.Duration) (client.AssignmentResult, error) {
-	return client.AssignmentResult{Assignment: c.assignment, ETag: "app", NotModified: etag == "app", ServerTime: time.Now()}, nil
+	if c.assignmentErr != nil {
+		return client.AssignmentResult{}, c.assignmentErr
+	}
+	if etag == "app" {
+		return client.AssignmentResult{NotModified: true, ServerTime: time.Now()}, nil
+	}
+	return client.AssignmentResult{Assignment: c.assignment, ETag: "app", ServerTime: time.Now()}, nil
 }
 
 type retrySession struct {
@@ -35,6 +41,93 @@ func (s *retrySession) Alive(context.Context) (bool, error) {
 	return alive, nil
 }
 func (s *retrySession) Stop(context.Context) error { s.stopped = true; return nil }
+
+type crashWindow struct {
+	assetWindow
+	session *retrySession
+}
+
+func (w *crashWindow) LaunchWeb(_ context.Context, launch renderer.WebLaunch) (renderer.BrowserSession, error) {
+	w.launches = append(w.launches, launch)
+	if len(w.launches) == 2 {
+		return nil, errors.New("app temporarily unavailable")
+	}
+	w.session = &retrySession{}
+	return w.session, nil
+}
+
+func TestAppAssetCommittedCrashOnNotModified(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		unassign bool
+	}{
+		{"recover", false},
+		{"unassigned before retry", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c, _, _ := assetHarness(t, 64)
+			r := h.runtime
+			h.clock.now = time.Now()
+			window := &crashWindow{assetWindow: assetWindow{optIn: true}}
+			browser, err := renderer.NewChromium(renderer.ChromiumConfig{RuntimeRoot: t.TempDir(), Launcher: window, AppTokens: window})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer browser.Stop(context.Background())
+			r.deps.Renderer = browser
+			a := h.assignment(1, DeliveryStream)
+			a.NodeID, a.PresentationKind = assetNode, release.PresentationWeb
+			r.deps.Controller = retryController{c, a}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c.afterReport = func() {
+				switch len(c.reports) {
+				case 2:
+					if len(window.launches) != 1 || r.Snapshot().HealthyDigest != a.ReleaseDigest || r.assets.live.Load() == nil {
+						t.Fatal("healthy 304 did not preserve committed app")
+					}
+					window.session.stopped = true
+				case 3:
+					if r.assets.live.Load() != nil || r.Snapshot().HealthyDigest != "" {
+						t.Fatal("dead app retained its grant or healthy status")
+					}
+					if tc.unassign {
+						c.assignmentErr = &client.StatusError{StatusCode: http.StatusNotFound}
+					}
+				case 4:
+					c.assignmentErr = nil
+					if r.assets.live.Load() != nil {
+						t.Fatal("failed launch retained a grant")
+					}
+				case 6:
+					cancel()
+				}
+			}
+			if err := r.Run(ctx); !errors.Is(err, context.Canceled) {
+				t.Fatal(err)
+			}
+			if tc.unassign {
+				if len(window.launches) != 1 || r.Snapshot().HealthyDigest != "" {
+					t.Fatal("retried a removed assignment")
+				}
+				return
+			}
+			if len(window.launches) != 3 || r.Snapshot().HealthyDigest != a.ReleaseDigest || window.session.stopped {
+				t.Fatalf("app did not recover: launches=%d snapshot=%+v", len(window.launches), r.Snapshot())
+			}
+			grants, urls := map[string]bool{}, map[string]bool{}
+			for _, launch := range window.launches {
+				if launch.AppAssets == nil || grants[launch.AppAssets.Token] || urls[launch.URL] {
+					t.Fatal("recovery used a missing or stale credential")
+				}
+				grants[launch.AppAssets.Token], urls[launch.URL] = true, true
+			}
+			if !slices.Equal(h.clock.sleeps, []time.Duration{r.config.Probation, time.Second, 2 * time.Second, r.config.Probation}) {
+				t.Fatalf("unexpected retry pacing: %v", h.clock.sleeps)
+			}
+		})
+	}
+}
 
 type retryWindows struct {
 	assetWindow
