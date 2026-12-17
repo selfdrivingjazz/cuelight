@@ -415,6 +415,71 @@ func (l *recordingLauncher) LaunchWeb(_ context.Context, launch WebLaunch) (Brow
 	return l.open("web " + launch.URL), nil
 }
 
+type failingScheduleLauncher struct {
+	recordingLauncher
+	reject bool
+}
+
+func (l *failingScheduleLauncher) LaunchWeb(ctx context.Context, launch WebLaunch) (BrowserSession, error) {
+	if l.reject {
+		return nil, errors.New("window failed to load")
+	}
+	return l.recordingLauncher.LaunchWeb(ctx, launch)
+}
+
+func TestChromiumScheduleHealthTracksSuccessfulLaunches(t *testing.T) {
+	launcher := &failingScheduleLauncher{}
+	adapter, err := NewChromium(ChromiumConfig{RuntimeRoot: t.TempDir(), Launcher: launcher})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Drive the transition directly, independent of clock boundaries. The
+	// clock selects B throughout, even when A is the only live window.
+	now := time.Now()
+	candidate := Candidate{Kind: release.PresentationMediaSchedule, ReleaseDigest: "schedule", WindowStart: now.Add(-2 * time.Hour), WindowEnd: now.Add(time.Hour), Schedule: []ScheduleItem{
+		{ID: "a", MediaID: "first", StartsAt: now.Add(-2 * time.Hour), EndsAt: now.Add(-time.Hour), WebURL: "https://example.com/a"},
+		{ID: "b", MediaID: "second", StartsAt: now.Add(-time.Hour), EndsAt: now.Add(time.Hour), WebURL: "https://example.com/b"},
+	}}
+	ctx := t.Context()
+	if err := adapter.Prepare(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.Start(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	defer adapter.Stop(context.Background())
+	if err := adapter.Commit(ctx, candidate); err != nil {
+		t.Fatal(err)
+	}
+	launch := func(index int) error {
+		return adapter.showScheduleItem(ctx, adapter.current, "", &candidate.Schedule[index])
+	}
+	check := func(index int, state string) {
+		t.Helper()
+		status, err := adapter.Health(ctx, candidate)
+		item := candidate.Schedule[index]
+		if err != nil || status.Healthy != (state == playerclient.ContentStatePlaying) || status.Current == nil ||
+			status.Current.State != state || status.Current.ItemID != item.ID || status.Current.MediaID != item.MediaID {
+			t.Fatalf("want %s %s, got healthy=%t current=%+v err=%v", item.ID, state, status.Healthy, status.Current, err)
+		}
+	}
+	if err := launch(0); err != nil {
+		t.Fatal(err)
+	}
+	check(0, playerclient.ContentStatePlaying)
+	launcher.reject = true
+	if err := launch(1); err == nil {
+		t.Fatal("expected rejected launch")
+	}
+	check(0, playerclient.ContentStateStale)
+	check(0, playerclient.ContentStateStale)
+	launcher.reject = false
+	if err := launch(1); err != nil {
+		t.Fatal(err)
+	}
+	check(1, playerclient.ContentStatePlaying)
+}
+
 func TestChromiumScheduleShowsWebItemForItsDuration(t *testing.T) {
 	clip := cachedMedia(t, "clip")
 	source := clip.Path

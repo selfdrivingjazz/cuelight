@@ -90,9 +90,11 @@ type chromiumState struct {
 	session      BrowserSession
 	base         string
 
-	// scheduleItem is the schedule item currently on screen ("" when the
-	// schedule shows its blank page); guarded by Chromium.mu.
-	scheduleItem   string
+	// The last successful launch (nil for the blank page), not the clock's
+	// selection. A failed replacement leaves that window stale until the
+	// next successful launch. Guarded by Chromium.mu.
+	scheduleItem   *ScheduleItem
+	scheduleFailed bool
 	scheduleReport StateReporter
 
 	// A schedule can replace its window while the remote session rotates.
@@ -531,7 +533,7 @@ func (c *Chromium) runSchedule(ctx context.Context, state *chromiumState, base s
 			c.logf("media schedule transition failed: %v\n", err)
 		}
 		c.mu.Lock()
-		report, itemID := state.scheduleReport, state.scheduleItem
+		report, itemID := state.scheduleReport, state.scheduleItemID()
 		c.mu.Unlock()
 		reportSchedule(report, itemID, err)
 	}
@@ -555,6 +557,13 @@ func nextScheduleBoundary(candidate Candidate, now time.Time) time.Time {
 	return next
 }
 
+func (state *chromiumState) scheduleItemID() string {
+	if state.scheduleItem == nil {
+		return ""
+	}
+	return state.scheduleItem.ID
+}
+
 // showScheduleItem replaces the on-screen window with item (nil = blank).
 func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, base string, item *ScheduleItem) error {
 	itemID := ""
@@ -562,7 +571,7 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 		itemID = item.ID
 	}
 	c.mu.Lock()
-	if c.session != nil && state.scheduleItem == itemID {
+	if c.session != nil && !state.scheduleFailed && state.scheduleItemID() == itemID {
 		c.mu.Unlock()
 		return nil
 	}
@@ -587,10 +596,12 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 	default:
 		session, err = c.launcher.Launch(ctx, bridgePage(state, base+"/items/"+url.PathEscape(item.ID)+".html"), state.profile)
 	}
+	c.mu.Lock()
 	if err != nil {
+		state.scheduleFailed = true
+		c.mu.Unlock()
 		return err
 	}
-	c.mu.Lock()
 	if ctx.Err() != nil {
 		// Stopped or replaced while launching: never resurrect a window.
 		c.mu.Unlock()
@@ -598,7 +609,7 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 		return ctx.Err()
 	}
 	previous := c.session
-	c.session, state.scheduleItem = session, itemID
+	c.session, state.scheduleItem, state.scheduleFailed = session, item, false
 	state.bridge = item == nil || item.WebURL == ""
 	current := state.remote
 	c.mu.Unlock()
@@ -903,8 +914,11 @@ func (c *Chromium) Health(ctx context.Context, candidate Candidate) (Status, err
 		return Status{}, err
 	}
 	defer response.Body.Close()
-	healthy := response.StatusCode == http.StatusOK
-	current := observedContent(candidate, healthy, time.Now())
+	c.mu.Lock()
+	item, failed := state.scheduleItem, state.scheduleFailed
+	c.mu.Unlock()
+	healthy := response.StatusCode == http.StatusOK && !failed
+	current := observedContent(candidate, item, healthy, time.Now())
 	return Status{ReleaseDigest: candidate.ReleaseDigest, Healthy: healthy, Path: listener.Addr().String(), Candidate: candidate, Current: current}, nil
 }
 
@@ -916,7 +930,7 @@ func webHealth(ctx context.Context, candidate Candidate, session BrowserSession,
 	if err != nil {
 		return Status{}, err
 	}
-	return Status{ReleaseDigest: candidate.ReleaseDigest, Healthy: alive, Candidate: candidate, Current: observedContent(candidate, alive, time.Now())}, nil
+	return Status{ReleaseDigest: candidate.ReleaseDigest, Healthy: alive, Candidate: candidate, Current: observedContent(candidate, nil, alive, time.Now())}, nil
 }
 
 func staleContent(candidate Candidate) *playerclient.CurrentContent {
@@ -924,22 +938,23 @@ func staleContent(candidate Candidate) *playerclient.CurrentContent {
 	return &playerclient.CurrentContent{ReleaseDigest: candidate.ReleaseDigest, PresentationKind: candidate.Kind, State: playerclient.ContentStateStale, TransitionedAt: now}
 }
 
-func observedContent(candidate Candidate, healthy bool, now time.Time) *playerclient.CurrentContent {
+func observedContent(candidate Candidate, item *ScheduleItem, healthy bool, now time.Time) *playerclient.CurrentContent {
 	now = now.UTC()
 	content := &playerclient.CurrentContent{ReleaseDigest: candidate.ReleaseDigest, PresentationKind: candidate.Kind, State: playerclient.ContentStatePlaying, TransitionedAt: now}
 	if !healthy {
 		content.State = playerclient.ContentStateStale
-		return content
 	}
 	if candidate.Kind == release.PresentationMediaSchedule {
-		item, ok := SelectScheduleItem(candidate.Schedule, now)
-		if !ok {
+		if item != nil {
+			start := item.StartsAt.UTC()
+			content.ItemID, content.MediaID, content.AssetID = item.ID, item.MediaID, item.AssetID
+			content.StartedAt, content.TransitionedAt = &start, start
+		} else if healthy {
 			content.State = playerclient.ContentStateOffAir
-			return content
 		}
-		start := item.StartsAt.UTC()
-		content.ItemID, content.MediaID, content.AssetID = item.ID, item.MediaID, item.AssetID
-		content.StartedAt, content.TransitionedAt = &start, start
+		return content
+	}
+	if !healthy {
 		return content
 	}
 	start := now
