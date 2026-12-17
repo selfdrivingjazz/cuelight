@@ -92,7 +92,8 @@ type chromiumState struct {
 
 	// scheduleItem is the schedule item currently on screen ("" when the
 	// schedule shows its blank page); guarded by Chromium.mu.
-	scheduleItem string
+	scheduleItem   string
+	scheduleReport StateReporter
 
 	// A schedule can replace its window while the remote session rotates.
 	remote        *RemoteDescriptor
@@ -522,9 +523,17 @@ func (c *Chromium) runSchedule(ctx context.Context, state *chromiumState, base s
 		if active {
 			selected = &item
 		}
-		if err := c.showScheduleItem(ctx, state, base, selected); err != nil && ctx.Err() == nil {
+		err := c.showScheduleItem(ctx, state, base, selected)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
 			c.logf("media schedule transition failed: %v\n", err)
 		}
+		c.mu.Lock()
+		report, itemID := state.scheduleReport, state.scheduleItem
+		c.mu.Unlock()
+		reportSchedule(report, itemID, err)
 	}
 }
 
@@ -929,7 +938,7 @@ func observedContent(candidate Candidate, healthy bool, now time.Time) *playercl
 			return content
 		}
 		start := item.StartsAt.UTC()
-		content.MediaID, content.AssetID = item.MediaID, item.AssetID
+		content.ItemID, content.MediaID, content.AssetID = item.ID, item.MediaID, item.AssetID
 		content.StartedAt, content.TransitionedAt = &start, start
 		return content
 	}

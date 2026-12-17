@@ -133,6 +133,7 @@ type MPV struct {
 	scheduleStop   context.CancelFunc
 	scheduleErr    error
 	scheduleItem   string
+	scheduleReport StateReporter
 	startedAt      time.Time
 	transitionedAt time.Time
 }
@@ -228,7 +229,7 @@ func (m *MPV) Start(ctx context.Context, candidate Candidate) error {
 	if m.scheduleStop != nil {
 		m.scheduleStop()
 	}
-	m.scheduleStop, m.scheduleErr, m.scheduleItem = nil, nil, ""
+	m.scheduleStop, m.scheduleErr, m.scheduleItem, m.scheduleReport = nil, nil, "", nil
 	m.scheduleMu.Unlock()
 	if candidate.Kind == release.PresentationMediaSchedule {
 		now := m.now()
@@ -237,7 +238,7 @@ func (m *MPV) Start(ctx context.Context, candidate Candidate) error {
 			if err := m.playItem(ctx, item); err != nil {
 				return err
 			}
-			m.setScheduleState(item.ID, nil)
+			m.setScheduleState(ctx, item.ID, nil)
 		} else if now.Before(candidate.WindowStart) {
 			if _, err := m.command(ctx, []any{"stop"}); err != nil {
 				return fmt.Errorf("clear MPV before schedule window: %w", err)
@@ -294,25 +295,25 @@ func (m *MPV) runSchedule(ctx context.Context, candidate Candidate) {
 		if !now.Before(candidate.WindowEnd) {
 			m.updateGallery(ctx, nil)
 			_, err := m.command(ctx, []any{"stop"})
-			m.setScheduleState("", err)
+			m.setScheduleState(ctx, "", err)
 			return
 		}
 		item, ok := SelectScheduleItem(candidate.Schedule, now)
 		if !ok {
-			m.setScheduleState("", errors.New("media schedule has no active item inside its window"))
+			m.setScheduleState(ctx, "", errors.New("media schedule has no active item inside its window"))
 			return
 		}
 		currentItem, _ := m.scheduleState()
 		if currentItem != item.ID {
 			if err := m.playItem(ctx, item); err != nil {
-				m.setScheduleState("", err)
+				m.setScheduleState(ctx, "", err)
 				retry := min(time.Second, item.EndsAt.Sub(now))
 				if retry <= 0 || !waitFor(ctx, retry) {
 					return
 				}
 				continue
 			}
-			m.setScheduleState(item.ID, nil)
+			m.setScheduleState(ctx, item.ID, nil)
 		}
 		if !waitFor(ctx, item.EndsAt.Sub(now)) {
 			return
@@ -334,13 +335,19 @@ func waitFor(ctx context.Context, duration time.Duration) bool {
 	}
 }
 
-func (m *MPV) setScheduleState(itemID string, err error) {
+func (m *MPV) setScheduleState(ctx context.Context, itemID string, err error) {
 	m.scheduleMu.Lock()
-	defer m.scheduleMu.Unlock()
+	if ctx.Err() != nil {
+		m.scheduleMu.Unlock()
+		return
+	}
 	if itemID != "" && itemID != m.scheduleItem {
 		m.transitionedAt = m.now().UTC()
 	}
 	m.scheduleItem, m.scheduleErr = itemID, err
+	report := m.scheduleReport
+	m.scheduleMu.Unlock()
+	reportSchedule(report, itemID, err)
 }
 
 func (m *MPV) scheduleState() (string, error) {
@@ -458,7 +465,7 @@ func (m *MPV) Stop(ctx context.Context) error {
 		m.scheduleStop()
 		m.scheduleStop = nil
 	}
-	m.scheduleErr, m.scheduleItem = nil, ""
+	m.scheduleErr, m.scheduleItem, m.scheduleReport = nil, "", nil
 	m.scheduleMu.Unlock()
 	if m.current.Load() == nil {
 		return nil

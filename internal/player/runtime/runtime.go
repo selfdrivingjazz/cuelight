@@ -46,6 +46,7 @@ type Reconciler struct {
 	// lkgAssignment is the assignment the LKG candidate was committed for;
 	// placements is the composition placement feed bound to it.
 	lkgAssignment        string
+	signals              *signalFeed
 	placements           *placementFeed
 	placementMedia       map[string]time.Time
 	placementDiagnostics placementDiagnostics
@@ -156,6 +157,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		return err
 	}
 	defer r.stopPlacements()
+	defer r.stopSignals()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
 	for {
@@ -173,6 +175,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		}
 		if !capabilitiesSent {
 			capabilities := r.config.Capabilities
+			if _, ok := r.deps.Controller.(signalSource); ok && !slices.Contains(capabilities.Features, "signals-v1") {
+				capabilities.Features = append(slices.Clip(capabilities.Features), "signals-v1")
+			}
 			if free, err := r.deps.Capacity.AvailableBytes(ctx); err == nil && free >= 0 {
 				capabilities.FreeBytes = free
 			}
@@ -217,6 +222,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		}
 		if r.deps.Hooks != nil {
 			r.deps.Hooks.ControllerReachable(ctx)
+		}
+		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
+			r.stopSignals()
 		}
 		if !result.NotModified && r.deps.Hooks != nil {
 			r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
@@ -274,11 +282,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	if generation < r.snapshot.DesiredGenerationSeen {
 		return nil
 	}
+	if generation > r.snapshot.DesiredGenerationSeen {
+		r.stopSignals()
+		r.snapshot.DesiredGenerationSeen = generation
+	}
 	if screen, ok := r.deps.Renderer.(renderer.ScreenRenderer); ok && assignment.ScreenPreferences != nil {
 		screen.SetScreenPreferences(ctx, *assignment.ScreenPreferences)
-	}
-	if generation > r.snapshot.DesiredGenerationSeen {
-		r.snapshot.DesiredGenerationSeen = generation
 	}
 
 	accepted, err := r.deps.Journal.AcceptGeneration(generation, assignment.ReleaseDigest)
@@ -301,12 +310,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 					candidate = renderer.Candidate{ReleaseDigest: status.ReleaseDigest, Source: status.Path, Fit: "fit"}
 				}
 				r.restoreHealthy(generation, candidate, assignment.ID)
+				r.syncSignals(ctx, assignment.DesiredGeneration, candidate, status.Current)
 				r.activeDelivery = assignment.DeliveryMode
 				return nil
 			}
 		}
 	}
 
+	r.stopSignals()
 	// The placement feed belongs to the committed candidate; a new attempt
 	// replaces it, and rollback or commit restarts it for the result.
 	r.stopPlacements()
@@ -399,6 +410,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	clear(r.placementMedia)
 	r.restoreHealthy(generation, candidate, assignment.ID)
 	r.snapshot.CurrentContent = status.Current
+	r.syncSignals(ctx, assignment.DesiredGeneration, candidate, status.Current)
 	r.condition("PlaybackHealthy", true, "CandidateCommitted", "")
 	r.event("release_healthy", generation, map[string]any{"releaseDigest": candidate.ReleaseDigest})
 	return nil
@@ -772,6 +784,7 @@ func (r *Reconciler) renewActive(ctx context.Context) error {
 }
 
 func (r *Reconciler) stopActive(ctx context.Context) {
+	r.stopSignals()
 	r.stopPlacements()
 	_ = r.deps.Renderer.Stop(ctx)
 	if r.activeRevoke != nil {
@@ -791,10 +804,19 @@ func (r *Reconciler) inspectActive(ctx context.Context) {
 		return
 	}
 	status, err := r.deps.Renderer.Health(ctx, r.lkg)
-	if err != nil || !status.Healthy || status.ReleaseDigest != r.lkg.ReleaseDigest {
+	healthy := err == nil && status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
+	if !healthy {
 		r.condition("PlaybackHealthy", false, "ActiveRendererUnhealthy", "")
 	} else {
 		r.condition("PlaybackHealthy", true, "ActiveRendererHealthy", "")
+	}
+	if r.signals != nil {
+		r.signals.unhealthy.Store(!healthy)
+		if healthy {
+			r.signals.observe(status.Current)
+		} else {
+			r.signals.publish(map[string]any{"kind": r.lkg.Kind, "state": playerclient.ContentStateStale}, "")
+		}
 	}
 	r.snapshot.CurrentContent = status.Current
 }

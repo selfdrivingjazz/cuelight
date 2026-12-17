@@ -3,6 +3,7 @@ import { androidBridge, supportsWebPlacements } from "./android";
 import { PlacementBoard } from "./placements";
 import type { Overlay } from "./placements";
 import { MediaLease } from "./media-lease";
+import { SignalFeed, type BindSignals } from "./signals";
 import { contentView, toPresentation, withAppToken } from "./presentation";
 import type { Presentation } from "./presentation";
 import type { CredentialStorage, EventJournal } from "./storage";
@@ -30,6 +31,7 @@ export type RenderState = { state: ContentState; itemId?: string; assetId?: stri
 export type AndroidBridge = { appVersion?: () => string; installUpdate?: (json: string) => boolean };
 
 export type ControllerOptions = {
+  bindSignals?: BindSignals;
   userAgent?: string;
   sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   now?: () => number;
@@ -56,6 +58,7 @@ export class BrowserNodeController {
   private readonly remoteListeners = new Set<(event: RemoteEvent) => void>();
   private abort = new AbortController();
   private remoteAbort: AbortController | null = null;
+  private signals?: SignalFeed;
   private placements: { abort: AbortController; board: PlacementBoard; assignmentId: string; releaseDigest: string } | null = null;
   private overlayTimer: ReturnType<typeof setTimeout> | undefined;
   private credential: BrowserCredential | null = null;
@@ -109,6 +112,7 @@ export class BrowserNodeController {
     this.abort.abort();
     if (this.android?.installUpdate && typeof window !== "undefined") window.removeEventListener("cuelight-android-update", this.androidUpdate);
     clearTimeout(this.rejectionTimer);
+    this.stopSignals();
     this.stopRemote();
     this.stopPlacements();
     clearTimeout(this.reloadTimer);
@@ -230,9 +234,10 @@ export class BrowserNodeController {
   }
 
   /** Called by the renderer whenever playback state changes. */
-  async reportRender(render: RenderState): Promise<void> {
+  async reportRender(render: RenderState, generation?: number): Promise<void> {
     const view = this.snapshotValue.view;
-    if (view.phase !== "presenting") return;
+    if (view.phase !== "presenting" || (generation !== undefined && generation !== view.assignment.desiredGeneration)) return;
+    this.signals?.observe(render.state, render.itemId);
     const { assignment, presentation } = view;
     const rendering = presentation.kind !== "unsupported" && !render.error;
     const presentationKind = presentation.kind === "unsupported" ? presentation.presentationKind : presentation.kind;
@@ -369,11 +374,13 @@ export class BrowserNodeController {
           this.refreshOverlays();
         }
         const poll = await this.api.pollAssignment(token, etag, this.waitSeconds, signal);
+        if (signal.aborted) return;
         failures = 0;
         if (this.snapshotValue.offline) this.update({ offline: false });
         if ("unassigned" in poll) {
           etag = "";
           mediaRelease = null;
+          this.stopSignals();
           this.stopRemote();
           this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
@@ -386,6 +393,7 @@ export class BrowserNodeController {
           // Software-only: nothing to present, but keep long-polling on its ETag.
           mediaRelease = null;
           etag = poll.etag;
+          this.stopSignals();
           this.stopRemote();
           this.stopPlacements();
           if (this.snapshotValue.view.phase !== "idle") this.update({ view: { phase: "idle", nodeId: credential.nodeId }, remote: null });
@@ -396,10 +404,13 @@ export class BrowserNodeController {
             current.assignment.desiredGeneration === poll.assignment.desiredGeneration &&
             current.assignment.releaseDigest === poll.assignment.releaseDigest) {
           etag = poll.etag;
+          if (!this.signals) this.startSignals(poll.assignment, current.presentation);
           this.update({ view: { ...current, assignment: poll.assignment } });
           continue;
         }
+        this.stopSignals();
         const release = await this.api.release(token, poll.assignment.releaseId);
+        if (signal.aborted) return;
         const needsMedia = release.payload.presentation.kind !== "web";
         if (needsMedia) await media.ensure(token);
         let presentation = toPresentation(release, media.url);
@@ -413,8 +424,10 @@ export class BrowserNodeController {
             presentation = { kind: "unsupported", releaseDigest: presentation.releaseDigest, presentationKind: "web", reason: `App token unavailable: ${error.message}` };
           }
         }
+        if (signal.aborted) return;
         etag = poll.etag;
         mediaRelease = needsMedia ? release : null;
+        this.startSignals(poll.assignment, presentation);
         this.syncPlacements(poll.assignment, presentation, media.url);
         this.update({ view: { phase: "presenting", nodeId: credential.nodeId, assignment: poll.assignment, presentation }, remote: null });
         this.syncRemote(poll.assignment, presentation.kind === "web" && presentation.appAccess);
@@ -427,6 +440,7 @@ export class BrowserNodeController {
           this.journal = undefined;
           this.installRequested = "";
           clearTimeout(this.rejectionTimer);
+          this.stopSignals();
           this.stopRemote();
           this.stopPlacements();
           this.update({ view: { phase: "starting" }, remote: null, offline: false });
@@ -445,6 +459,19 @@ export class BrowserNodeController {
     const renewed = await this.api.renew(credential.token);
     this.storage.save(renewed);
     this.credential = renewed;
+  }
+
+  private startSignals(assignment: Assignment, presentation: Presentation): void {
+    if (presentation.kind === "unsupported" || (presentation.kind === "web" && presentation.appAccess)) return;
+    if (presentation.releaseDigest !== assignment.releaseDigest || assignment.nodeId !== this.credential?.nodeId) return;
+    this.signals = new SignalFeed(assignment, (body, signal) => this.api.exchangeSignals(this.credential!.token, body, signal),
+      this.now, abortableSleep, this.options.bindSignals);
+    void this.signals.run();
+  }
+
+  private stopSignals(): void {
+    this.signals?.stop();
+    this.signals = undefined;
   }
 
   /** Opens the remote session; an app access page reads its events itself, so the node only keeps it alive. */
@@ -641,7 +668,7 @@ function capabilities() {
     protocolVersion: "1.0",
     rendererVersion: RENDERER_VERSION,
     profileId: "browser",
-    features: ["media", "media-schedule", "web", "composition", "gallery-v1", ...(supportsWebPlacements() ? ["web-placements"] : [])],
+    features: ["media", "media-schedule", "web", "composition", "gallery-v1", "signals-v1", ...(supportsWebPlacements() ? ["web-placements"] : [])],
     acceptedMediaTypes: accepted,
     outputReady: true,
     clockReliable: true,

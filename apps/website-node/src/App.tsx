@@ -51,7 +51,9 @@ export function WebsiteNodeApp({ controller: provided }: { controller?: BrowserN
     return () => { window.removeEventListener("keydown", unlock); window.removeEventListener("pointerdown", unlock); };
   }, []);
 
-  const report: Report = (render) => { void controller.reportRender(render); };
+  const report: Report = (render) => {
+    if (view.phase === "presenting") void controller.reportRender(render, view.assignment.desiredGeneration);
+  };
   return (
     <main className="node-shell">
       {view.phase === "starting" && <Message title="Starting Cuelight…" />}

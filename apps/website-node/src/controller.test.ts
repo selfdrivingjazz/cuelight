@@ -94,6 +94,41 @@ describe("BrowserNodeController", () => {
     expect(view.presentation.item.element).toBe("video");
   });
 
+  it("retires the renderer before loading an app even when a delayed poll ignores abort", async () => {
+    let polls = 0;
+    const handle = vi.fn(() => ({ result: "accepted" as const }));
+    let oldPoll!: AbortSignal;
+    let reply!: (response: Response) => void;
+    const { controller, storage, calls } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": init => {
+        if (++polls === 1) return json(200, assignment);
+        if (polls === 2) return json(200, { ...assignment, id: "next", releaseId: "app", desiredGeneration: 4 });
+        return hang(init);
+      },
+      "GET /player/releases/release-1": () => json(200, release),
+      "GET /player/releases/app": () => {
+        reply(json(200, { generation: 3, signal: { id: "test", type: "next", payload: {}, generation: 3, expiresAt: credential.expiresAt } }));
+        return json(200, { ...webRelease({ url: "https://app.example/", appAccess: true, mediaId: "app" }), id: "app" });
+      },
+      "POST /player/app-tokens": () => json(201, { token: "launch", apiUrl: "https://control.example/api/v1" }),
+      "POST /player/signals:exchange": init => {
+        oldPoll = init.signal!;
+        return new Promise<Response>(resolve => { reply = resolve; });
+      },
+    }, undefined, undefined, { bindSignals: () => handle });
+    storage.save(credential);
+    controller.start();
+    await waitFor(controller, s => s.view.phase === "presenting" && s.view.assignment.desiredGeneration === 4);
+    expect(oldPoll.aborted).toBe(true);
+    expect(handle).not.toHaveBeenCalled();
+    const exchanges = calls.filter(c => c.key === "POST /player/signals:exchange");
+    expect(exchanges).toHaveLength(1);
+    expect(exchanges[0]?.auth).toBe("Bearer tok-1");
+    expect(JSON.parse(String(exchanges[0]?.body))).toEqual({ generation: 3 });
+    controller.stop();
+  });
+
   it("drops a revoked credential and returns to pairing with a fresh claim", async () => {
     let claims = 0;
     const { controller, storage } = harness({
@@ -161,6 +196,7 @@ describe("BrowserNodeController", () => {
     expect(JSON.parse(String(mint.body))).toEqual({ mediaId: "media-7" });
     expect(keys).toContain("POST /player/remote-sessions");
     expect(keys).not.toContain("GET /player/remote-sessions/rs-1/events");
+    expect(keys).not.toContain("POST /player/signals:exchange");
   });
 
   it("remints the app token on a generation refresh without changing the browser credential", async () => {

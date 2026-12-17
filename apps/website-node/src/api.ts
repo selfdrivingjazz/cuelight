@@ -1,3 +1,4 @@
+import type { SignalExchange, SignalPage } from "./signals";
 import type {
   Assignment,
   BrowserCredential,
@@ -78,6 +79,10 @@ export class BrowserNodeApi {
 
   appendFailure(token: string, event: UpdateFailure, signal: AbortSignal): Promise<{ epoch: string; acknowledgedThrough: number }> {
     return this.json("POST", "/player/events:append", token, { epoch: event.epoch, events: [event] }, signal);
+  }
+
+  exchangeSignals(token: string, body: SignalExchange, signal: AbortSignal): Promise<SignalPage> {
+    return this.json("POST", "/player/signals:exchange", token, body, signal);
   }
 
   createRemoteSession(token: string, desiredGeneration: number): Promise<RemoteSession> {
