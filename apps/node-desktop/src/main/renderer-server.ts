@@ -5,7 +5,7 @@ import { isIP } from "node:net";
 import path from "node:path";
 import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
-import { AppAssetDocument, assetEndpoint, assetPreferences, supportsAppAssets } from "./app-assets";
+import { AppAssetDocument, type AssetEndpoint, assetEndpoint, assetPreferences, supportsAppAssets } from "./app-assets";
 import { blendInto, parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
 import type { NetworkTunnel } from "./tunnel";
@@ -21,8 +21,13 @@ interface ManagedOutput {
   kind: OutputKind;
   origin: string;
   appContext?: boolean;
-  loading?: boolean;
   qr?: string;
+}
+
+interface PendingApp {
+  view?: WebContentsView;
+  overlay?: WebContentsView;
+  assets?: AppAssetDocument;
 }
 
 /** The desktop side a membership's renderer endpoint reports to. */
@@ -66,6 +71,8 @@ export class RendererServer {
   private view?: WebContentsView;
   private viewKind?: OutputKind;
   private assets?: AppAssetDocument;
+  private pendingApp?: PendingApp;
+  private appSlot = 0;
   private assignment?: string;
   waitingForLaunch = supportsAppAssets;
   private overlay?: WebContentsView;
@@ -95,7 +102,7 @@ export class RendererServer {
     return this.baseUrl;
   }
 
-  hasOutput(): boolean { return Boolean(this.output && !this.output.loading) || this.handover !== undefined; }
+  hasOutput(): boolean { return Boolean(this.output) || this.handover !== undefined; }
 
   private endHandover(): void {
     if (this.handover === undefined) return;
@@ -161,9 +168,9 @@ export class RendererServer {
     };
   }
 
-  private screenContext() {
+  private screenContext(showQr = Boolean(this.output?.qr)) {
     const display = this.displayMetrics();
-    const remoteQr = this.output?.qr ? remoteQrLayout(display.viewportWidth, display.viewportHeight) : undefined;
+    const remoteQr = showQr ? remoteQrLayout(display.viewportWidth, display.viewportHeight) : undefined;
     return JSON.stringify({ version: 1, ...this.preferences, display, remoteQr });
   }
 
@@ -181,6 +188,7 @@ export class RendererServer {
 
   /** The sidecar stopped: drop its output. */
   closeWindows(): void {
+    this.cancelPendingApp();
     const had = this.hasOutput();
     this.endHandover();
     this.output = undefined;
@@ -196,17 +204,14 @@ export class RendererServer {
   }
 
   async close(): Promise<void> {
+    this.cancelPendingApp();
     this.endHandover();
     this.output = undefined;
     this.destroyView();
     this.closeStage();
     this.glow.close();
     this.tunnel?.close();
-    if (this.overlay) {
-      if (this.host && !this.host.isDestroyed()) this.host.contentView.removeChildView(this.overlay);
-      if (!this.overlay.webContents.isDestroyed()) this.overlay.webContents.close();
-      this.overlay = undefined;
-    }
+    this.destroyOverlay();
     this.host = undefined;
     if (!this.server.listening) return;
     this.server.closeAllConnections();
@@ -243,6 +248,7 @@ export class RendererServer {
   private async createComposition(id: string, body: Record<string, unknown>, response: ServerResponse): Promise<void> {
     const spec = parseComposition(body.composition);
     if (typeof spec === "string") return this.problem(response, 400, spec);
+    this.cancelPendingApp();
     this.endHandover();
     this.assets?.close();
     this.output = { id, kind: "composition", origin: "" };
@@ -278,10 +284,7 @@ export class RendererServer {
     return this.json(response, 201, { id });
   }
 
-  private ensureView(kind: OutputKind, appPreferences?: Electron.WebPreferences): WebContentsView {
-    if (!appPreferences && !this.assets && this.view && !this.view.webContents.isDestroyed() && this.viewKind === kind) return this.view;
-    // Privileged launches always get a fresh document and IPC endpoint.
-    this.destroyView();
+  private createView(kind: OutputKind, appPreferences?: Electron.WebPreferences): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
         contextIsolation: true,
@@ -292,14 +295,16 @@ export class RendererServer {
       },
     });
     view.setBackgroundColor("#000000");
-    view.setVisible(this.onAir && !appPreferences);
-    view.webContents.setAudioMuted(!this.onAir || !!appPreferences);
+    view.setVisible(false);
+    view.webContents.setAudioMuted(true);
     view.webContents.setWindowOpenHandler(({ url }) => {
       // Web outputs have a single view: popups and target=_blank load in place.
       if (kind === "web" && webURL(url)) void view.webContents.loadURL(url);
       return { action: "deny" };
     });
-    if (kind === "web") view.webContents.on("did-finish-load", () => this.publishScreenContext(true));
+    if (kind === "web") view.webContents.on("did-finish-load", () => {
+      if (view === this.view) this.publishScreenContext(true);
+    });
     view.webContents.on("will-navigate", (event, destination) => {
       if (kind === "web") {
         if (!webURL(destination)) event.preventDefault();
@@ -318,8 +323,14 @@ export class RendererServer {
         this.delegate.returnToControls();
       }
     });
+    return view;
+  }
+
+  private mountView(kind: OutputKind, view: WebContentsView): void {
     this.view = view;
     this.viewKind = kind;
+    view.setVisible(this.onAir);
+    view.webContents.setAudioMuted(!this.onAir);
     const window = this.delegate.window();
     if (this.host === window && !window.isDestroyed()) {
       window.contentView.addChildView(view);
@@ -330,11 +341,24 @@ export class RendererServer {
     } else {
       this.attach(window);
     }
+  }
+
+  private ensureView(kind: OutputKind): WebContentsView {
+    if (!this.assets && this.view && !this.view.webContents.isDestroyed() && this.viewKind === kind) return this.view;
+    this.destroyView();
+    const view = this.createView(kind);
+    this.mountView(kind, view);
     return view;
   }
 
-  private ensureOverlay(): WebContentsView {
-    if (this.overlay && !this.overlay.webContents.isDestroyed()) return this.overlay;
+  private destroyOverlay(): void {
+    if (!this.overlay) return;
+    if (this.host && !this.host.isDestroyed()) this.host.contentView.removeChildView(this.overlay);
+    if (!this.overlay.webContents.isDestroyed()) this.overlay.webContents.close();
+    this.overlay = undefined;
+  }
+
+  private createOverlay(): WebContentsView {
     const overlay = new WebContentsView({
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, javascript: false },
     });
@@ -344,7 +368,12 @@ export class RendererServer {
     overlay.webContents.on("will-navigate", (event) => event.preventDefault());
     // The overlay is decorative; hand any focus straight back to the output page.
     overlay.webContents.on("focus", () => this.focus());
-    this.overlay = overlay;
+    return overlay;
+  }
+
+  private ensureOverlay(): WebContentsView {
+    if (this.overlay && !this.overlay.webContents.isDestroyed()) return this.overlay;
+    const overlay = this.overlay = this.createOverlay();
     if (this.host && !this.host.isDestroyed()) {
       this.host.contentView.addChildView(overlay);
       this.layout();
@@ -352,7 +381,7 @@ export class RendererServer {
     return overlay;
   }
 
-  private async loadOverlay(remoteURL: string): Promise<string> {
+  private async loadOverlay(remoteURL: string, overlay = this.ensureOverlay()): Promise<string> {
     const svg = await QRCode.toString(remoteURL, { type: "svg", margin: 4, errorCorrectionLevel: "M" });
     const html = `<!doctype html><meta charset="utf-8"><style>
       body{margin:0;overflow:hidden;pointer-events:none}
@@ -360,8 +389,83 @@ export class RendererServer {
       svg{width:100vw;height:100vw;display:block}
     </style><div>Remote${svg}</div>`;
     const url = `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
-    await this.ensureOverlay().webContents.loadURL(url);
+    await overlay.webContents.loadURL(url);
     return url;
+  }
+
+  private cancelPendingApp(): void {
+    const pending = this.pendingApp;
+    if (!pending) return;
+    this.pendingApp = undefined;
+    pending.assets?.close();
+    for (const view of [pending.view, pending.overlay]) {
+      if (view && !view.webContents.isDestroyed()) view.webContents.close();
+    }
+  }
+
+  /** A retry must not unload, mute, or change the QR of the healthy fallback.
+   * Keep its window ID live until the candidate has committed a real page. */
+  private async stageApp(output: ManagedOutput, target: URL, endpoint: AssetEndpoint | undefined, remoteURL: string | undefined, response: ServerResponse): Promise<void> {
+    const pending: PendingApp = {};
+    this.pendingApp = pending;
+    response.once("close", () => {
+      if (!response.writableEnded && this.pendingApp === pending) this.cancelPendingApp();
+    });
+    if (!this.output && supportsAppAssets) {
+      this.waitingForLaunch = true;
+      this.delegate.outputChanged();
+    }
+
+    // Alternate between two nonpersistent sessions. Clearing or registering a
+    // protocol in the live app's partition would revoke its active readers.
+    const slot = 1 - this.appSlot;
+    const partition = `app-${slot}-${this.webPartition}`;
+    try {
+      let preferences: Electron.WebPreferences | undefined;
+      if (endpoint) {
+        preferences = await assetPreferences(partition);
+        await this.tunnel?.prepare(partition);
+        if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
+      }
+      const view = pending.view = this.createView("web", preferences);
+      const { width, height } = this.delegate.window().getContentBounds();
+      view.setBounds({ x: 0, y: 0, width, height });
+      if (remoteURL) {
+        pending.overlay = this.createOverlay();
+        output.qr = await this.loadOverlay(remoteURL, pending.overlay);
+        if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
+      }
+      prepareAppLaunch(target, this.screenContext(Boolean(output.qr)));
+      if (endpoint) pending.assets = new AppAssetDocument(view.webContents, target, endpoint);
+      let failed = false;
+      view.webContents.once("did-navigate", (_event, _url, status) => { failed = status >= 400; });
+      await view.webContents.loadURL(target.href);
+      if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
+      if (failed || view.webContents.isDestroyed() || (pending.assets && !pending.assets.active())) throw new Error("app launch failed");
+    } catch {
+      if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
+      this.cancelPendingApp();
+      return this.problem(response, 502, "renderer load failed");
+    }
+
+    this.pendingApp = undefined;
+    this.endHandover();
+    this.destroyView();
+    this.destroyOverlay();
+    this.closeStage();
+    this.output = output;
+    this.assets = pending.assets;
+    this.appSlot = slot;
+    this.overlay = pending.overlay;
+    this.sentScreenContext = undefined;
+    this.cursor.x = this.cursor.y = 0;
+    this.glow.hide();
+    this.mountView("web", pending.view);
+    this.waitingForLaunch = false;
+    this.outputSeq = nextSequence();
+    this.setOnAir(this.onAir);
+    this.delegate.outputChanged();
+    return this.json(response, 201, { id: output.id });
   }
 
   private async captureOutput(): Promise<Buffer> {
@@ -452,7 +556,8 @@ export class RendererServer {
       if (!Number.isFinite(changedAt)) return this.problem(response, 400, "assignment changedAt must be an RFC 3339 timestamp");
       const assignment = `${body.generation}:${body.releaseDigest}`;
       if (assignment !== this.assignment) {
-        if (this.assets || this.output?.loading) this.closeWindows();
+        this.cancelPendingApp();
+        if (this.assets) this.closeWindows();
         this.assignment = assignment;
         this.waitingForLaunch = supportsAppAssets && body.releaseDigest !== null;
       }
@@ -495,53 +600,30 @@ export class RendererServer {
       if (supportsAppAssets && body.appAssets !== undefined && (!endpoint || !appContext || !new URLSearchParams(target.hash.slice(1)).get("cuelight-token"))) {
         return this.problem(response, 400, "invalid app asset launch");
       }
+      this.cancelPendingApp();
+      const output: ManagedOutput = { id, kind, origin: target.origin, appContext };
+      if (appContext) return this.stageApp(output, target, endpoint, remoteURL, response);
       this.endHandover();
-      if (this.assets) this.destroyView();
-      const output: ManagedOutput = { id, kind, origin: target.origin, appContext, loading: !!endpoint };
       this.output = output;
-      if (endpoint) {
-        this.waitingForLaunch = true;
-        this.delegate.outputChanged();
-        // A timed-out native request can no longer authorize a late load.
-        response.once("close", () => {
-          if (!response.writableEnded && this.output === output) this.closeWindows();
-        });
-      }
       this.cursor.x = 0;
       this.cursor.y = 0;
       this.glow.hide();
       try {
-        let preferences: Electron.WebPreferences | undefined;
-        if (endpoint) {
-          const partition = `app-${this.webPartition}`;
-          preferences = await assetPreferences(partition);
-          await this.tunnel?.prepare(partition);
-          if (this.output !== output) return this.problem(response, 409, "renderer output was replaced");
-        }
-        const view = this.ensureView(kind, preferences);
+        const view = this.ensureView(kind);
         if (remoteURL) output.qr = await this.loadOverlay(remoteURL);
         else this.overlay?.setVisible(false);
         if (this.output !== output) return this.problem(response, 409, "renderer output was replaced");
-        if (appContext) prepareAppLaunch(target, this.screenContext());
-        if (endpoint) this.assets = new AppAssetDocument(view.webContents, target, endpoint);
         await view.webContents.loadURL(target.toString());
         if (this.output !== output) return this.problem(response, 409, "renderer output was replaced");
-        if (endpoint && !this.assets?.active()) throw new Error("app launch failed");
       } catch (error) {
         if (this.output === output) {
           this.output = undefined;
           this.outputSeq = undefined;
-          if (endpoint) {
-            this.destroyView();
-            this.overlay?.setVisible(false);
-            this.waitingForLaunch = true;
-          }
           this.delegate.outputChanged();
         }
-        return this.problem(response, 502, !appContext && error instanceof Error ? error.message : "renderer load failed");
+        return this.problem(response, 502, error instanceof Error ? error.message : "renderer load failed");
       }
       // Arbitrate only once the page is loaded, so a winning switch is never blank.
-      output.loading = false;
       this.waitingForLaunch = false;
       this.closeStage();
       this.outputSeq = nextSequence();

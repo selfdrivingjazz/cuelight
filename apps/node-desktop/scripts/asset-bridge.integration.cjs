@@ -1,6 +1,7 @@
 // Run after tsc -p tsconfig.main.json: pnpm exec electron scripts/asset-bridge.integration.cjs
 // Use xvfb-run -a on headless Linux. No controller, network or display credentials needed.
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const { createHash, randomBytes, randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { createServer } = require("node:http");
@@ -61,8 +62,17 @@ async function run() {
   });
   const redirected = await listen((_req, res) => res.writeHead(502, { "Content-Type": "text/html" }).end("<body>Unavailable</body>"));
   let outage = false;
+  const fallback = execFileSync(require("@ffmpeg-installer/ffmpeg").path, [
+    "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=80x48:rate=12:duration=25", "-an",
+    "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-",
+  ]).toString("base64");
+  const held = Promise.withResolvers();
   const site = await listen((req, res) => {
     assert.equal(req.headers.authorization, undefined);
+    if (req.url.startsWith("/fallback")) {
+      return res.writeHead(200, { "Content-Type": "text/html" }).end(`<video autoplay muted src="data:video/mp4;base64,${fallback}"></video>`);
+    }
+    if (req.url.startsWith("/held")) return held.resolve(res);
     if (req.url.startsWith("/disconnect")) return req.socket.destroy();
     if (req.url.startsWith("/redirect")) return res.writeHead(302, { Location: `${redirected}/other?private` }).end();
     res.writeHead(outage || req.url.startsWith("/error") ? 503 : 200, { "Content-Type": "text/html", "Cache-Control": "public, max-age=86400" });
@@ -80,7 +90,8 @@ async function run() {
   const call = (route, method, body) => fetch(service + route, {
     method, headers: { Authorization: `Bearer ${renderer.token}` }, body: JSON.stringify(body),
   });
-  const launch = (page, appAssets = { baseUrl: native + "/app-assets", token }) => call("/v1/windows", "POST", {
+  const launch = (page, appAssets = { baseUrl: native + "/app-assets", token }, remote) => call("/v1/windows", "POST", {
+    remote,
     kind: "web", url: `${site}/${page}?cuelightScreenContext=%7B%7D#cuelight-token=${randomUUID()}`, ...(appAssets && { appAssets }),
   });
   const contents = () => host.contentView.children.map(view => view.webContents).find(wc => wc.getURL().startsWith(site));
@@ -163,9 +174,16 @@ async function run() {
   assert.equal(await third.executeJavaScript(get(live)), true);
   assert.equal((await assign("2", sha256)).status, 204);
   assert.equal(renderer.hasOutput(), false);
-  assert.equal((await launch("app")).status, 201);
+  const current = await launch("app");
+  assert.equal(current.status, 201);
+  const currentPath = `/v1/windows/${(await current.json()).id}`;
+  const activeUrl = await contents().executeJavaScript(resolve);
   assert.equal(await contents().executeJavaScript(get(live)), false);
   assert.equal((await launch("redirect")).status, 502);
+  assert.equal((await call(currentPath, "GET")).status, 200);
+  assert.equal(await contents().executeJavaScript(get(activeUrl)), true);
+  // A different assignment must invalidate the previous privileged document.
+  assert.equal((await assign("3", sha256)).status, 204);
   outage = true;
   assert.equal((await launch("app")).status, 502);
   assert(!renderer.hasOutput() && host.isVisible());
@@ -180,9 +198,44 @@ async function run() {
   assert.equal(await contents().executeJavaScript(`(${resolve}).then(url=>fetch(url)).then(r=>r.ok)`), true);
   assert.equal((await launch("app", null)).status, 201);
   assert.equal(await contents().executeJavaScript("boundAtStart"), "undefined");
+
+  // Native leaves a healthy rollback session alive during app retries.
+  const bridge = await call("/v1/windows", "POST", { kind: "bridge", url: site + "/fallback", remote: { url: site + "/old", showQr: true } });
+  assert.equal(bridge.status, 201);
+  const bridgePath = `/v1/windows/${(await bridge.json()).id}`;
+  const video = contents();
+  const surfaces = host.contentView.children.map(view => view.webContents.id);
+  const sample = async () => {
+    assert.equal((await call(bridgePath, "GET")).status, 200);
+    assert.equal(contents(), video);
+    assert.deepEqual(host.contentView.children.map(view => view.webContents.id), surfaces);
+    assert.equal(video.isAudioMuted(), false);
+    return video.executeJavaScript("new Promise(resolve=>document.querySelector('video').requestVideoFrameCallback((_,frame)=>resolve(frame.mediaTime)))");
+  };
+  let position = await sample();
+  const pending = launch("held", undefined, { url: site + "/new", showQr: true });
+  const unavailable = await held.promise;
+  const during = await sample();
+  assert(during > position);
+  unavailable.writeHead(503, { "Content-Type": "text/html" }).end("<body>Unavailable</body>");
+  assert.equal((await pending).status, 502);
+  position = during;
+  for (const appAssets of [undefined, null]) {
+    assert.equal((await launch("error", appAssets)).status, 502);
+    const after = await sample();
+    assert(after > position, `fallback restarted or stalled: ${position} -> ${after}`);
+    position = after;
+  }
+  const retired = once(video, "destroyed");
+  const replacement = await launch("app", undefined, { url: site + "/new", showQr: true });
+  assert.equal(replacement.status, 201);
+  await retired;
+  assert.equal((await call(bridgePath, "GET")).status, 404);
+  assert.equal((await call(`/v1/windows/${(await replacement.json()).id}`, "GET")).status, 200);
+  assert.equal(await contents().executeJavaScript("boundAtStart"), "object");
   await renderer.close();
   windows.closeAll();
-  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web");
+  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff");
 }
 
 app.whenReady().then(run).then(() => { clearTimeout(timeout); app.exit(); }, error => { console.error(error); app.exit(1); });
