@@ -44,8 +44,13 @@ async function port() {
 // networking. In particular, an in-progress media response must not survive.
 async function gate(cleanup, target) {
   const sockets = new Set();
-  let online = true;
+  let online = true, unavailable = false;
   const server = createServer(client => {
+    if (unavailable) {
+      client.on("error", () => client.destroy());
+      client.once("data", () => client.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"));
+      return;
+    }
     if (!online) return client.destroy();
     const upstream = connect(target, host);
     for (const socket of [client, upstream]) {
@@ -56,8 +61,9 @@ async function gate(cleanup, target) {
     client.pipe(upstream).pipe(client);
   }).listen(0, host);
   await once(server, "listening");
-  function enable(value) {
+  function enable(value, http503 = false) {
     online = value;
+    unavailable = http503;
     if (!online) for (const socket of sockets) socket.destroy();
   }
   cleanup.defer(() => { enable(false); server.close(); });
@@ -65,7 +71,13 @@ async function gate(cleanup, target) {
 }
 
 function service(cleanup, command, args, env, cwd) {
-  const child = spawn(command, args, { env, cwd, stdio: "ignore" });
+  const child = spawn(command, args, { env, cwd, stdio: "ignore", detached: cwd === desktop });
+  // The actual kiosk is supervised as a service. Reap the fixture's whole
+  // process group too if a regression takes down Electron but not its player.
+  if (cwd === desktop) child.once("exit", () => {
+    try { process.kill(-child.pid, "SIGTERM"); }
+    catch (error) { if (error.code !== "ESRCH") throw error; }
+  });
   const stop = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
     const exit = once(child, "exit");
@@ -91,9 +103,10 @@ async function request(url, token, body, method = "POST", headers = {}) {
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
-async function publish(api, dir, width, long = false) {
+async function publish(api, dir, width, duration = 6) {
   const name = `test-${width}.mp4`, file = join(dir, name);
-  const timing = long ? "rate=2:duration=660" : "rate=24:duration=6";
+  const long = duration > 6;
+  const timing = `rate=${long ? 2 : 24}:duration=${duration}`;
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x180:${timing}`, "-c:v", "libx264",
     "-threads", "2", ...(long ? ["-preset", "veryfast", "-crf", "40", "-g", "8"] : []), "-movflags", "+faststart", file]);
   const bytes = readFileSync(file);
@@ -107,10 +120,22 @@ async function publish(api, dir, width, long = false) {
   return { id, digest: sha256(bytes), size: bytes.length };
 }
 
-async function proveLongPlayback(page, long) {
+async function proveLongPlayback(page, long, startsAt) {
   // Exercise the same missing-handle response as expiry, without sleeping
   // five minutes: fill the real per-document handle table while offline.
-  const previous = await page.evaluate(async ({ id, digest }) => {
+  // Seek while the original handle still authorizes decoder range reads.
+  // Only invalidate it after playback has reached the lagging position.
+  const previous = await page.evaluate(() => {
+    const video = document.querySelector("video");
+    video.pause();
+    video.currentTime -= 8;
+    return video.currentTime;
+  });
+  await page.waitForFunction(previous => {
+    const video = document.querySelector("video");
+    return video?.paused && !video.seeking && Math.abs(video.currentTime - previous) < 0.5;
+  }, previous, { timeout: 4000 });
+  await page.evaluate(async ({ id, digest }) => {
     const video = document.querySelector("video");
     // Reusing the element's buffered URL can replay decoded data without
     // touching the scheme handler. Reserve a second handle for the same file
@@ -122,9 +147,7 @@ async function proveLongPlayback(page, long) {
     }
     const denied = await fetch(old, { method: "HEAD" }).then(r => !r.ok, () => true);
     if (!denied) throw Error("Old handle remained live");
-    const start = video.currentTime;
     video.src = old;
-    return start;
   }, long);
   assert.ok(previous > 300);
   const position = await until("new local handle after five minutes", () => page.evaluate(previous => {
@@ -132,8 +155,68 @@ async function proveLongPlayback(page, long) {
     return video?.currentSrc.startsWith("cuelight-asset:") && !video.paused && video.readyState >= 2 &&
       video.currentTime > previous && video.currentTime;
   }, previous));
-  assert.ok(position - previous < 10, "resumed near live position");
+  const live = (Date.now() - startsAt) / 1000;
+  assert.ok(Math.abs(position - live) < 1.5, `Rejoined ${position}s, expected ${live}s live (stalled at ${previous}s)`);
   return position;
+}
+
+async function crashRenderer(page) {
+  const target = await page.context().newCDPSession(page);
+  const crashed = page.waitForEvent("crash", { timeout: 3000 });
+  await Promise.race([target.send("Page.crash"), crashed]);
+  await crashed;
+}
+
+async function proveAppRecovery(t, browser, origin, guide, assign, events, fallback, media) {
+  const pages = () => browser.contexts().flatMap(context => context.pages());
+  const attempts = new Set();
+  const releases = async () => {
+    assert.ok(browser.isConnected(), "kiosk exited instead of recovering the app");
+    const items = await events();
+    for (const event of items) {
+      if (!event.type.startsWith("release_") || attempts.has(event.id)) continue;
+      t.diagnostic(`Generation ${event.data.generation}: ${event.type} ${event.data.operation ?? ""}`);
+      attempts.add(event.id);
+    }
+    return items;
+  };
+  const app = previous => until("guide launch", async () => {
+    await releases();
+    return pages().find(page => page !== previous && page.url().startsWith(`${origin}/guide/`));
+  }, 25000);
+  await assign(fallback.id, "cache_then_play", 0);
+  await until("committed fallback", async () => (await events()).some(e => e.type === "release_healthy" && e.data.generation === 1));
+  const direct = pages().find(page => /^http:\/\/127\.0\.0\.1:\d+\/$/.test(page.url()));
+  assert.ok(direct, "missing local file view");
+  const video = await direct.locator("video").elementHandle({ timeout: 2000 });
+  const playhead = () => video.evaluate(v => v.isConnected && !v.paused && v.currentTime);
+  const before = await playhead();
+  assert.ok(before > 0);
+  guide.enable(false, true);
+  await assign(media.id, "stream", 1);
+  await until("two failed launches", async () =>
+    (await events()).filter(e => e.type === "release_failed" && e.data.operation === "start renderer").length >= 2);
+  const after = await playhead();
+  assert.ok(after > before, "same fallback video should still be playing");
+  t.diagnostic(`Two guide 503s: original fallback advanced from ${before.toFixed(1)}s to ${after.toFixed(1)}s`);
+  if (process.env.CUELIGHT_PROOF_DIR) await direct.screenshot({ path: join(process.env.CUELIGHT_PROOF_DIR, "fallback.png") });
+
+  guide.enable(true);
+  const first = await app();
+  // Crash the isolated renderer after handoff but before probation ends.
+  await first.waitForLoadState("load");
+  await until("fallback retired", () => direct.isClosed());
+  await first.waitForFunction(() => window.cuelightAssets && performance.now() > 900, null, { timeout: 2000 });
+  await crashRenderer(first);
+  await until("failed probation", async () =>
+    (await releases()).some(event => event.type === "release_failed" && event.data.operation === "verify probation"));
+  const restored = await until("direct fallback restored", () => pages().find(page => /^http:\/\/127\.0\.0\.1:\d+\/$/.test(page.url())));
+  await restored.waitForFunction(() => document.querySelector("video")?.currentTime > 0.15, null, { timeout: 3000 });
+  const recovered = await app(first);
+  await recovered.getByText("Offline playback", { exact: true }).first().waitFor({ timeout: 10000 });
+  await until("healthy replacement", async () => (await releases()).some(e => e.type === "release_healthy" && e.data.generation === 2));
+  t.diagnostic("Renderer crashed in probation; restored direct video, recovered and committed without another assignment");
+  return recovered;
 }
 
 test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {
@@ -165,7 +248,8 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
   const clips = await Promise.all([320, 480].map(width => publish(api, dir, width)));
-  const long = await publish(api, dir, 512, true);
+  const long = await publish(api, dir, 512, 660);
+  const fallback = await publish(api, dir, 384, 60);
   const uploaded = clips[0].size + clips[1].size;
   assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
   const cableEnv = { ...env, CUELIGHT_URL: controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
@@ -181,8 +265,9 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   await post(`channels/${channel.id}/blocks`, { title: "Two sizes", startsAt: new Date(Date.now() - 2000), endsAt: new Date(Date.now() + 240000), segments: Array(20).fill(segments).flat() });
   const game = await api("media", { kind: "web", title: "The Bell Below", url: `${origin}/bell-below/#cable-sandbox=play/` });
   const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
-  await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(Date.now() - 301000),
-    endsAt: new Date(Date.now() + 359000), mediaId: long.id, seekPolicy: "live" });
+  const startsAt = Date.now() - 301000;
+  await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(startsAt),
+    endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: "live" });
   const gameChannel = await post(`${base}/channels`, { number: 10, name: "Game" });
   await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
     endsAt: new Date(Date.now() + 240000), mediaId: game.id });
@@ -215,13 +300,9 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   cleanup.defer(() => browser.close());
   await until("player registration", async () => (await fetch(`${controlUrl}/api/v1/nodes/${nodeId}/status`, { headers: { Authorization: `Bearer ${admin}` } })).ok);
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
-  guide.enable(false);
-  await api(`nodes/${nodeId}/assignment`, { mediaId: media.id, deliveryMode: "stream", expectedGeneration: 0 }, "PUT", { "If-Match": '"generation:0"' });
-  await until("guide launch failure", async () => (await events()).some(e => e.type === "release_failed"));
-  guide.enable(true);
-  const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
-  await page.getByText("Offline playback", { exact: true }).first().waitFor({ timeout: 10000 });
-  t.diagnostic("Guide recovered from failed launch without a second assignment");
+  const assign = (mediaId, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
+    { mediaId, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
+  const page = await proveAppRecovery(t, browser, origin, guide, assign, events, fallback, media);
   await page.keyboard.press("Enter");
   const localWidth = () => page.evaluate(() => {
     const video = document.querySelector("video");
@@ -255,8 +336,8 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   await page.keyboard.press("PageDown");
   await page.keyboard.press("PageUp");
   await until("offline long programme", async () => (await localWidth()) === 512);
-  const position = await proveLongPlayback(page, long);
-  t.diagnostic(`Offline: 660s programme recovered from an invalidated handle at ${position.toFixed(1)}s`);
+  const position = await proveLongPlayback(page, long, startsAt);
+  t.diagnostic(`Offline: 660s programme rejoined live at ${position.toFixed(1)}s after 8s of lag and an invalidated handle`);
   await capture("long");
   server.enable(true);
   guide.enable(true);
@@ -320,4 +401,19 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   assert.equal(counters.bytesFetched, 2 * uploaded + long.size);
   assert.ok(counters.hits >= 259);
   t.diagnostic(`CAS: ${long.size + uploaded} unique bytes plus ${uploaded} re-fetched, ${counters.bytesFetched} fetched, ${counters.bytesServed} served`);
+
+  // After a healthy commit the controller only reports "not modified".
+  // Verify that a new renderer still boots, even with the asset grant gone.
+  await crashRenderer(page);
+  const relaunched = await until("relaunch committed app on same assignment", () => {
+    assert.ok(browser.isConnected(), "managed crash exited the kiosk");
+    return browser.contexts().flatMap(c => c.pages()).find(p => p !== page && p.url().startsWith(`${origin}/guide/`));
+  });
+  await relaunched.getByText("Offline playback", { exact: true }).first().waitFor({ timeout: 10000 });
+  const recovered = await until("second healthy commit", async () => {
+    const history = await events();
+    return history.filter(e => e.type === "release_healthy" && e.data.generation === 2).length === 2 && history;
+  });
+  assert.equal(recovered.filter(e => e.type === "release_failed" && e.data.operation === "verify probation").length, 1);
+  t.diagnostic("Renderer crashed after commit; fresh guide healthy on generation 2, same kiosk, no reassignment");
 });
