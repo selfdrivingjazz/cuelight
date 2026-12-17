@@ -72,12 +72,16 @@ async function run() {
     "-c:v", "libx264", "-threads", "1", "-preset", "veryfast", "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "-",
   ]).toString("base64");
   const held = Promise.withResolvers();
+  const slowGuide = Promise.withResolvers();
+  const slowItem = Promise.withResolvers();
   const site = await listen((req, res) => {
     assert.equal(req.headers.authorization, undefined);
     if (req.url.startsWith("/fallback")) {
       return res.writeHead(200, { "Content-Type": "text/html" }).end(`<video autoplay muted src="data:video/mp4;base64,${fallback}"></video>`);
     }
     if (req.url.startsWith("/held")) return held.resolve(res);
+    if (req.url.startsWith("/slow-guide")) return slowGuide.resolve(res);
+    if (req.url.startsWith("/slow-item")) return slowItem.resolve(res);
     if (req.url.startsWith("/disconnect")) return req.socket.destroy();
     if (req.url.startsWith("/redirect")) return res.writeHead(302, { Location: `${redirected}/other?private` }).end();
     res.writeHead(outage || req.url.startsWith("/error") ? 503 : 200, { "Content-Type": "text/html", "Cache-Control": "public, max-age=86400" });
@@ -272,6 +276,47 @@ async function run() {
   assert.equal(await contents().executeJavaScript(get(priorHandle)), false);
   assert.equal(await contents().executeJavaScript(`(${resolve}).then(url=>fetch(url)).then(r=>r.ok)`), true);
 
+  // Hold the guide response across several complete playlist items. The
+  // initial item and subsequent web items are ordinary sites, even if their
+  // URLs happen to contain app launch fields.
+  const item = (kind, path, scheduleTransition = true) => call("/v1/windows", "POST", {
+    kind, url: site + path, scheduleTransition,
+  });
+  const playlistWeb = "/programme?cuelightScreenContext=custom#cuelight-token=custom";
+  const initial = await item("web", playlistWeb, false);
+  assert.equal(initial.status, 201);
+  assert.equal(await contents().executeJavaScript("typeof cuelightAssets"), "undefined");
+  const loading = launch("slow-guide");
+  const guideResponse = await slowGuide.promise;
+  let previous = (await initial.json()).id;
+  for (const [kind, path] of [["bridge", "/blank.html"], ["web", playlistWeb], ["bridge", "/fallback"]]) {
+    const nextItem = await item(kind, path);
+    assert.equal(nextItem.status, 201);
+    const current = (await nextItem.json()).id;
+    assert.equal((await call(`/v1/windows/${previous}`, "DELETE")).status, 404);
+    assert.equal((await call(`/v1/windows/${current}`, "GET")).status, 200);
+    assert.equal(contents().getURL().split("?")[0], site + path.split("?")[0]);
+    assert.equal(await contents().executeJavaScript("document.visibilityState"), "visible");
+    previous = current;
+  }
+  assert(await contents().executeJavaScript(`new Promise(resolve=>{
+    const v=document.querySelector('video');
+    v.requestVideoFrameCallback((_,a)=>v.requestVideoFrameCallback((_,b)=>resolve(b.mediaTime>a.mediaTime)));
+  })`));
+
+  // The app wins while a fourth boundary is in flight. That transition
+  // and any later POST from the retiring schedule must not reclaim the view.
+  const late = item("web", "/slow-item");
+  const lateResponse = await slowItem.promise;
+  guideResponse.writeHead(200, { "Content-Type": "text/html" }).end("<body>Guide</body>");
+  const guide = await loading;
+  assert.equal(guide.status, 201);
+  lateResponse.end("late");
+  assert.equal((await late).status, 409);
+  assert.equal((await item("bridge", "/blank.html")).status, 409);
+  assert.equal((await call(`/v1/windows/${(await guide.json()).id}`, "GET")).status, 200);
+  assert.equal(await contents().executeJavaScript("typeof cuelightAssets"), "object");
+
   // The exemption must not leak to plain websites after an app launch.
   assert.equal((await launch("app", null)).status, 201);
   assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/ordinary" })).status, 201);
@@ -282,7 +327,7 @@ async function run() {
   app.off("before-quit", recordRestart);
   await renderer.close();
   windows.closeAll();
-  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff, Page.crash rollback and retry");
+  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff, Page.crash rollback and retry, playlist boundaries during app staging");
 }
 
 app.whenReady().then(run).then(() => { clearTimeout(timeout); app.exit(); }, error => { console.error(error); app.exit(1); });

@@ -604,6 +604,15 @@ export class RendererServer {
       const body = await this.readJSON(request, response);
       if (!body) return;
       const kind = body.kind ?? "bridge";
+      // Absent for ordinary assignments, false for the initial playlist item,
+      // true for boundaries driven by the still-running fallback schedule.
+      const transition = body.scheduleTransition;
+      if (transition !== undefined) {
+        if (typeof transition !== "boolean" || kind === "composition" || body.appAssets !== undefined) {
+          return this.problem(response, 400, "invalid schedule transition");
+        }
+        if (transition && this.output?.appContext) return this.problem(response, 409, "renderer output was replaced");
+      }
       if (kind === "composition") return this.createComposition(randomUUID(), body, response);
       if (kind !== "bridge" && kind !== "web") return this.problem(response, 400, "renderer kind must be bridge, web, or composition");
       let target: URL | undefined;
@@ -621,12 +630,14 @@ export class RendererServer {
         remoteURL = remote.qrURL;
       }
       const id = randomUUID();
-      const appContext = kind === "web" && target.searchParams.has("cuelightScreenContext");
+      const appContext = transition === undefined && kind === "web" && target.searchParams.has("cuelightScreenContext");
       const endpoint = assetEndpoint(body.appAssets);
       if (supportsAppAssets && body.appAssets !== undefined && (!endpoint || !appContext || !new URLSearchParams(target.hash.slice(1)).get("cuelight-token"))) {
         return this.problem(response, 400, "invalid app asset launch");
       }
-      this.cancelPendingApp();
+      // Advancing the fallback must not restart a slow app load. The app
+      // can win during either await below; never reclaim it on completion.
+      if (!transition) this.cancelPendingApp();
       const output: ManagedOutput = { id, kind, origin: target.origin, appContext };
       if (appContext) return this.stageApp(output, target, endpoint, remoteURL, response);
       this.endHandover();
@@ -642,11 +653,10 @@ export class RendererServer {
         await view.webContents.loadURL(target.toString());
         if (this.output !== output) return this.problem(response, 409, "renderer output was replaced");
       } catch (error) {
-        if (this.output === output) {
-          this.output = undefined;
-          this.outputSeq = undefined;
-          this.delegate.outputChanged();
-        }
+        if (this.output !== output) return this.problem(response, 409, "renderer output was replaced");
+        this.output = undefined;
+        this.outputSeq = undefined;
+        this.delegate.outputChanged();
         return this.problem(response, 502, error instanceof Error ? error.message : "renderer load failed");
       }
       // Arbitrate only once the page is loaded, so a winning switch is never blank.
