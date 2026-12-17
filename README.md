@@ -98,6 +98,9 @@ with the env file loaded (`systemd/cuelight-control.service` is the reference un
 
 ### Install a screen
 
+- **Cable or other web apps on Linux**: [install the desktop kiosk](#raspberry-pi-and-linux-desktop-kiosk)
+  for unattended playback, headless pairing and signed updates. Use the smaller
+  MPV appliance below only for file playback.
 - **Appliance** (Linux + MPV): unpack `cuelight-player_<v>_linux_<arch>.tar.gz` and run
   `sudo ./install.sh node.env`, or install `cuelight-player_<v>_<arch>.deb`; both use
   `/opt/cuelight/versions/<v>` with `/opt/cuelight/current` and take signed updates
@@ -105,6 +108,118 @@ with the env file loaded (`systemd/cuelight-control.service` is the reference un
 - **Desktop app** (macOS/Windows/Linux): see "Desktop app: multiple networks" below.
 - **Any browser or smart TV**: open `https://<public origin>/node/` (see "Browser and
   smart-TV nodes").
+
+### Raspberry Pi and Linux desktop kiosk
+
+Use Raspberry Pi OS Desktop 64-bit (Debian 13, Pi 5) or a Linux x64 desktop.
+The kiosk uses the full Electron renderer and one network, not a hosted `/node/`
+page. Its identity, web profile, cache and two app slots live under the login
+user’s `~/.local/share/cuelight-desktop/`. Never clone an enrolled home directory.
+
+**Prepare the screen.** Use a dedicated non-root account with SSH keys and a
+working systemd user session. On Pi OS choose desktop autologin into `rpd-labwc`
+and disable screen blanking (`sudo raspi-config` → System Options → Boot / Auto
+Login; Display Options → Screen Blanking). Use a 1080p display, adequate power,
+active cooling and at least 2 GB free **in addition to** the media cache. Keep
+unprivileged user namespaces enabled for Chromium’s sandbox. On Debian 13:
+
+```sh
+sudo apt-get install python3 squashfs-tools libnss3-tools dbus-daemon dbus-user-session \
+  libgtk-3-0t64 libasound2t64 libgbm1 libxss1 libnss3 libnotify4 libxtst6 grim
+systemctl --user is-active default.target
+timedatectl show -p NTPSynchronized
+```
+
+Check DNS, time and HTTPS to **both** control and Cable. Use the controller’s
+native TLS listener: a proxy that terminates TLS and drops client certificates
+can enroll a screen but cannot carry its authenticated reports. For a private
+network, copy the verified public CA certificate(s) to the Pi, not the CA key.
+Configure the router or OS to reconnect Wi-Fi after power loss; Cuelight retries
+a lost connection but cannot bring up a disabled radio.
+
+**Verify the installer.** From a trusted checkout on the operator workstation,
+set `version` to the published version without `v` and `screen` to the SSH
+destination. The Pi takes `arm64`; use `amd64` for Linux x64. Use the script
+from the corresponding release checkout. It also ships inside each AppImage.
+
+```bash
+set -euo pipefail
+arch=arm64
+stage=$(mktemp -d)
+gh release download "v$version" -D "$stage" -p cuelight-release.json
+manifest="$stage/cuelight-release.json"
+go run ./cmd/cuelight-release verify --manifest "$manifest"
+read -r image digest < <(jq -r .manifest "$manifest" | base64 -d |
+  jq -er --arg v "$version" --arg arch "$arch" '
+    select(.version==$v) | .artifacts[] |
+    select(.component=="desktop" and .os=="linux" and .arch==$arch and .format=="appimage") |
+    [.name,.sha256] | @tsv')
+gh release download "v$version" -D "$stage" -p "$image"
+printf '%s  %s\n' "$digest" "$stage/$image" | sha256sum -c -
+ssh "$screen" 'umask 077; mkdir -p ~/cuelight-install'
+scp "$stage/$image" apps/node-desktop/scripts/kiosk.py "$screen:cuelight-install/"
+```
+
+**Pair without a keyboard.** Create a fresh one-use enrollment token under
+**Pair a screen**. Set `control` to the HTTPS origin (no `/api/v1`) and `name`
+to the screen name. For a private CA, put `control.pem` and `web.pem` in the
+install directory; these can be the same verified root. Omit the corresponding
+flag for publicly trusted control or web pages. Pass the token over SSH stdin,
+not as a command-line argument or in a service file. The helper checks the
+AppImage digest again, enrolls via the bundled player and prints the new node ID.
+
+```bash
+printf -v install '%q ' python3 kiosk.py install "$image" --sha256 "$digest" \
+  --name "$name" --control-url "$control" --ca-file control.pem --web-ca-file web.pem
+(read -rs -p 'One-use enrollment token: ' token; printf '%s\n' "$token") |
+  ssh "$screen" "cd cuelight-install &&
+    read -r CUELIGHT_PLAYER_PROVISION_TOKEN && export CUELIGHT_PLAYER_PROVISION_TOKEN &&
+    $install"
+```
+
+Assign the new ID a Cable **app access** media item with delivery **Stream**.
+If migrating a browser kiosk, save its login hook and profile and stop its service
+before switching. Run as the desktop user:
+
+```sh
+python3 ~/cuelight-install/kiosk.py enable
+# Start now on an existing Wayland session (adjust the socket if necessary):
+export WAYLAND_DISPLAY=wayland-0
+test -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+systemctl --user import-environment WAYLAND_DISPLAY
+systemctl --user start cuelight-desktop
+journalctl --user -u cuelight-desktop -n 30
+```
+
+`enable` adds a line to `~/.config/labwc/autostart`. After autologin labwc
+passes the display environment to systemd and starts `cuelight-desktop.service`.
+No lingering, root service, separate Chromium, FUSE mount or second login item
+is needed. For a different desktop, run that line in its session startup instead;
+on X11 import `DISPLAY` and `XAUTHORITY`. On reboot require a fresh **desktop**
+report, the expected version and **playing**. Check the picture with `grim`
+and listen on HDMI. Remove the installer download after that check. To revert
+to a browser kiosk, remove the `cuelight-desktop.service` line from
+`~/.config/labwc/autostart`, run `systemctl --user stop cuelight-desktop`,
+then restore the previous login hook
+and service. Keep identities separate; retire the abandoned row in control.
+
+**Updates.** Target one screen in **Software**. The player verifies the signed
+manifest, architecture-specific Linux feed and AppImage. The user service
+extracts the inactive slot without elevation. A trial gets 120 seconds from
+launch for control to accept a fresh report of healthy playback of the assigned
+release, or readiness if unassigned. A crash, interrupted trial or timeout
+keeps the previous slot active. The restored player reports `software.update.failed`
+and remembers the failed version across reboots. Check **Software** and the
+journal; ship a newer fix rather than repeatedly targeting that version. A
+disconnected screen can only report after reconnecting. This checks renderer
+state, not the TV, audio or a web app’s own upstream services.
+
+**Pi 5 video.** Plan for a single H.264 MP4 at 1080p30 using CPU decoding.
+GPU composition is enabled by default. The [Pi 5’s HEVC decoder](https://www.raspberrypi.com/products/raspberry-pi-5/)
+only helps if the installed Electron build supports the codec and hardware path.
+Do not transcode the library to HEVC on that assumption. On the first physical
+board, check dropped frames, A/V sync, CPU and `vcgencmd get_throttled` with
+a representative full-screen clip before deploying to more boards.
 
 ## Operator access
 
@@ -649,8 +764,9 @@ network. Esc on an output hides it until something new goes on air.
 
 **Updates.** When control targets a newer version, the sidecar downloads and verifies the
 platform's `latest*.yml` and referenced files into its state directory and calls
-`POST /v1/software-update {version, feedDir}`. The app serves that directory on loopback
-to electron-updater (generic provider) and downloads it. Because an operator targeted that
+`POST /v1/software-update {version, feedDir}`. The [Linux kiosk](#raspberry-pi-and-linux-desktop-kiosk)
+uses the supervised trial above. Interactive desktop installs serve that directory on loopback
+to electron-updater (generic provider), which downloads it. Because an operator targeted that
 version, a staged update installs after a 10 s countdown ("Updating to X — restarting in
 N s" in the setup window and tray) whether or not something is on air; the restart takes a
 few seconds and enabled networks start again in the new version. Requests not newer than

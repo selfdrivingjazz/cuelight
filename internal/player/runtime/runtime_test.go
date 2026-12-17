@@ -351,6 +351,45 @@ func TestControllerLossUsesBoundedReconnectBackoff(t *testing.T) {
 	}
 }
 
+func TestControllerReconnectReportsActivePlaybackWithoutRestart(t *testing.T) {
+	h := newHarness(t, []byte("guide"), DeliveryStream)
+	assignment := h.assignment(1, DeliveryStream)
+	if err := h.runtime.Reconcile(context.Background(), assignment); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.controller.assignmentErr = errors.New("network down")
+	h.clock.onSleep = func() {
+		if h.runtime.Snapshot().ControllerAvailable {
+			t.Fatal("link loss was not detected")
+		}
+		h.controller.assignmentErr = nil
+	}
+	h.controller.afterReport = cancel
+	if err := h.runtime.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if got := h.runtime.Snapshot(); !got.ControllerAvailable || got.HealthyDigest != assignment.ReleaseDigest {
+		t.Fatalf("after reconnect: %+v", got)
+	}
+	if h.renderer.starts != 1 || h.renderer.stops != 0 {
+		t.Fatalf("playback interrupted: starts=%d stops=%d", h.renderer.starts, h.renderer.stops)
+	}
+	var transitions []string
+	for _, batch := range h.controller.events {
+		for _, event := range batch.Events {
+			if event.Type == "controller_lost" || event.Type == "controller_restored" {
+				transitions = append(transitions, event.Type)
+			}
+		}
+	}
+	if !slices.Equal(transitions, []string{"controller_restored", "controller_lost", "controller_restored"}) {
+		t.Fatalf("reported transitions = %v", transitions)
+	}
+}
+
 func TestUnassignedNodeStaysConnectedWithoutFlapping(t *testing.T) {
 	h := newHarness(t, []byte("unassigned"), DeliveryStream)
 	h.controller.assignmentErr = &playerclient.ProblemError{StatusError: playerclient.StatusError{Method: "GET", Path: "/player/assignment", StatusCode: 404}}
@@ -485,6 +524,7 @@ type fakeController struct {
 	capabilityPuts     int
 	assignmentErr      error
 	reports            []playerclient.NodeReport
+	afterReport        func()
 	events             []playerclient.EventBatch
 	remoteCreates      int
 }
@@ -513,6 +553,9 @@ func (c *fakeController) FetchRelease(context.Context, string) (playerclient.Rel
 }
 func (c *fakeController) Report(_ context.Context, report playerclient.NodeReport, _ string) (bool, error) {
 	c.reports = append(c.reports, report)
+	if c.afterReport != nil {
+		c.afterReport()
+	}
 	return true, nil
 }
 func (c *fakeController) AppendEvents(_ context.Context, batch playerclient.EventBatch, _ string) (playerclient.EventAcknowledgement, error) {
