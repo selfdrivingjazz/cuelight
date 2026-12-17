@@ -44,7 +44,7 @@ async function port() {
 // networking. In particular, an in-progress media response must not survive.
 async function gate(cleanup, target) {
   const sockets = new Set();
-  let online = true, unavailable = false;
+  let online = true, unavailable = false, hold;
   const server = createServer(client => {
     if (unavailable) {
       client.on("error", () => client.destroy());
@@ -58,7 +58,18 @@ async function gate(cleanup, target) {
       socket.on("error", () => socket.destroy());
       socket.on("close", () => { sockets.delete(socket); client.destroy(); upstream.destroy(); });
     }
-    client.pipe(upstream).pipe(client);
+    // Stop the first request before the upstream sees any bytes. An open
+    // socket with no request yet (Chromium preconnect) doesn't count.
+    if (!hold) client.pipe(upstream).pipe(client);
+    else client.once("readable", async () => {
+      if (hold && client.readableLength) {
+        const pending = hold;
+        hold = undefined;
+        pending.socket = client;
+        await pending.release.promise;
+      }
+      if (!client.destroyed) client.pipe(upstream).pipe(client);
+    });
   }).listen(0, host);
   await once(server, "listening");
   function enable(value, http503 = false) {
@@ -67,7 +78,13 @@ async function gate(cleanup, target) {
     if (!online) for (const socket of sockets) socket.destroy();
   }
   cleanup.defer(() => { enable(false); server.close(); });
-  return { port: server.address().port, enable };
+  function holdNext() {
+    enable(false);
+    enable(true);
+    hold = { release: Promise.withResolvers() };
+    return hold;
+  }
+  return { port: server.address().port, enable, holdNext };
 }
 
 function service(cleanup, command, args, env, cwd) {
@@ -184,7 +201,7 @@ async function proveAppRecovery(t, browser, origin, guide, assign, events, fallb
     await releases();
     return pages().find(page => page !== previous && page.url().startsWith(`${origin}/guide/`));
   }, 25000);
-  await assign(fallback.id, "cache_then_play", 0);
+  await assign({ mediaId: fallback.id }, "cache_then_play", 0);
   await until("committed fallback", async () => (await events()).some(e => e.type === "release_healthy" && e.data.generation === 1));
   const direct = pages().find(page => /^http:\/\/127\.0\.0\.1:\d+\/$/.test(page.url()));
   assert.ok(direct, "missing local file view");
@@ -193,7 +210,7 @@ async function proveAppRecovery(t, browser, origin, guide, assign, events, fallb
   const before = await playhead();
   assert.ok(before > 0);
   guide.enable(false, true);
-  await assign(media.id, "stream", 1);
+  await assign({ mediaId: media.id }, "stream", 1);
   await until("two failed launches", async () =>
     (await events()).filter(e => e.type === "release_failed" && e.data.operation === "start renderer").length >= 2);
   const after = await playhead();
@@ -219,7 +236,60 @@ async function proveAppRecovery(t, browser, origin, guide, assign, events, fallb
   return recovered;
 }
 
-test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {
+test("A changing playlist cannot supersede the pending guide at a slot boundary", async t => {
+  const { browser, guide, api, assign, events, clips, media } = await fixture(t);
+  const durationSeconds = 2;
+  const items = Array.from({ length: 24 }, (_, i) => ({
+    mediaId: clips[i % clips.length].id, position: i + 1, durationSeconds,
+  }));
+  const playlist = await api("playlists", { name: "Alternating widths", items });
+  const pages = () => browser.contexts().flatMap(c => c.pages());
+  const active = () => pages().find(p => /^http:\/\/127\.0\.0\.1:\d+\/items\//.test(p.url()));
+  const healthy = async generation => (await events()).some(e => e.type === "release_healthy" && e.data.generation === generation);
+  await assign({ playlistId: playlist.id }, "cache_then_play", 0);
+  await until("committed playlist", () => healthy(1));
+  const playingWidth = async () => {
+    const page = active();
+    if (!page) return 0;
+    try {
+      return await page.evaluate(() => {
+        const video = document.querySelector("video");
+        return video && !video.paused && video.currentTime > 0 && video.videoWidth;
+      });
+    } catch (error) {
+      if (page.isClosed() || /Execution context was destroyed/.test(error.message)) return 0;
+      throw error;
+    }
+  };
+  const pending = guide.holdNext();
+  await assign({ mediaId: media.id }, "stream", 1);
+  try {
+    const socket = await until("guide request started", () => pending.socket);
+    const started = performance.now();
+    const first = await until("playing playlist item during guide load", playingWidth);
+    const next = await until("playlist switched sizes while guide still pending", async () => {
+      const width = await playingWidth();
+      return width !== first && width;
+    }, 5000);
+    assert.deepEqual([first, next].sort(), [320, 480]);
+    if (process.env.CUELIGHT_PROOF_DIR) await active().screenshot({ path: join(process.env.CUELIGHT_PROOF_DIR, "playlist.png") });
+    // Even when staging starts just before a cut, hold it longer than a
+    // complete slot so an accidental retry cannot beat the next boundary.
+    const remaining = durationSeconds * 1000 + 600 - (performance.now() - started);
+    if (remaining > 0) await delay(remaining);
+    assert.ok(!socket.destroyed, "a playlist transition cancelled the pending app request");
+    t.diagnostic(`Playlist ${first}px → ${next}px during a ${((performance.now() - started) / 1000).toFixed(1)}s guide load; slots ${durationSeconds}s`);
+  } finally {
+    pending.release.resolve();
+  }
+  await until("app committed after playlist boundary", () => healthy(2));
+  assert.equal(active(), undefined);
+  const failures = (await events()).filter(e => e.type === "release_failed" && e.data.generation === 2);
+  assert.deepEqual(failures.map(e => e.data.operation), [], "guide must commit on first attempt");
+  t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
+});
+
+async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -288,8 +358,6 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   writeFileSync(join(profile, "settings.json"), JSON.stringify({ networks: [{ id: "kiosk", name: "Test", controlUrl, enabled: true }] }));
   const cas = ({ digest }) => join(network, "state/cas/sha256", digest.slice(0, 2), digest);
   const intact = clip => existsSync(cas(clip)) && sha256(readFileSync(cas(clip))) === clip.digest;
-  mkdirSync(dirname(cas(clips[0])), { recursive: true });
-  writeFileSync(cas(clips[0]), Buffer.alloc(clips[0].size));
   const debug = await port();
   service(cleanup, join(desktop, "node_modules/electron/dist/electron"), [".", `--remote-debugging-port=${debug}`],
     { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: player, CUELIGHT_PLAYER_POLL_WAIT: "1s",
@@ -300,8 +368,15 @@ test("Cable crosses a cut with both services unreachable and stops serving revok
   cleanup.defer(() => browser.close());
   await until("player registration", async () => (await fetch(`${controlUrl}/api/v1/nodes/${nodeId}/status`, { headers: { Authorization: `Bearer ${admin}` } })).ok);
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
-  const assign = (mediaId, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
-    { mediaId, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
+  const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
+    { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
+  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback };
+}
+
+test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {
+  const { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback } = await fixture(t);
+  mkdirSync(dirname(cas(clips[0])), { recursive: true });
+  writeFileSync(cas(clips[0]), Buffer.alloc(clips[0].size));
   const page = await proveAppRecovery(t, browser, origin, guide, assign, events, fallback, media);
   await page.keyboard.press("Enter");
   const localWidth = () => page.evaluate(() => {
