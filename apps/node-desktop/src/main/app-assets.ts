@@ -18,10 +18,10 @@ export function registerAssetScheme(): void {
   }]);
 }
 
-interface Endpoint { baseUrl: string; token: string }
+export interface AssetEndpoint { baseUrl: string; token: string }
 
 /** Supplied only over the authenticated renderer endpoint, never by the page. */
-export function assetEndpoint(value: unknown): Endpoint | undefined {
+export function assetEndpoint(value: unknown): AssetEndpoint | undefined {
   if (!supportsAppAssets || !value || typeof value !== "object") return;
   const { baseUrl, token } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/app-assets$/.test(baseUrl) || !URL.canParse(baseUrl)) return;
@@ -46,7 +46,7 @@ export class AppAssetDocument {
   private frame?: WebFrameMain;
   private readonly origin: string;
 
-  constructor(private readonly contents: WebContents, target: URL, private readonly endpoint: Endpoint) {
+  constructor(private readonly contents: WebContents, target: URL, private readonly endpoint: AssetEndpoint) {
     this.origin = target.origin;
     const isolated = contents.session;
     // protocol.handle has no initiator. Only Electron's frame-aware request hook
