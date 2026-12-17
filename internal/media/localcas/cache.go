@@ -66,22 +66,10 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 	if plan.Required > plan.MaxBytes {
 		return fmt.Errorf("%w: need %d bytes, limit %d", ErrCacheFull, plan.Required, plan.MaxBytes)
 	}
-	used, reclaimed, err := s.scanPartials(plan.PartialGrace, plan.Now, s.RemovePartial)
+	staged := make(map[string]fs.FileInfo)
+	used, reclaimed, err := s.scanPartials(plan.PartialGrace, plan.Now, staged, s.RemovePartial)
 	if err != nil {
 		return err
-	}
-	entries, err := os.ReadDir(filepath.Join(s.root, ".prefetch"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	staged := make(map[string]fs.FileInfo, len(entries))
-	for _, entry := range entries {
-		if ValidateDigest(entry.Name()) != nil || !entry.Type().IsRegular() {
-			return errors.New("invalid prefetch entry")
-		}
-		if staged[entry.Name()], err = entry.Info(); err != nil {
-			return err
-		}
 	}
 	var victims []victim
 	var evictable, speculative int64
@@ -126,12 +114,19 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 		prefix, spec := staged[digest]
 		if spec {
 			delete(staged, digest)
-			if !os.SameFile(info, prefix) {
-				// A required Put superseded an interrupted prefetch.
-				if err := os.Remove(s.prefetchPath(digest)); err != nil {
-					return err
+			if prefix.Size() != 0 {
+				if os.SameFile(info, prefix) {
+					// Recovered between commit and marker replacement.
+					if err := s.markPrefetch(digest); err != nil {
+						return err
+					}
+				} else {
+					// A required Put superseded an interrupted prefetch.
+					if err := os.Remove(s.prefetchPath(digest)); err != nil {
+						return err
+					}
+					spec = false
 				}
-				spec = false
 			}
 		}
 		account(digest, info, spec, false)

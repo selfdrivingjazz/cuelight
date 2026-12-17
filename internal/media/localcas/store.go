@@ -158,7 +158,7 @@ func (s *Store) OpenRange(digest string, offset, length int64) (io.ReadCloser, e
 
 func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration, now time.Time) (ReconcileResult, error) {
 	result := ReconcileResult{}
-	_, _, err := s.scanPartials(partialGrace, now, func(path string) error {
+	_, _, err := s.scanPartials(partialGrace, now, nil, func(path string) error {
 		result.ExpiredPartials = append(result.ExpiredPartials, path)
 		return nil
 	})
@@ -198,7 +198,7 @@ func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration
 	return result, nil
 }
 
-func (s *Store) scanPartials(grace time.Duration, now time.Time, expired func(string) error) (keptBytes, expiredBytes int64, err error) {
+func (s *Store) scanPartials(grace time.Duration, now time.Time, staged map[string]fs.FileInfo, expired func(string) error) (keptBytes, expiredBytes int64, err error) {
 	root := filepath.Join(s.root, ".tmp")
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -211,6 +211,12 @@ func (s *Store) scanPartials(grace time.Duration, now time.Time, expired func(st
 		info, err := entry.Info()
 		if err != nil {
 			return 0, 0, err
+		}
+		if staged != nil {
+			if digest, ok := strings.CutPrefix(entry.Name(), prefetchPrefix); ok && ValidateDigest(digest) == nil {
+				staged[digest] = info
+				continue
+			}
 		}
 		if now.Sub(info.ModTime()) < grace {
 			keptBytes += info.Size()

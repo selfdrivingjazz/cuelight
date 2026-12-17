@@ -271,8 +271,55 @@ func TestAppAssetBridgeRangesExactBindingExpiryAndTamper(t *testing.T) {
 	if bridgeRequest(b, f.token, "GET", hit.Path, "", "").Code != 404 || resolve(a.ID, a.SHA256).Code != 404 {
 		t.Fatal("served modified disk object")
 	}
-	if err := f.checkCached(t.Context(), a); !errors.Is(err, ErrReleaseBinding) {
-		t.Fatal("tampered CAS hit trusted after recheck")
+	f.pins = map[string]bool{a.SHA256: true}
+	prefetch := func() {
+		t.Helper()
+		if err := f.prefetch(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prefetch()
+	if data, err := os.ReadFile(obj.Path); err != nil || string(data) != "evil" {
+		t.Fatal("replaced pinned rollback file")
+	}
+	h.runtime.restoreHealthy(1, renderer.Candidate{Kind: release.PresentationWeb, ReleaseDigest: m.ReleaseDigest}, "assignment")
+	_, unpin, err := f.cache.OpenPinned(a.SHA256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefetch()
+	if data, err := os.ReadFile(obj.Path); err != nil || string(data) != "evil" {
+		t.Fatal("replaced file while a reader was active")
+	}
+	unpin()
+	prefetch()
+	if data, err := os.ReadFile(obj.Path); err != nil || string(data) != "abcd" || resolve(a.ID, a.SHA256).Code != 200 {
+		t.Fatal("corrupt object not refetched after unpin")
+	}
+}
+
+func TestAppAssetReprioritizationRefetchesEvictedFile(t *testing.T) {
+	h, c, f, m := assetHarness(t, 16)
+	a, b := m.Assets[0], testAsset(2, "next", 1)
+	c.artifacts[b.SHA256] = []byte("next")
+	for i, priority := range []int{0, 2, 0} {
+		a.Priority = priority
+		m.Assets = []appassets.Asset{a, b}
+		m.Revision++
+		activateAssets(t, h, f, m)
+		if err := f.prefetch(t.Context(), m); err != nil {
+			t.Fatal(err)
+		}
+		want := a
+		if i == 1 {
+			want = b
+		}
+		if _, err := f.cache.Stat(want.SHA256); err != nil {
+			t.Fatalf("priority %d: %v", priority, err)
+		}
+	}
+	if !slices.Equal(c.gets, []string{"abcd", "next", "abcd"}) {
+		t.Fatalf("refetches: %v", c.gets)
 	}
 }
 
@@ -316,6 +363,7 @@ type assetWindow struct {
 func (w *assetWindow) CreateAppToken(ctx context.Context, id string) (client.AppToken, error) {
 	token, err := w.appWindow.CreateAppToken(ctx, id)
 	token.AppAssets = w.optIn
+	token.ServerTime = time.Now().UTC()
 	return token, err
 }
 

@@ -27,6 +27,28 @@ func writeSpec(t *testing.T, s *Store, data string) Object {
 	return obj
 }
 
+func TestPrefetchDowngradeReclaimsCanonicalObject(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	obj := writeSpec(t, s, "payload")
+	// The previous player knows only the canonical path. Removing it
+	// must not leave a second copy (or a hard link) consuming its budget.
+	if err := os.Remove(obj.Path); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(s.prefetchPath(obj.Digest)); err != nil || info.Size() != 0 {
+		t.Fatalf("downgrade retained data: %v %v", info, err)
+	}
+	if err := s.PrepareCache(CachePlan{MaxBytes: 7, Required: 7, Available: 7, Now: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.prefetchPath(obj.Digest)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphaned marker left behind: %v", err)
+	}
+}
+
 func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 	for _, prefix := range []string{"ab", "XX"} {
 		t.Run(prefix, func(t *testing.T) {

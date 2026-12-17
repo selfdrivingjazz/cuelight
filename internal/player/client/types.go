@@ -86,6 +86,7 @@ type AssignmentResult struct {
 	Assignment  Assignment
 	ETag        string
 	NotModified bool
+	ServerTime  time.Time
 }
 
 // Placement is one temporary zone content override for a composition
@@ -225,8 +226,9 @@ type ArtifactContent struct {
 // AppToken authorises an app-access web page to call the /app API, which is
 // served at APIURL, for one node and media item.
 type AppToken struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	APIURL    string    `json:"apiUrl"`
-	AppAssets bool      `json:"appAssets,omitempty"`
+	Token      string    `json:"token"`
+	ExpiresAt  time.Time `json:"expiresAt"`
+	APIURL     string    `json:"apiUrl"`
+	AppAssets  bool      `json:"appAssets,omitempty"`
+	ServerTime time.Time `json:"-"`
 }
