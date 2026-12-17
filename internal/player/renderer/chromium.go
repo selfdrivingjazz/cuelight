@@ -392,6 +392,30 @@ func (c *Chromium) prepareSchedule(candidate Candidate) error {
 	return nil
 }
 
+// swapSessionLocked detaches the previous output. Cancel its workers before
+// publishing a replacement so a late schedule transition cannot reclaim it.
+// The caller closes the old window and bridge outside the renderer lock.
+func (c *Chromium) swapSessionLocked(next BrowserSession) (BrowserSession, *http.Server) {
+	if c.stopWorker != nil {
+		c.stopWorker()
+	}
+	previous, server := c.session, c.server
+	c.session, c.server, c.listener, c.stopWorker = next, nil, nil, nil
+	if previous == next {
+		previous = nil
+	}
+	return previous, server
+}
+
+func retireOutput(session BrowserSession, server *http.Server) {
+	if session != nil {
+		_ = session.Stop(context.Background())
+	}
+	if server != nil {
+		_ = server.Close()
+	}
+}
+
 func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 	c.mu.Lock()
 	state := c.pending
@@ -399,26 +423,27 @@ func (c *Chromium) Start(ctx context.Context, candidate Candidate) error {
 		c.mu.Unlock()
 		return errors.New("Chromium candidate was not prepared")
 	}
-	if c.server != nil || c.session != nil {
-		oldServer, oldSession, oldWorker := c.server, c.session, c.stopWorker
-		c.server, c.listener, c.session, c.stopWorker = nil, nil, nil, nil
-		c.mu.Unlock()
-		if oldWorker != nil {
-			oldWorker()
-		}
-		if oldSession != nil {
-			_ = oldSession.Stop(context.Background())
-		}
-		if oldServer != nil {
-			_ = oldServer.Close()
-		}
-		c.mu.Lock()
-	}
 	state.remote = state.candidate.Remote
 	state.bridge = state.candidate.Kind == release.PresentationMedia
+	// Desktop stages an app in a separate view. Keep serving the committed
+	// media (including seeks) until the new document is actually alive.
+	if !state.candidate.AppAccess && (c.server != nil || c.session != nil) {
+		old, server := c.swapSessionLocked(nil)
+		c.mu.Unlock()
+		retireOutput(old, server)
+		c.mu.Lock()
+	}
 	if state.candidate.Kind == release.PresentationWeb {
 		c.mu.Unlock()
-		return c.startWeb(ctx, state)
+		err := c.startWeb(ctx, state)
+		if err != nil {
+			c.mu.Lock()
+			if c.pending == state {
+				c.pending = nil
+			}
+			c.mu.Unlock()
+		}
+		return err
 	}
 	mux := http.NewServeMux()
 	if state.remote != nil && state.remote.ShowQR {
@@ -673,8 +698,15 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 		return err
 	}
 	c.mu.Lock()
-	c.session, state.ready = session, true
+	if c.pending != state || ctx.Err() != nil {
+		c.mu.Unlock()
+		_ = session.Stop(context.Background())
+		return errors.New("web launch superseded")
+	}
+	old, server := c.swapSessionLocked(session)
+	state.ready = true
 	c.mu.Unlock()
+	retireOutput(old, server)
 	var input BrowserInputSession
 	if !app {
 		input, _ = session.(BrowserInputSession)

@@ -438,6 +438,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 		if err == nil {
 			err = errors.New("renderer did not report the exact candidate healthy")
 		}
+		if candidate.AppAccess {
+			err = errors.Join(errAppLaunch, err)
+		}
 		return r.fail(ctx, generation, "verify probation", err)
 	}
 	if err := r.transition(generation, StateCommitting, "commit candidate", ""); err != nil {
@@ -757,8 +760,11 @@ func (r *Reconciler) fail(ctx context.Context, generation uint64, operation stri
 	failure := &RuntimeError{Kind: ErrActivationFailed, Generation: generation, Operation: operation, Err: cause}
 	r.condition("PlaybackHealthy", false, "CandidateFailed", fmt.Sprintf("%s: %v", operation, cause))
 	r.event("release_failed", generation, map[string]any{"operation": operation})
+	// A failed staging attempt can leave the committed output untouched.
+	// Once a candidate actually replaced it, rollback must launch it again.
+	canKeep := r.snapshot.RenderingDigest == r.lkg.ReleaseDigest && r.snapshot.CandidateDigest != r.lkg.ReleaseDigest
 	r.snapshot.CandidateDigest = ""
-	if r.rollback(ctx, generation, operation) {
+	if r.rollback(ctx, generation, operation, canKeep) {
 		return failure
 	}
 	r.stopActive(ctx)
@@ -768,22 +774,28 @@ func (r *Reconciler) fail(ctx context.Context, generation uint64, operation stri
 	return &RuntimeError{Kind: ErrSafeMode, Generation: generation, Operation: operation, Err: failure}
 }
 
-func (r *Reconciler) rollback(ctx context.Context, generation uint64, outcome string) bool {
+func (r *Reconciler) rollback(ctx context.Context, generation uint64, outcome string, canKeep bool) bool {
 	if r.lkg.ReleaseDigest == "" || (r.lkg.Source == "" && len(r.lkg.Schedule) == 0 && r.lkg.Kind != release.PresentationWeb && r.lkg.Kind != release.PresentationComposition) {
 		return false
 	}
-	if err := r.deps.Renderer.Prepare(ctx, r.lkg); err != nil {
-		return false
+	if canKeep {
+		current, err := r.deps.Renderer.Current(ctx)
+		canKeep = err == nil && current.Healthy && current.ReleaseDigest == r.lkg.ReleaseDigest
 	}
-	if err := r.deps.Renderer.Start(ctx, r.lkg); err != nil {
-		return false
-	}
-	status, err := r.deps.Renderer.Health(ctx, r.lkg)
-	if err != nil || !status.Healthy || status.ReleaseDigest != r.lkg.ReleaseDigest {
-		return false
-	}
-	if err := r.deps.Renderer.Commit(ctx, r.lkg); err != nil {
-		return false
+	if !canKeep {
+		if err := r.deps.Renderer.Prepare(ctx, r.lkg); err != nil {
+			return false
+		}
+		if err := r.deps.Renderer.Start(ctx, r.lkg); err != nil {
+			return false
+		}
+		status, err := r.deps.Renderer.Health(ctx, r.lkg)
+		if err != nil || !status.Healthy || status.ReleaseDigest != r.lkg.ReleaseDigest {
+			return false
+		}
+		if err := r.deps.Renderer.Commit(ctx, r.lkg); err != nil {
+			return false
+		}
 	}
 	if err := r.deps.Journal.RecordTransition(generation, StateRolledBack, r.lkg.ReleaseDigest, outcome); err != nil {
 		return false
