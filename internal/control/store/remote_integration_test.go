@@ -2,11 +2,13 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,10 +18,13 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
+	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
+	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 )
 
-func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
+func remoteGuide(t *testing.T) (*Store, *sql.DB, string, media.Media, func(string, string) operatorapi.Assignment) {
+	t.Helper()
 	repository, db := newPostgresTestStore(t)
 	ctx := context.Background()
 	actorID := "00000000-0000-4000-8000-000000000311"
@@ -58,6 +63,102 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 		}
 		return result
 	}
+	return repository, db, nodeID, guide, put
+}
+
+func TestPostgresLegacyAppUpgrade(t *testing.T) {
+	repo, db, node, guide, put := remoteGuide(t)
+	ctx := t.Context()
+	put("legacy-remote-123456789", `{"mediaId":"`+guide.ID+`","expectedGeneration":0,"remoteInput":true,"showQr":true}`)
+	player, err := playerapi.NewService(repo, repo, NewLocalCASReader(nil), playerapi.Limits{MaxWait: 10 * time.Second})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := player.GetAssignment(ctx, node, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apps := &appaccess.Service{Repository: repo}
+	old, err := apps.Mint(ctx, node, guide.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renewal, err := apps.Mint(ctx, node, guide.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := func(q string, values ...any) {
+		t.Helper()
+		if _, err := db.Exec(q, values...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`INSERT INTO node_placements (id,node_id,assignment_id,zone_id,kind,content,created_by,created_at,expires_at)
+ SELECT gen_random_uuid(),node_id,id,'caption','text','{"text":"live"}',created_by,now(),now()+interval '1 hour' FROM assignments WHERE node_id=$1`, node)
+	// Recreate a populated 0021 database, including overlapping renewals.
+	fs := os.DirFS("../../../migrations")
+	migrations, err := persistence.LoadMigrations(fs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const name = "0022_app_token_assignment.sql"
+	for _, m := range migrations {
+		if m.Name == name {
+			exec(m.Down)
+		}
+	}
+	exec(`DELETE FROM cuelight_schema_migrations WHERE name=$1`, name)
+	for range 2 {
+		if err := persistence.ApplyMigrations(ctx, db, fs); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after, err := player.GetAssignment(ctx, node, before.ETag, 0)
+	if err != nil || after.NotModified {
+		t.Fatal("player did not wake", err)
+	}
+	a, b := after.Assignment, before.Assignment
+	if a.ID == b.ID || a.DesiredGeneration != 2 || a.ReleaseID != b.ReleaseID || a.ReleaseDigest != b.ReleaseDigest || a.DeliveryMode != b.DeliveryMode || !a.RemoteInput || !a.ShowQR {
+		t.Fatalf("changed presentation: %#v", a)
+	}
+	var text string
+	if err := db.QueryRow(`SELECT content->>'text' FROM node_placements WHERE node_id=$1 AND assignment_id=$2`, node, a.ID).Scan(&text); err != nil || text != "live" {
+		t.Fatal("lost placement", text, err)
+	}
+	tuner := &remote.Tuning{}
+	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Tuning: tuner})
+	target := remote.Screen{NodeID: node, MediaID: guide.ID, Generation: a.DesiredGeneration}
+	queued, cancel := context.WithCancel(ctx)
+	cancel()
+	tuner.Tune(queued, target, remote.Command{ID: "first", Key: "ChannelUp"})
+	exchange := func(token string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/app/remote/tuning", strings.NewReader(`{"state":"guide"}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, req)
+		return w
+	}
+	for _, legacy := range []string{old.Token, renewal.Token} {
+		if w := exchange(legacy); w.Code != 401 || tuner.Current(target).State != "unknown" {
+			t.Fatal("legacy token accepted", w.Code)
+		}
+	}
+	// An authenticated player uses its existing credential, not a legacy app renewal.
+	mint := appaccess.NewPlayerHandler(apps, func(*http.Request) (string, error) { return node, nil })
+	w := httptest.NewRecorder()
+	mint.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/player/app-tokens", strings.NewReader(`{"mediaId":"`+guide.ID+`"}`)))
+	var fresh appaccess.Token
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &fresh) != nil {
+		t.Fatal("player mint failed", w.Code)
+	}
+	if w := exchange(fresh.Token); w.Code != 200 || !strings.Contains(w.Body.String(), "ChannelUp") {
+		t.Fatal("new token failed", w.Code)
+	}
+}
+
+func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
+	repository, _, nodeID, guide, put := remoteGuide(t)
+	ctx := context.Background()
 	assigned := put("restored-remote-1-0123456789", `{"mediaId":"`+guide.ID+`","expectedGeneration":0,"remoteInput":true,"showQr":true}`)
 	apps := &appaccess.Service{Repository: repository}
 	appToken, err := apps.Mint(ctx, nodeID, guide.ID)

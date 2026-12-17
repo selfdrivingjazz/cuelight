@@ -7,6 +7,8 @@ that verify against the keys compiled into `internal/updates`.
 
 **One-time app-ID migration:** desktop and Android 0.2.x installs from before the switch to `com.selfdrivingjazz.cuelight` / `com.selfdrivingjazz.cuelight.node` must be reinstalled manually once rather than self-updated. On Mac, delete the old `Cuelight.app` and install the new DMG; the unchanged Cuelight user-data directory keeps networks and settings. On Android, uninstall the old app first, install the new APK, then set up and pair the screen again.
 
+**Upgrading control to 0.5.2:** back up the PostgreSQL database and controller state together before starting the new binary. Running Cuelight apps briefly reload the same content so their players can obtain assignment-bound credentials. To roll back, stop control and restore the matching pre-upgrade database, state and binary. Switching binaries or reversing the schema alone cannot restore the old credentials.
+
 ## Cut a release
 
 ```sh

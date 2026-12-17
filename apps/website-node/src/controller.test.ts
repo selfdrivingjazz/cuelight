@@ -163,6 +163,25 @@ describe("BrowserNodeController", () => {
     expect(keys).not.toContain("GET /player/remote-sessions/rs-1/events");
   });
 
+  it("remints the app token on a generation refresh without changing the browser credential", async () => {
+    let polls = 0, mints = 0;
+    const { controller, storage, calls } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": init => ++polls <= 2
+        ? json(200, { ...assignment, id: `id-${polls}`, desiredGeneration: polls }, { etag: `"${polls}"` })
+        : hang(init),
+      "GET /player/releases/release-1": () => json(200, webRelease({ url: "https://app.example/guide", appAccess: true, mediaId: "guide" })),
+      "POST /player/app-tokens": () => json(201, { token: `app-${++mints}`, apiUrl: "https://control.example/api/v1" }),
+    });
+    storage.save(credential);
+    controller.start();
+    await waitFor(controller, s => s.view.phase === "presenting" && s.view.assignment.desiredGeneration === 2);
+    controller.stop();
+    expect(controller.snapshot.view).toMatchObject({ presentation: { url: expect.stringContaining("cuelight-token=app-2&") } });
+    expect(calls.filter(c => c.key === "POST /player/app-tokens").map(c => c.auth)).toEqual(["Bearer tok-1", "Bearer tok-1"]);
+    expect(storage.load()?.token).toBe(credential.token);
+  });
+
   it("rotates an app's QR before expiry and recovers after control loses the session", async () => {
     const start = Date.parse("2026-10-03T12:00:00Z");
     let now = start;
