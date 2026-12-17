@@ -72,6 +72,10 @@ func (s *Service) now() time.Time {
 // Mint issues an app token for nodeID and mediaID. It is refused unless the
 // node's current assignment targets that app-access media item.
 func (s *Service) Mint(ctx context.Context, nodeID, mediaID string) (Token, error) {
+	return s.mint(ctx, nodeID, mediaID, 0)
+}
+
+func (s *Service) mint(ctx context.Context, nodeID, mediaID string, generation int64) (Token, error) {
 	nodeID, mediaID = strings.TrimSpace(nodeID), strings.TrimSpace(mediaID)
 	if nodeID == "" || mediaID == "" {
 		return Token{}, ErrInvalid
@@ -97,7 +101,7 @@ func (s *Service) Mint(ctx context.Context, nodeID, mediaID string) (Token, erro
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	grant := Grant{NodeID: nodeID, MediaID: mediaID, ExpiresAt: now.Add(ttl)}
+	grant := Grant{NodeID: nodeID, MediaID: mediaID, Generation: generation, ExpiresAt: now.Add(ttl)}
 	if err := s.Repository.CreateAppToken(ctx, hashToken(token), grant, now); err != nil {
 		return Token{}, err
 	}
@@ -129,7 +133,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Grant, error)
 
 // Renew mints a successor token for an authenticated grant.
 func (s *Service) Renew(ctx context.Context, grant Grant) (Token, error) {
-	token, err := s.Mint(ctx, grant.NodeID, grant.MediaID)
+	token, err := s.mint(ctx, grant.NodeID, grant.MediaID, grant.Generation)
 	if errors.Is(err, ErrForbidden) {
 		return Token{}, ErrUnauthorized
 	}

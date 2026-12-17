@@ -39,9 +39,8 @@ func (s *service) cable(ctx context.Context, p principal, args fields, e *event,
 	err := s.store.MCPTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		// Lock the resolved node before checking both the generation and the rate
 		// window. Never pick the first of multiple case-insensitive name matches.
-		rows, err := tx.QueryContext(ctx, `SELECT n.id::text,n.name,n.desired_generation,coalesce(a.media_id=$2,false)
- FROM nodes n LEFT JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
- WHERE n.credential_state='active' AND (n.id::text=lower($1) OR lower(n.name)=lower($1)) ORDER BY n.id LIMIT 2 FOR UPDATE OF n`, strings.TrimSpace(text(args["node"])), media)
+		rows, err := tx.QueryContext(ctx, `SELECT id::text,name,desired_generation FROM nodes
+ WHERE credential_state='active' AND (id::text=lower($1) OR lower(name)=lower($1)) ORDER BY id LIMIT 2 FOR UPDATE`, strings.TrimSpace(text(args["node"])))
 		if err != nil {
 			return err
 		}
@@ -50,7 +49,7 @@ func (s *service) cable(ctx context.Context, p principal, args fields, e *event,
 			if target.NodeID != "" {
 				return conflict
 			}
-			if err := rows.Scan(&target.NodeID, &name, &target.Generation, &assigned); err != nil {
+			if err := rows.Scan(&target.NodeID, &name, &target.Generation); err != nil {
 				return err
 			}
 		}
@@ -59,6 +58,11 @@ func (s *service) cable(ctx context.Context, p principal, args fields, e *event,
 		}
 		if target.NodeID == "" {
 			return notFound
+		}
+		// READ COMMITTED takes a new snapshot here, after a competing tune
+		// releases the node lock. Its assignment may not have existed above.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM assignments WHERE node_id=$1 AND desired_generation=$2 AND media_id=$3)`, target.NodeID, target.Generation, media).Scan(&assigned); err != nil {
+			return err
 		}
 		if !tune {
 			return nil
@@ -105,7 +109,7 @@ func (s *service) cable(ctx context.Context, p principal, args fields, e *event,
 			r = remote.Report{State: "error"}
 		}
 	}
-	r.Ack, r.Rejected = "", false
+	r.Ack, r.AckChannelID, r.Rejected = "", "", false
 	return json.Marshal(struct {
 		remote.Report
 		Node      string `json:"node"`

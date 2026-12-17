@@ -2012,6 +2012,8 @@ export interface components {
         };
         TuningCommand: {
             id: string;
+            /** Format: date-time */
+            expiresAt: string;
             key: string;
             channelId?: string;
         };
@@ -2019,6 +2021,8 @@ export interface components {
             /** @enum {string} */
             state: "guide" | "opening" | "playing" | "error";
             ack?: string;
+            /** @description Channel resolved by this command before opening playback. */
+            ackChannelId?: string;
             rejected?: boolean;
             program?: string;
             channel?: {

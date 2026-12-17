@@ -55,6 +55,9 @@ func TestPostgresAppTokensFollowAssignmentAndAppAccess(t *testing.T) {
 		if _, err := db.ExecContext(ctx, `INSERT INTO assignments (id, node_id, desired_generation, release_id, release_digest, delivery_mode, created_by, media_id) VALUES ($1, $2, $3, $4, $5, 'stream', $6, $7)`, id, node, generation, releaseID, releaseDigest, actorID, sql.NullString{String: mediaID, Valid: mediaID != ""}); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := db.ExecContext(ctx, `UPDATE nodes SET desired_generation=$2 WHERE id=$1`, node, generation); err != nil {
+			t.Fatal(err)
+		}
 	}
 	assign(otherNodeID, 1, page.ID)
 	if _, err := service.Mint(ctx, otherNodeID, page.ID); !errors.Is(err, appaccess.ErrForbidden) {
@@ -99,6 +102,12 @@ func TestPostgresAppTokensFollowAssignmentAndAppAccess(t *testing.T) {
 		t.Fatalf("reassigned token error = %v", err)
 	}
 	assign(nodeID, 3, app.ID)
+	if _, err := service.Authenticate(ctx, token.Token); !errors.Is(err, appaccess.ErrUnauthorized) {
+		t.Fatalf("old app could tune after reassignment: %v", err)
+	}
+	if _, err := service.Renew(ctx, grant); !errors.Is(err, appaccess.ErrUnauthorized) {
+		t.Fatalf("renewal followed reassignment: %v", err)
+	}
 	token, err = service.Mint(ctx, nodeID, app.ID)
 	if err != nil {
 		t.Fatal(err)

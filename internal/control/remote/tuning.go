@@ -20,9 +20,10 @@ type Screen struct {
 }
 
 type Command struct {
-	ID        string `json:"id"`
-	Key       string `json:"key"`
-	ChannelID string `json:"channelId,omitempty"`
+	ID        string    `json:"id"`
+	ExpiresAt time.Time `json:"expiresAt"`
+	Key       string    `json:"key"`
+	ChannelID string    `json:"channelId,omitempty"`
 }
 
 type Channel struct {
@@ -32,15 +33,16 @@ type Channel struct {
 }
 
 type Report struct {
-	State    string   `json:"state"`
-	Channel  *Channel `json:"channel,omitempty"`
-	Program  string   `json:"program,omitempty"`
-	Ack      string   `json:"ack,omitempty"`
-	Rejected bool     `json:"rejected,omitempty"`
+	State        string   `json:"state"`
+	Channel      *Channel `json:"channel,omitempty"`
+	Program      string   `json:"program,omitempty"`
+	Ack          string   `json:"ack,omitempty"`
+	AckChannelID string   `json:"ackChannelId,omitempty"`
+	Rejected     bool     `json:"rejected,omitempty"`
 }
 
 func (r Report) Valid() bool {
-	if len(r.Ack) > 64 || len(r.Program) > 2048 || r.Rejected && r.Ack == "" {
+	if len(r.Ack) > 64 || len(r.AckChannelID) > 80 || len(r.Program) > 2048 || (r.Rejected || r.AckChannelID != "") && r.Ack == "" {
 		return false
 	}
 	switch r.State {
@@ -60,10 +62,11 @@ func (r Report) Valid() bool {
 
 type screen struct {
 	Screen
-	report                     Report
-	seen, legacyUntil, expires time.Time
-	command                    Command
-	changed                    chan struct{}
+	report            Report
+	seen, legacyUntil time.Time
+	command           Command
+	resolved          string
+	changed           chan struct{}
 }
 
 func (s *screen) notify() { close(s.changed); s.changed = make(chan struct{}) }
@@ -125,10 +128,20 @@ func (t *Tuning) Exchange(ctx context.Context, target Screen, report Report) (*C
 	if s == nil {
 		return nil, ErrStale
 	}
-	s.report, s.seen = report, time.Now()
 	if report.Ack != "" && report.Ack == s.command.ID {
-		s.expires = time.Time{}
+		s.command.ExpiresAt = time.Time{}
+		// A step resolves against the guide's selected or playing channel.
+		// Pin its first acknowledgement through the opening → playing transition.
+		if s.command.Key != "Guide" {
+			if s.resolved == "" {
+				s.resolved = report.AckChannelID
+			}
+			if report.Channel == nil || report.Channel.ID != s.resolved || report.AckChannelID != s.resolved {
+				report.Rejected = true
+			}
+		}
 	}
+	s.report, s.seen = report, time.Now()
 	s.notify()
 	timer := time.NewTimer(10 * time.Second)
 	defer timer.Stop()
@@ -136,7 +149,7 @@ func (t *Tuning) Exchange(ctx context.Context, target Screen, report Report) (*C
 		if t.screens[target.NodeID] != s {
 			return nil, ErrStale
 		}
-		if time.Now().Before(s.expires) {
+		if time.Now().Before(s.command.ExpiresAt) {
 			cmd := s.command
 			return &cmd, nil
 		}
@@ -167,7 +180,8 @@ func (t *Tuning) Tune(ctx context.Context, target Screen, cmd Command) Report {
 	if s.current().State == "unsupported" {
 		return Report{State: "unsupported"}
 	}
-	s.command, s.expires = cmd, time.Now().Add(45*time.Second)
+	cmd.ExpiresAt = time.Now().Add(45 * time.Second)
+	s.command, s.resolved = cmd, cmd.ChannelID
 	s.notify()
 	for {
 		if t.screens[target.NodeID] != s || s.command.ID != cmd.ID {
@@ -175,7 +189,7 @@ func (t *Tuning) Tune(ctx context.Context, target Screen, cmd Command) Report {
 		}
 		r := s.current()
 		if r.State == "unsupported" {
-			s.expires = time.Time{}
+			s.command.ExpiresAt = time.Time{}
 			return r
 		}
 		if r.Ack == cmd.ID && (r.State != "opening" || r.Rejected) {

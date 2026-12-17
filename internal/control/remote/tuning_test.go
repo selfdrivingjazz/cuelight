@@ -19,11 +19,11 @@ func TestTuning(t *testing.T) {
 		synctest.Wait()
 		for _, ack := range []string{"", "wrong"} {
 			got, err := tuner.Exchange(ctx, screen, Report{State: "guide", Ack: ack})
-			if err != nil || got == nil || *got != cmd {
+			if err != nil || got == nil || got.ID != cmd.ID || got.Key != cmd.Key || time.Until(got.ExpiresAt) != 45*time.Second {
 				t.Fatal(got, err)
 			}
 		}
-		report := Report{State: "opening", Channel: &Channel{ID: "1", Name: "one", Number: 1}, Ack: "one"}
+		report := Report{State: "opening", Channel: &Channel{ID: "1", Name: "one", Number: 1}, Ack: "one", AckChannelID: "1"}
 		go tuner.Exchange(ctx, screen, report)
 		synctest.Wait()
 		if len(result) != 0 {
@@ -33,6 +33,16 @@ func TestTuning(t *testing.T) {
 		go tuner.Exchange(ctx, screen, report)
 		if got := <-result; got.State != "playing" {
 			t.Fatal(got)
+		}
+		go func() { result <- tuner.Tune(ctx, screen, Command{ID: "two", Key: "ChannelDown"}) }()
+		synctest.Wait()
+		report.State, report.Ack = "opening", "two"
+		go tuner.Exchange(ctx, screen, report)
+		synctest.Wait()
+		report.State, report.Channel, report.AckChannelID = "playing", &Channel{ID: "3", Number: 3, Name: "three"}, "3"
+		go tuner.Exchange(ctx, screen, report)
+		if got := <-result; !got.Rejected {
+			t.Fatal("accepted an unrelated playing report", got)
 		}
 		if got, _ := tuner.Exchange(ctx, screen, guide); got != nil || tuner.Current(screen).Channel != nil {
 			t.Fatal("replayed or stale")

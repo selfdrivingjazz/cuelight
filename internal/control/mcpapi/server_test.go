@@ -416,6 +416,57 @@ func TestDelegatedWorkflows(t *testing.T) {
 		id, second := randomID(), randomID()
 		exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Bedroom','active',$1),($2,'Living','active',$2)`, id, second)
 		exec(`INSERT INTO media(id,kind,url,title,app_access,created_by,updated_by) VALUES($1,'web','https://example.com/guide','Cable',true,$2,$2)`, g.CableMediaID, actor)
+		t.Run("simultaneous cold tunes create one assignment", func(t *testing.T) {
+			cold := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Cold','active',$1)`, cold)
+			// Both statements must start before either can create its assignment.
+			lock, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lock.Rollback()
+			if _, err = lock.Exec(`SELECT FROM nodes WHERE id=$1 FOR UPDATE`, cold); err != nil {
+				t.Fatal(err)
+			}
+			tuning.LegacyPoll(remote.Screen{NodeID: cold, MediaID: g.CableMediaID, Generation: 1})
+			done := make(chan args, 2)
+			for _, viewer := range []string{"first", "second"} {
+				go func() {
+					done <- call(viewer, "cable_tune", args{"node": cold, "mediaId": g.CableMediaID, "key": "Guide"}, false)
+				}()
+			}
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				var waiting int
+				if err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting >= 2 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("both tunes did not reach node lock")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if err := lock.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				select {
+				case out := <-done:
+					if out["state"] != "unsupported" {
+						t.Fatal(out)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("tune failed to use first generation")
+				}
+			}
+			var n int
+			if err := db.QueryRow(`SELECT count(*) FROM assignments WHERE node_id=$1`, cold).Scan(&n); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+		})
 		request := args{"node": "bedroom", "mediaId": mediaID, "key": "ChannelNumber:66", "channelId": randomID()}
 		call("viewer", "cable_tune", request, true)
 		request["mediaId"] = g.CableMediaID
@@ -430,7 +481,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 				if err != nil || cmd == nil {
 					return
 				}
-				tuning.Exchange(t.Context(), target, remote.Report{State: "playing", Ack: cmd.ID, Channel: &remote.Channel{ID: cmd.ChannelID, Number: 66, Name: "TV"}})
+				tuning.Exchange(t.Context(), target, remote.Report{State: "playing", Ack: cmd.ID, AckChannelID: cmd.ChannelID, Channel: &remote.Channel{ID: cmd.ChannelID, Number: 66, Name: "TV"}})
 			}()
 			if out := call("viewer", "cable_tune", request, false); out["state"] != "playing" || out["confirmed"] != true {
 				t.Fatal(out)

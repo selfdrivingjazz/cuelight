@@ -27,7 +27,16 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 		if _, err := tx.ExecContext(txCtx, `DELETE FROM app_tokens WHERE expires_at <= $1`, now); err != nil {
 			return wrap("prune app tokens", err)
 		}
-		_, err := tx.ExecContext(txCtx, `INSERT INTO app_tokens (token_hash, node_id, media_id, created_at, expires_at) VALUES ($1, $2, $3, $4, $5)`, hash, grant.NodeID, grant.MediaID, now, grant.ExpiresAt)
+		// Resolve and bind in one statement. A renewal must not follow a new
+		// assignment even if the node has already switched back to the app.
+		var id string
+		err := tx.QueryRowContext(txCtx, `INSERT INTO app_tokens (token_hash,node_id,media_id,created_at,expires_at,assignment_id)
+			SELECT $1,n.id,a.media_id,$4,$5,a.id FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
+			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR n.desired_generation=$6) RETURNING assignment_id::text`,
+			hash, grant.NodeID, grant.MediaID, now, grant.ExpiresAt, grant.Generation).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return appaccess.ErrForbidden
+		}
 		return wrap("create app token", err)
 	})
 }
@@ -35,8 +44,9 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 func (s *Store) AppGrant(ctx context.Context, hash []byte, now time.Time) (appaccess.Grant, error) {
 	var grant appaccess.Grant
 	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at, n.desired_generation
+		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at, a.desired_generation
 		FROM app_tokens t JOIN nodes n ON n.id = t.node_id
+		JOIN assignments a ON a.id=t.assignment_id AND a.node_id=n.id AND a.desired_generation=n.desired_generation
 		WHERE t.token_hash = $1 AND t.expires_at > $2 AND `+nodeActiveClause("$2"), hash, now).Scan(&grant.NodeID, &grant.NodeName, &grant.MediaID, &grant.ExpiresAt, &grant.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return appaccess.Grant{}, appaccess.ErrUnauthorized

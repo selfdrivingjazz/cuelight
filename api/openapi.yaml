@@ -2916,9 +2916,10 @@ components:
     TuningCommand:
       type: object
       additionalProperties: false
-      required: [id, key]
+      required: [id, key, expiresAt]
       properties:
         id: {type: string}
+        expiresAt: {type: string, format: date-time}
         key: {type: string, pattern: '^(Guide|ChannelUp|ChannelDown|ChannelNumber:[1-9][0-9]{0,3})$'}
         channelId: {type: string}
     TuningReport:
@@ -2928,6 +2929,7 @@ components:
       properties:
         state: {type: string, enum: [guide, opening, playing, error]}
         ack: {type: string, maxLength: 64}
+        ackChannelId: {type: string, maxLength: 80, description: Channel resolved by this command before opening playback.}
         rejected: {type: boolean}
         program: {type: string, maxLength: 2048}
         channel:
