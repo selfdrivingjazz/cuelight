@@ -9,7 +9,7 @@ import { blendInto, parseComposition, parsePlacements } from "./composition-mode
 import { CompositionStage } from "./composition-stage";
 import type { NetworkTunnel } from "./tunnel";
 import { PointerGlow } from "./pointer-glow";
-import { mapRemoteEvent, parseInputBody, parseRemoteBody, remoteQrLayout, webURL, type InputAction, type Point } from "./remote-input";
+import { mapRemoteEvent, parseInputBody, parseRemoteBody, prepareAppLaunch, remoteQrLayout, webURL, type InputAction, type Point } from "./remote-input";
 
 type OutputKind = "bridge" | "web" | "composition";
 
@@ -483,11 +483,7 @@ export class RendererServer {
       try {
         if (remoteURL) this.output.qr = await this.loadOverlay(remoteURL);
         else this.overlay?.setVisible(false);
-        if (appContext) {
-          // Keep signed query fields intact. The app sees only the occupied
-          // rectangle, never the player's phone link.
-          target.search = target.search.replace(/([?&]cuelightScreenContext=)[^&]*/, `$1${encodeURIComponent(this.screenContext())}`);
-        }
+        if (appContext) prepareAppLaunch(target, this.screenContext());
         await view.webContents.loadURL(target.toString());
       } catch (error) {
         if (this.output?.id === id) {

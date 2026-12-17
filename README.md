@@ -456,6 +456,9 @@ the page with `#cuelight-token=<token>&cuelight-api=<encoded API base>` appended
 existing fragment. If minting fails the presentation fails. Tokens stop working when
 the node is reassigned, revoked, or unregistered; the page renews with
 `POST /api/v1/app/token:renew`.
+The desktop player adds a public `cuelightLaunch` query parameter on each app
+launch so reassigning the same page reloads it with the new grant. Ignore this
+parameter when routing requests. The grant stays in the fragment.
 
 The page calls the `/api/v1/app/*` endpoints with `Authorization: Bearer
 <token>` (CORS `*`, no cookies): `app/context`, `app/media` (+ `/{id}`, `/content`,

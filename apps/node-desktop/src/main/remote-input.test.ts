@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mapRemoteEvent, maxInputEvents, parseInputBody, parseRemoteBody, remoteQrLayout, webURL } from "./remote-input";
+import { mapRemoteEvent, maxInputEvents, parseInputBody, parseRemoteBody, prepareAppLaunch, remoteQrLayout, webURL } from "./remote-input";
 
 const size = { width: 1921, height: 1081 };
 
@@ -63,6 +63,23 @@ test("web targets must be absolute HTTP(S) without credentials", () => {
   expect(webURL("http://user:pw@example.com")).toBeUndefined();
   expect(webURL("file:///etc/passwd")).toBeUndefined();
   expect(webURL("/relative")).toBeUndefined();
+});
+
+test("fragment-only app replacements navigate to new documents without exposing grants", () => {
+  const context = JSON.stringify({ remoteQr: remoteQrLayout(1280, 720) });
+  const documents = new Set<string>();
+  for (const token of ["first-grant", "second-grant", "second-grant"]) {
+    const fragment = `#view=grid&cuelight-token=${token}%2B&cuelight-api=https%3A%2F%2Fcontrol.example`;
+    const target = new URL(`https://app.example/guide?sig=a%20b~&cuelightScreenContext=old${fragment}`);
+    prepareAppLaunch(target, context);
+    expect(target.hash).toBe(fragment);
+    expect(target.searchParams.get("cuelightScreenContext")).toBe(context);
+    target.hash = ""; // The app consumes the grant and removes it with replaceState.
+    expect(target.href).not.toContain(token);
+    expect(target.search).toContain("sig=a%20b~&");
+    expect(documents.has(target.href)).toBe(false);
+    documents.add(target.href);
+  }
 });
 
 test("the remote reserve scales with the shorter viewport axis, even on portrait displays", () => {

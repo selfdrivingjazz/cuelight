@@ -158,6 +158,15 @@ export function webURL(value: string): URL | undefined {
   }
 }
 
+/** Prepare an app navigation without re-encoding signed query fields or the grant fragment. */
+export function prepareAppLaunch(target: URL, screenContext: string): void {
+  // Chromium treats fragment-only changes as same-document navigations. Give
+  // each launch a public nonce, independent of the grant, so even an app that
+  // stripped its fragment gets a fresh document in the existing view.
+  target.search = target.search.replace(/([?&]cuelightScreenContext=)[^&]*/, `$1${encodeURIComponent(screenContext)}`)
+    + `&cuelightLaunch=${crypto.randomUUID()}`;
+}
+
 /**
  * Validates a `{url, showQr}` remote descriptor. Returns an error message, or
  * the QR target URL (undefined when no QR should be shown).
