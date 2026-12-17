@@ -1,6 +1,7 @@
 package localcas
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -23,16 +24,33 @@ type CachePlan struct {
 	Available    int64
 	PartialGrace time.Duration
 	Now          time.Time
+
+	// Prefetch names one speculative miss. Priorities are lower-is-better;
+	// absent speculative objects are stale. Count saved prefixes only once.
+	Prefetch      string
+	PrefetchLimit int64
+	Priorities    map[string]int
 }
 
-// PrepareCache reclaims expired partials and evicts oldest unpinned objects
-// first. The player serializes batches (including their subsequent Puts).
-// Don't race a live Put, even if its partial looks stale after a clock jump.
+type victim struct {
+	digest   string
+	size     int64
+	when     time.Time
+	priority int
+	partial  bool
+	spec     bool
+}
+
+// PrepareCache runs before the serialized player writer. Prune speculative
+// objects (including resumable partials) before ordinary unpinned objects.
+// A prefetch can never evict ordinary objects or higher/equal priority data.
 func (s *Store) PrepareCache(plan CachePlan) error {
 	if !s.writes.TryLock() {
 		return errors.New("cannot prune cache during a write")
 	}
 	defer s.writes.Unlock()
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
 	if plan.MaxBytes <= 0 || plan.Required < 0 || plan.Available < 0 || plan.PartialGrace < 0 {
 		return errors.New("invalid cache plan")
 	}
@@ -41,6 +59,10 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 			return err
 		}
 	}
+	priority, prefetch := plan.Priorities[plan.Prefetch]
+	if plan.Prefetch != "" && (!prefetch || ValidateDigest(plan.Prefetch) != nil || plan.Required > plan.PrefetchLimit) {
+		return ErrCacheFull
+	}
 	if plan.Required > plan.MaxBytes {
 		return fmt.Errorf("%w: need %d bytes, limit %d", ErrCacheFull, plan.Required, plan.MaxBytes)
 	}
@@ -48,13 +70,46 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 	if err != nil {
 		return err
 	}
-	type victim struct {
-		path string
-		size int64
-		when time.Time
+	entries, err := os.ReadDir(filepath.Join(s.root, ".prefetch"))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	staged := make(map[string]fs.FileInfo, len(entries))
+	for _, entry := range entries {
+		if ValidateDigest(entry.Name()) != nil || !entry.Type().IsRegular() {
+			return errors.New("invalid prefetch entry")
+		}
+		if staged[entry.Name()], err = entry.Info(); err != nil {
+			return err
+		}
 	}
 	var victims []victim
-	var evictable int64
+	var evictable, speculative int64
+	account := func(digest string, info fs.FileInfo, spec, partial bool) {
+		used += info.Size()
+		if spec {
+			speculative += info.Size()
+		}
+		if plan.Pinned[digest] || s.readers[digest] > 0 || digest == plan.Prefetch {
+			return
+		}
+		rank := -1 // ordinary files are last
+		if spec {
+			var active bool
+			if rank, active = plan.Priorities[digest]; !active {
+				rank = 1 << 30
+			}
+		}
+		if prefetch && rank <= priority {
+			return
+		}
+		when := s.usedAt[digest]
+		if when.IsZero() {
+			when = info.ModTime()
+		}
+		evictable += info.Size()
+		victims = append(victims, victim{digest, info.Size(), when, rank, partial, spec})
+	}
 	err = filepath.WalkDir(filepath.Join(s.root, "sha256"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
 			return err
@@ -68,29 +123,63 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 		if err != nil {
 			return err
 		}
-		used += info.Size()
-		if !plan.Pinned[digest] {
-			evictable += info.Size()
-			victims = append(victims, victim{path, info.Size(), info.ModTime()})
+		prefix, spec := staged[digest]
+		if spec {
+			delete(staged, digest)
+			if !os.SameFile(info, prefix) {
+				// A required Put superseded an interrupted prefetch.
+				if err := os.Remove(s.prefetchPath(digest)); err != nil {
+					return err
+				}
+				spec = false
+			}
 		}
+		account(digest, info, spec, false)
 		return nil
 	})
 	if err != nil {
 		return err
 	}
+	for digest, info := range staged {
+		// A required miss for this digest supersedes the speculative
+		// prefix. Do not charge the next batch for both copies.
+		if plan.Now.Sub(info.ModTime()) >= plan.PartialGrace || info.Size() == 0 || (!prefetch && plan.Pinned[digest] && plan.Required > 0) {
+			if err := os.Remove(s.prefetchPath(digest)); err != nil {
+				return err
+			}
+			reclaimed += info.Size()
+			continue
+		}
+		if digest == plan.Prefetch {
+			plan.Required -= min(info.Size(), plan.Required)
+		}
+		account(digest, info, true, true)
+	}
 	need := max(used-(plan.MaxBytes-plan.Required), max(0, plan.Required-plan.Available)-reclaimed)
+	if prefetch {
+		need = max(need, speculative-(plan.PrefetchLimit-plan.Required))
+	}
 	if need <= 0 {
 		return nil
 	}
 	if need > evictable {
 		return fmt.Errorf("%w: must reclaim %d bytes, only %d unpinned", ErrCacheFull, need, evictable)
 	}
-	// WalkDir supplies lexical order, which also breaks timestamp ties.
-	slices.SortStableFunc(victims, func(a, b victim) int { return a.when.Compare(b.when) })
+	slices.SortFunc(victims, func(a, b victim) int {
+		return cmp.Or(cmp.Compare(b.priority, a.priority), a.when.Compare(b.when), cmp.Compare(a.digest, b.digest))
+	})
 	for _, v := range victims {
-		if err := os.Remove(v.path); err != nil {
-			return err
+		if v.spec {
+			if err := os.Remove(s.prefetchPath(v.digest)); err != nil {
+				return err
+			}
 		}
+		if !v.partial {
+			if err := s.RemoveOrphan(v.digest); err != nil {
+				return err
+			}
+		}
+		delete(s.usedAt, v.digest)
 		need -= v.size
 		if need <= 0 {
 			break

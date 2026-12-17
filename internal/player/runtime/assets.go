@@ -1,0 +1,243 @@
+package runtime
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/selfdrivingjazz/cuelight/internal/appassets"
+	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/player/renderer"
+	"github.com/selfdrivingjazz/cuelight/internal/release"
+)
+
+type assetSource interface {
+	Controller
+	GetAppAssets(context.Context) (*appassets.Envelope, time.Time, error)
+}
+
+type assetJournal interface {
+	AcceptAppAssets(appassets.Envelope) error
+	WithdrawAppAssets() error
+}
+
+type assetBridge struct {
+	live                          atomic.Pointer[assetFeed]
+	hits, misses, served, fetched atomic.Int64
+	last                          [4]int64
+}
+
+// A feed is created only for an authenticated app launch. Its CAS writer
+// runs instead of the placement feed, never alongside it or reconciliation.
+type assetFeed struct {
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	done                  chan struct{}
+	source                assetSource
+	journal               assetJournal
+	cache                 *localcas.Store
+	capacity              Capacity
+	clock                 Clock
+	config                Config
+	bridge                *assetBridge
+	generation            int64
+	digest, origin, token string
+	pins                  map[string]bool
+
+	mu               sync.Mutex
+	current          *appassets.Envelope
+	server, received time.Time
+	verified         map[string]os.FileInfo
+	grants           map[string]assetGrant
+}
+
+func opaqueToken() string {
+	var b [32]byte
+	rand.Read(b[:])
+	return base64.RawURLEncoding.EncodeToString(b[:])
+}
+
+func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignment, c renderer.Candidate) *renderer.AppAssetBridge {
+	if c.Kind != release.PresentationWeb || !c.AppAccess || assignment.NodeID != r.config.NodeID || !r.config.Capabilities.ClockReliable {
+		return nil
+	}
+	origin, err := appassets.Origin(c.WebURL)
+	source, ok := r.deps.Controller.(assetSource)
+	cache, disk := r.deps.CAS.(*localcas.Store)
+	journal, durable := r.deps.Journal.(assetJournal)
+	if err != nil || !ok || !disk || !durable || !isLoopbackURL(r.config.AppAssetsURL) {
+		return nil
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	f := &assetFeed{
+		ctx: ctx, cancel: cancel, done: make(chan struct{}), source: source, journal: journal,
+		cache: cache, capacity: r.deps.Capacity, clock: r.deps.Clock, config: r.config, bridge: &r.assets,
+		generation: assignment.DesiredGeneration, digest: c.ReleaseDigest, origin: origin, token: opaqueToken(),
+		pins: make(map[string]bool), verified: make(map[string]os.FileInfo), grants: make(map[string]assetGrant),
+	}
+	// Until probation commits, the old renderer may still need every one
+	// of its files, including future schedule items and active overlays.
+	pinCandidate(f.pins, r.lkg)
+	for digest, expiry := range r.placementMedia {
+		if expiry.After(f.clock.Now()) {
+			f.pins[digest] = true
+		}
+	}
+	r.assets.live.Store(f)
+	go f.run()
+	return &renderer.AppAssetBridge{BaseURL: r.config.AppAssetsURL, Token: f.token}
+}
+
+func (r *Reconciler) stopAssets() {
+	if f := r.assets.live.Swap(nil); f != nil {
+		f.cancel()
+		<-f.done
+		r.lkg.LaunchAssets = nil
+	}
+}
+
+func accessDenied(err error) bool {
+	var status *client.StatusError
+	return errors.As(err, &status) && (status.StatusCode == http.StatusForbidden || status.StatusCode == http.StatusUnauthorized)
+}
+
+// The mTLS response Date establishes trusted time anew on every valid poll.
+// Advance it using elapsed monotonic time. Reject a bad RTC, clock steps and
+// suspend gaps instead of extending the window by rolling wall time back.
+const maxClockSkew = 30 * time.Second
+
+func (f *assetFeed) validLocked() bool {
+	if f.current == nil || f.ctx.Err() != nil {
+		return false
+	}
+	now := f.clock.Now()
+	elapsed := now.Sub(f.received)
+	trusted := f.server.Add(elapsed)
+	expires := f.current.Manifest.ExpiresAt
+	return elapsed >= 0 && now.UTC().Sub(trusted).Abs() <= maxClockSkew && trusted.Before(expires) && now.Before(expires)
+}
+
+func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
+	now := f.clock.Now()
+	m := e.Manifest
+	if m.Node != f.config.NodeID || m.CredentialEpoch != f.config.EventEpoch || m.Generation != f.generation || m.ReleaseDigest != f.digest || m.AppOrigin != f.origin ||
+		now.UTC().Sub(server).Abs() > maxClockSkew || !now.Before(m.ExpiresAt) || appassets.Verify(*e, f.config.PublisherKeyID, f.config.PublisherPublicKey, server) != nil {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.current != nil && f.current.Signature == e.Signature {
+		if !f.validLocked() && server.After(f.server) {
+			// A fresh authenticated response can restore time after suspend.
+			f.received, f.server = now, server
+		}
+		return f.validLocked()
+	}
+	if f.ctx.Err() != nil || f.journal.AcceptAppAssets(*e) != nil {
+		return false
+	}
+	f.current, f.server, f.received = e, server, now
+	for path, g := range f.grants {
+		if !f.allowedLocked(g.asset) {
+			delete(f.grants, path)
+		}
+	}
+	for digest := range f.verified {
+		if !containsDigest(m.Assets, digest) {
+			delete(f.verified, digest)
+		}
+	}
+	return true
+}
+
+func containsDigest(assets []appassets.Asset, digest string) bool {
+	for _, a := range assets {
+		if a.SHA256 == digest {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *assetFeed) withdraw() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.current = nil
+	clear(f.grants)
+	clear(f.verified)
+	_ = f.journal.WithdrawAppAssets()
+}
+
+// Poll independently of downloads so withdrawal and priority changes take
+// effect even during a long transfer. Join the old writer before admission.
+func (f *assetFeed) run() {
+	defer close(f.done)
+	ticker := time.NewTicker(10 * time.Second)
+	defer ticker.Stop()
+	var cancel context.CancelFunc
+	var done chan error
+	stop := func() {
+		if done != nil {
+			cancel()
+			<-done
+			done = nil
+		}
+	}
+	defer stop()
+	var signature string
+	withdrawn := false
+	for f.ctx.Err() == nil {
+		e, server, err := f.source.GetAppAssets(f.ctx)
+		if accessDenied(err) || err == nil && e == nil {
+			if !withdrawn {
+				f.withdraw()
+				withdrawn = true
+			}
+			stop()
+		} else if err == nil && f.accept(e, server) && (done == nil || signature != e.Signature) {
+			withdrawn = false
+			stop()
+			signature = e.Signature
+			var ctx context.Context
+			ctx, cancel = context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
+			done = make(chan error, 1)
+			go func() { done <- f.prefetch(ctx, e.Manifest) }()
+		}
+		select {
+		case <-f.ctx.Done():
+			return
+		case err := <-done:
+			cancel()
+			done = nil
+			if accessDenied(err) {
+				f.withdraw()
+			}
+			select {
+			case <-f.ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		case <-ticker.C:
+		}
+	}
+}
+
+// Process-lifetime totals, reported once per changed heartbeat rather than
+// per range. Playback status is independent of speculative availability.
+func (r *Reconciler) reportAssets() {
+	b := &r.assets
+	totals := [4]int64{b.hits.Load(), b.misses.Load(), b.served.Load(), b.fetched.Load()}
+	if totals != b.last {
+		b.last = totals
+		r.event("app_assets_cache", r.snapshot.ObservedGeneration, map[string]any{
+			"hits": totals[0], "misses": totals[1], "bytesServed": totals[2], "bytesFetched": totals[3],
+		})
+	}
+}

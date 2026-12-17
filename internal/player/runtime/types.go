@@ -100,6 +100,7 @@ type Config struct {
 	ReconnectMaximum   time.Duration
 	PartialGrace       time.Duration
 	CacheMaxBytes      int64
+	AppAssetsURL       string
 	StreamTTL          time.Duration
 	MaxEvents          int
 	MaxEventBatch      int
@@ -125,7 +126,7 @@ type Hooks interface {
 	// successful assignment poll.
 	ControllerReachable(context.Context)
 	// AssignmentReceived sees each fresh assignment before reconciliation,
-	// including content-less assignments that only carry a software target.
+	// including software-only assignments and a zero value when unassigned.
 	AssignmentReceived(context.Context, playerclient.Assignment)
 	// DrainEvents returns node events to report with the next flush.
 	DrainEvents() []ExternalEvent
