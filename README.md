@@ -526,8 +526,10 @@ and the current screen's app token in `X-Cuelight-App-Token`. Send
 covered by both the grant and the active assignment are eligible. Control
 signs a short-lived list for that screen. Revoke and replace the grant to
 change its allowlist. Reassign the published app after granting access so
-the desktop player opens a new session. Disconnected screens cannot learn
-of revocation until they reconnect, but the list expires within six hours.
+the desktop player opens a new session. If the app is unavailable or the
+screen's clock differs from Control's by more than 30 seconds, the player
+waits and retries without a new assignment. Disconnected screens cannot
+learn of revocation until they reconnect, but the list expires within six hours.
 
 In the assigned desktop app's top frame, await
 `window.cuelightAssets?.resolveAsset(mediaId, sha256)` for each file. Use
