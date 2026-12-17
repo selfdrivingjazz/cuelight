@@ -342,6 +342,70 @@
       "media_write"
     ]
   },
+  "createAppAssetGrant": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Create app asset grant.",
+    "destructiveHint": false,
+    "effect": "credential",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "appMediaId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "appOrigin": {
+              "description": "Canonical origin of the published app URL.",
+              "type": "string"
+            },
+            "deploymentId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "mediaIds": {
+              "items": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "maxItems": 1024,
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "appMediaId",
+            "appOrigin",
+            "deploymentId",
+            "mediaIds"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "create_app_asset_grant",
+    "parameters": {},
+    "path": "/app-assets/grants",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
   "createAppToken": {
     "credentials": [
       "nodeMTLS"
@@ -2378,6 +2442,19 @@
     "role": "native",
     "scopes": []
   },
+  "getPlayerAppAssets": {
+    "credentials": [
+      "nodeMTLS"
+    ],
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "method": "GET",
+    "name": "get_player_app_assets",
+    "path": "/player/app-assets",
+    "readOnlyHint": true,
+    "role": "protocol"
+  },
   "getPlayerArtifact": {
     "credentials": [
       "nodeMTLS"
@@ -2955,6 +3032,29 @@
     "name": "list_admin_tokens",
     "parameters": {},
     "path": "/admin-tokens",
+    "readOnlyHint": true,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "listAppAssetGrants": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "List app asset grants.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_app_asset_grants",
+    "parameters": {},
+    "path": "/app-assets/grants",
     "readOnlyHint": true,
     "role": "native",
     "scopes": [
@@ -3821,6 +3921,20 @@
       "media_read"
     ]
   },
+  "nominateAppAssets": {
+    "credentials": [
+      "appAssetBackend",
+      "nominatingAppToken"
+    ],
+    "destructiveHint": true,
+    "effect": "publish",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "nominate_app_assets",
+    "path": "/app-assets/nominations",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "pollAppRemoteEvents": {
     "credentials": [
       "appToken"
@@ -4369,6 +4483,42 @@
       }
     },
     "path": "/admin-tokens/{tokenId}/revoke",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
+  "revokeAppAssetGrant": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Revoke app asset grant.",
+    "destructiveHint": true,
+    "effect": "credential",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "grantId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "grantId"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "revoke_app_asset_grant",
+    "parameters": {
+      "grantId": {
+        "in": "path",
+        "name": "grantId"
+      }
+    },
+    "path": "/app-assets/grants/{grantId}",
     "readOnlyHint": false,
     "role": "native",
     "scopes": [

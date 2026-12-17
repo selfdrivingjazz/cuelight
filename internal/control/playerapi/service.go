@@ -257,7 +257,15 @@ func (s *Service) requestArtifact(r *http.Request, digest string) (client.Artifa
 		if err != nil {
 			return client.ArtifactMetadata{}, err
 		}
-		return s.HeadArtifact(r.Context(), nodeID, digest)
+		metadata, err := s.HeadArtifact(r.Context(), nodeID, digest)
+		if err == ErrForbidden && s.AppAsset != nil {
+			if ok, checkErr := s.AppAsset(r, digest); checkErr != nil {
+				return client.ArtifactMetadata{}, ErrUnauthorized
+			} else if ok {
+				return s.artifactMetadata(r.Context(), digest)
+			}
+		}
+		return metadata, err
 	}
 	if err := canonical.ValidateDigest(digest); err != nil {
 		return client.ArtifactMetadata{}, ErrNotFound

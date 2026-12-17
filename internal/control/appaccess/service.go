@@ -40,6 +40,7 @@ type Token struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	APIURL    string    `json:"apiUrl"`
+	AppAssets bool      `json:"appAssets,omitempty"`
 }
 
 type Repository interface {
@@ -54,6 +55,8 @@ type Repository interface {
 
 type Service struct {
 	Repository Repository
+	// AssetLaunch is only configured on native player token issuance.
+	AssetLaunch func(context.Context, []byte) (bool, error)
 	// APIURL is the public API base (https://<control>/api/v1) handed to
 	// pages; empty lets handlers derive it from the request.
 	APIURL string
@@ -92,20 +95,27 @@ func (s *Service) mint(ctx context.Context, nodeID, mediaID string, generation i
 	if random == nil {
 		random = rand.Reader
 	}
-	raw := make([]byte, 32)
-	if _, err := io.ReadFull(random, raw); err != nil {
+	token, err := newToken(random)
+	if err != nil {
 		return Token{}, err
 	}
-	token := base64.RawURLEncoding.EncodeToString(raw)
 	ttl := s.TTL
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
 	grant := Grant{NodeID: nodeID, MediaID: mediaID, Generation: generation, ExpiresAt: now.Add(ttl)}
-	if err := s.Repository.CreateAppToken(ctx, hashToken(token), grant, now); err != nil {
+	hash := hashToken(token)
+	if err := s.Repository.CreateAppToken(ctx, hash, grant, now); err != nil {
 		return Token{}, err
 	}
-	return Token{Token: token, ExpiresAt: grant.ExpiresAt, APIURL: s.APIURL}, nil
+	issued := Token{Token: token, ExpiresAt: grant.ExpiresAt, APIURL: s.APIURL}
+	if s.AssetLaunch != nil {
+		issued.AppAssets, err = s.AssetLaunch(ctx, hash)
+		if err != nil {
+			return Token{}, err
+		}
+	}
+	return issued, nil
 }
 
 // Authenticate resolves a bearer token to its grant. A token stops working
@@ -138,6 +148,14 @@ func (s *Service) Renew(ctx context.Context, grant Grant) (Token, error) {
 		return Token{}, ErrUnauthorized
 	}
 	return token, err
+}
+
+func newToken(random io.Reader) (string, error) {
+	var raw [32]byte
+	if _, err := io.ReadFull(random, raw[:]); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw[:]), nil
 }
 
 func hashToken(token string) []byte {

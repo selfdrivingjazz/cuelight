@@ -247,7 +247,17 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		}
 		return node, nil
 	}
-	api.Handle("/player/app-tokens", appaccess.NewPlayerHandler(appService, nativeIdentity))
+	assetStore := store.AppAssets{Store: repository, KeyID: publisherID, Publisher: publisher, ProtocolVersion: config.ProtocolVersion}
+	assets := appaccess.AssetHandler{Repository: assetStore, Native: nativeIdentity}
+	api.Handle("POST /app-assets/grants", operatorDependencies.MiddlewareForScope(operatorapi.ScopeSecurityAdmin, http.HandlerFunc(assets.Create)))
+	api.Handle("GET /app-assets/grants", operatorDependencies.MiddlewareForScope(operatorapi.ScopeSecurityAdmin, http.HandlerFunc(assets.List)))
+	api.Handle("DELETE /app-assets/grants/{grantId}", operatorDependencies.MiddlewareForScope(operatorapi.ScopeSecurityAdmin, http.HandlerFunc(assets.Revoke)))
+	api.HandleFunc("POST /app-assets/nominations", assets.Nominate)
+	api.HandleFunc("GET /player/app-assets", assets.Poll)
+	playerService.AppAsset = assets.Authorize
+	nativeApps := *appService
+	nativeApps.AssetLaunch = assetStore.AssetLaunch
+	api.Handle("/player/app-tokens", appaccess.NewPlayerHandler(&nativeApps, nativeIdentity))
 	api.Handle("POST /player/signals:exchange", appaccess.PlayerSignals(repository, nativeIdentity))
 	api.Handle("/media", operatorDependencies.Middleware(authoredMediaHandler))
 	playerScreenshotHandler := preview.NewPlayerHandler(previewService, func(r *http.Request) (string, error) { return protocol.NodeIdentity(r, nil) })
@@ -270,6 +280,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	api.Handle("/software/", softwareOperator)
 	browserNodes := &webnode.Service{Repository: repository, Config: webnode.Config{PairBaseURL: config.PublicURL}, NewID: newUUID}
 	browserPlayerService := *playerService
+	browserPlayerService.AppAsset = nil
 	browserPlayerService.Identity = browserNodes.Identity
 	browserPlayerService.BrowserArtifact = browserNodes.AdmitArtifact
 	browserPlayer := http.NewServeMux()

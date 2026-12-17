@@ -69,7 +69,7 @@ func (e entry) review(id string) string {
 		switch id {
 		case "getScreenshotContent":
 			return "Private pixels can include phone links or QR credentials"
-		case "getOperatorMe", "listPlacementTokens", "listAdminTokens":
+		case "getOperatorMe", "listPlacementTokens", "listAdminTokens", "listAppAssetGrants":
 			return "Native identity or grant inventory"
 		}
 		return map[string]string{"credential": "Credential, pairing or revocation authority", "host": "Host files, browser or outbound feed", "fleet": "Changes a fleet-wide activation template", "publish": "Signs or imports a release", "replace": "Unversioned poster replacement", "rollout": "Changes fleet state or update targets"}[e.Effect]
