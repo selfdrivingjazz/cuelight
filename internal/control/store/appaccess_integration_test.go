@@ -11,6 +11,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
+	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playlist"
 )
 
@@ -130,6 +131,96 @@ func TestPostgresAppTokensFollowAssignmentAndAppAccess(t *testing.T) {
 	fileMediaID := insertFileMedia(t, db, actorID)
 	if _, err := repository.UpdateMedia(ctx, media.Mutation{ActorID: actorID, IdempotencyKey: "file-app-access"}, fileMediaID, 1, media.MediaPatch{AppAccess: &enabled}); !errors.Is(err, media.ErrInvalidArgument) {
 		t.Fatalf("file media app access error = %v", err)
+	}
+}
+
+// Recovery leaves the same app and generation assigned. Hold its node update
+// open until a renewal authenticated by the old session reaches the insert.
+func TestPostgresAppRenewalAcrossRecovery(t *testing.T) {
+	repo, db, node, app, put := remoteGuide(t)
+	put("app-renewal-recovery-123", `{"mediaId":"`+app.ID+`","expectedGeneration":0}`)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	apps := appaccess.Service{Repository: repo}
+	issue := func() appaccess.Grant {
+		t.Helper()
+		token, err := apps.Mint(ctx, node, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		grant, err := apps.Authenticate(ctx, token.Token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return grant
+	}
+	old := issue()
+	done := make(chan error, 1)
+	err := repo.inTransaction(ctx, func(txCtx context.Context, tx *sql.Tx) error {
+		n, err := repo.Node(txCtx, node)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if _, err := repo.RevokeNodeCredentials(txCtx, node, now); err != nil {
+			return err
+		}
+		n.EventEpoch, err = repo.newUUID()
+		if err != nil {
+			return err
+		}
+		if err := repo.UpdateNode(txCtx, n); err != nil {
+			return err
+		}
+		if err := repo.CreateCredential(txCtx, pki.Credential{NodeID: node, Serial: "replacement", NotAfter: now.Add(time.Hour), CreatedAt: now}); err != nil {
+			return err
+		}
+		var blocker int
+		if err := tx.QueryRowContext(txCtx, `SELECT pg_backend_pid()`).Scan(&blocker); err != nil {
+			return err
+		}
+		go func() {
+			_, err := apps.Renew(ctx, old)
+			done <- err
+		}()
+		for {
+			var blocked bool
+			if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))`, blocker).Scan(&blocked); err != nil {
+				return err
+			}
+			if blocked {
+				return nil
+			}
+			select {
+			case err := <-done:
+				return fmt.Errorf("renewal bypassed recovery lock: %v", err)
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; !errors.Is(err, appaccess.ErrUnauthorized) {
+		t.Fatal("renewed across recovery lock", err)
+	}
+	if _, err := apps.Renew(ctx, old); !errors.Is(err, appaccess.ErrUnauthorized) {
+		t.Fatal("renewed after recovery", err)
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM app_tokens WHERE node_id=$1`, node).Scan(&count); err != nil || count != 0 {
+		t.Fatal("stale successor committed", count, err)
+	}
+	fresh := issue()
+	token, err := apps.Renew(ctx, fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := apps.Authenticate(ctx, token.Token)
+	if err != nil || next.Generation != old.Generation || next.CredentialEpoch == old.CredentialEpoch || next.CredentialEpoch != fresh.CredentialEpoch {
+		t.Fatal("incorrect successor binding", next, err)
 	}
 }
 

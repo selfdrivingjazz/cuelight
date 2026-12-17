@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -339,12 +340,23 @@ func TestPostgresSignalRollbackKeepsTokenAndGeneration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	grant, err := apps.Authenticate(ctx, issued.Token)
-	if err != nil || grant.Generation != 1 {
-		t.Fatal(grant, err)
+	// Check the pre-epoch token on the downgraded schema, then authenticate
+	// it with the current service after the credential epoch is backfilled.
+	hash := sha256.Sum256([]byte(issued.Token))
+	var generation int64
+	err = db.QueryRowContext(ctx, `SELECT a.desired_generation FROM app_tokens t
+ JOIN nodes n ON n.id=t.node_id JOIN assignments a ON a.id=t.assignment_id
+ WHERE t.token_hash=$1 AND t.expires_at>now() AND a.node_id=n.id AND a.media_id=t.media_id
+ AND a.desired_generation=n.desired_generation AND `+nodeActiveClause("now()"), hash[:]).Scan(&generation)
+	if err != nil || generation != 1 {
+		t.Fatal(generation, err)
 	}
 	if err := persistence.ApplyMigrations(ctx, db, fs); err != nil {
 		t.Fatal(err)
+	}
+	grant, err := apps.Authenticate(ctx, issued.Token)
+	if err != nil || grant.Generation != generation || grant.CredentialEpoch != node {
+		t.Fatal(grant, err)
 	}
 	if out, err := repo.ProgramState(ctx, signals.Program{NodeID: node, Generation: 1}, "", 0, 0); err != nil || out.State != nil {
 		t.Fatal("replayed stale state after rollback", out, err)

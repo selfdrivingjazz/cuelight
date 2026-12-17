@@ -25,13 +25,14 @@ var (
 // DefaultTTL bounds an app token; pages renew well before expiry.
 const DefaultTTL = 24 * time.Hour
 
-// Grant is what an app token authorizes: one node showing one media item.
+// Grant binds an app token to one assignment and credential epoch.
 type Grant struct {
-	NodeID     string
-	NodeName   string
-	Generation int64
-	MediaID    string
-	ExpiresAt  time.Time
+	NodeID          string
+	NodeName        string
+	Generation      int64
+	CredentialEpoch string
+	MediaID         string
+	ExpiresAt       time.Time
 }
 
 // Token is a freshly minted bearer token; only its hash is stored. APIURL is
@@ -75,20 +76,19 @@ func (s *Service) now() time.Time {
 // Mint issues an app token for nodeID and mediaID. It is refused unless the
 // node's current assignment targets that app-access media item.
 func (s *Service) Mint(ctx context.Context, nodeID, mediaID string) (Token, error) {
-	return s.mint(ctx, nodeID, mediaID, 0)
+	return s.mint(ctx, Grant{NodeID: strings.TrimSpace(nodeID), MediaID: strings.TrimSpace(mediaID)})
 }
 
-func (s *Service) mint(ctx context.Context, nodeID, mediaID string, generation int64) (Token, error) {
-	nodeID, mediaID = strings.TrimSpace(nodeID), strings.TrimSpace(mediaID)
-	if nodeID == "" || mediaID == "" {
+func (s *Service) mint(ctx context.Context, grant Grant) (Token, error) {
+	if grant.NodeID == "" || grant.MediaID == "" {
 		return Token{}, ErrInvalid
 	}
 	now := s.now()
-	assigned, err := s.Repository.NodeAppMedia(ctx, nodeID, now)
+	assigned, err := s.Repository.NodeAppMedia(ctx, grant.NodeID, now)
 	if err != nil {
 		return Token{}, err
 	}
-	if assigned == "" || assigned != mediaID {
+	if assigned == "" || assigned != grant.MediaID {
 		return Token{}, ErrForbidden
 	}
 	random := s.Random
@@ -103,7 +103,7 @@ func (s *Service) mint(ctx context.Context, nodeID, mediaID string, generation i
 	if ttl <= 0 {
 		ttl = DefaultTTL
 	}
-	grant := Grant{NodeID: nodeID, MediaID: mediaID, Generation: generation, ExpiresAt: now.Add(ttl)}
+	grant.ExpiresAt = now.Add(ttl)
 	hash := hashToken(token)
 	if err := s.Repository.CreateAppToken(ctx, hash, grant, now); err != nil {
 		return Token{}, err
@@ -143,7 +143,10 @@ func (s *Service) Authenticate(ctx context.Context, token string) (Grant, error)
 
 // Renew mints a successor token for an authenticated grant.
 func (s *Service) Renew(ctx context.Context, grant Grant) (Token, error) {
-	token, err := s.mint(ctx, grant.NodeID, grant.MediaID, grant.Generation)
+	if grant.Generation <= 0 || grant.CredentialEpoch == "" {
+		return Token{}, ErrUnauthorized
+	}
+	token, err := s.mint(ctx, grant)
 	if errors.Is(err, ErrForbidden) {
 		return Token{}, ErrUnauthorized
 	}
