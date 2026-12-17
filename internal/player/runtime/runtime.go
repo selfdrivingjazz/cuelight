@@ -902,7 +902,13 @@ func (r *Reconciler) flush(ctx context.Context) error {
 		remove++
 	}
 	r.events = r.events[remove:]
-	return r.deps.Journal.SetEventProgress(r.epoch, r.reportSeq, r.watermark)
+	if err := r.deps.Journal.SetEventProgress(r.epoch, r.reportSeq, r.watermark); err != nil {
+		return err
+	}
+	if listener, ok := r.deps.Hooks.(interface{ EventsAcknowledged([]playerclient.NodeEvent) }); ok && remove > 0 {
+		listener.EventsAcknowledged(batch[:remove])
+	}
+	return nil
 }
 
 func stableKey(epoch, kind string, sequence uint64) string {

@@ -36,7 +36,7 @@ type provisionedNode struct {
 	PublisherPublicKeyPath string `json:"publisherPublicKeyPath"`
 }
 
-func runProvision(ctx context.Context, args []string, lookup func(string) (string, bool), output io.Writer) error {
+func runProvision(ctx context.Context, args []string, lookup func(string) (string, bool), input io.Reader, output io.Writer) error {
 	flags := flag.NewFlagSet("cuelight-player provision", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	controlURL := flags.String("control-url", "", "controller API base URL")
@@ -45,15 +45,25 @@ func runProvision(ctx context.Context, args []string, lookup func(string) (strin
 	nodeName := flags.String("node-name", "", "node display name")
 	outputDirectory := flags.String("output", "", "private node state directory")
 	recoverNode := flags.Bool("recover", false, "use a recovery token")
+	stdin := flags.Bool("token-stdin", false, "read the enrollment token from standard input")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
 	if flags.NArg() != 0 || strings.TrimSpace(*controlURL) == "" || strings.TrimSpace(*outputDirectory) == "" || (*caFile != "" && *caSHA256 != "") {
-		return errors.New("usage: cuelight-player provision --control-url URL [--ca-file FILE | --ca-sha256 HEX] --output DIRECTORY [--node-name NAME] [--recover]")
+		return errors.New("usage: cuelight-player provision --control-url URL [--ca-file FILE | --ca-sha256 HEX] --output DIRECTORY [--node-name NAME] [--recover] [--token-stdin]")
 	}
-	token, ok := lookup(provisionTokenEnvironment)
-	if !ok || strings.TrimSpace(token) == "" {
-		return fmt.Errorf("%s is required", provisionTokenEnvironment)
+	var token string
+	if *stdin {
+		data, err := io.ReadAll(io.LimitReader(input, 4097))
+		token = strings.TrimSpace(string(data))
+		if err != nil || len(data) > 4096 || token == "" || strings.ContainsAny(token, "\r\n") {
+			return errors.New("expected one enrollment token on stdin")
+		}
+	} else {
+		token, _ = lookup(provisionTokenEnvironment)
+		if strings.TrimSpace(token) == "" {
+			return fmt.Errorf("%s is required", provisionTokenEnvironment)
+		}
 	}
 	var caPEM []byte
 	var err error

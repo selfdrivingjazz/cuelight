@@ -250,28 +250,76 @@ func TestKioskStagesOnlyNativeImageAndRemembersRollback(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, target.Version, "arm.deb")); !os.IsNotExist(err) {
 		t.Fatal("kiosk staged the interactive package")
 	}
-	data, err := os.ReadFile(filepath.Join(dir, RequestFileName))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var request struct {
-		Version string
-		Image   updates.Artifact
-	}
+	request, err := VerifyKioskRequest(dir, trusted, "arm64", "1.1.0")
 	image, _ := r.manifest.Find(updates.ComponentDesktop, "linux", "arm64", "appimage")
-	if json.Unmarshal(data, &request) != nil || request.Version != target.Version || request.Image != image {
-		t.Fatalf("wrong trial image: %s", data)
+	if err != nil || request.Version != target.Version || request.Image != image {
+		t.Fatalf("wrong trial image: %+v, %v", request, err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, ResultFileName), []byte(`{"version":"1.2.0","status":"failed","error":"trial exited"}`), 0o600); err != nil {
+	for _, tc := range []struct{ arch, running string }{
+		{"amd64", "1.1.0"}, {"arm64", "1.2.0"}, {"arm64", "1.3.0"},
+	} {
+		if _, err := VerifyKioskRequest(dir, trusted, tc.arch, tc.running); err == nil {
+			t.Fatalf("accepted wrong architecture or replay: %+v", tc)
+		}
+	}
+	pending := pendingPath(dir, target.Version)
+	if err := os.WriteFile(pending, []byte(`{"version":"1.2.0","status":"failed","error":"trial exited"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The first sidecar drains into the runtime queue, then reboots offline
+	// before the batch reaches control. The next instance must deliver it.
 	runManager(t, config, target, hasEvent(EventFailed))
 	restarted, err := NewManager(config)
 	if err != nil {
 		t.Fatal(err)
 	}
+	restarted.loadPendingFailures()
+	events := restarted.DrainEvents()
+	if len(events) != 1 || events[0].Type != EventFailed || events[0].Data["error"] != "trial exited" {
+		t.Fatalf("offline reboot lost rollback report: %+v", events)
+	}
 	if err := restarted.process(context.Background(), *target); err != errAlreadyFailed {
-		t.Fatalf("retried failed kiosk update after restart: %v", err)
+		t.Fatalf("retried while failure was still pending: %v", err)
+	}
+	restarted.EventsAcknowledged([]playerclient.NodeEvent{{Type: EventStaged, Data: events[0].Data}})
+	if _, err := os.Stat(pending); err != nil {
+		t.Fatal("unrelated acknowledgement discarded pending failure")
+	}
+	restarted.EventsAcknowledged([]playerclient.NodeEvent{{Type: events[0].Type, Data: events[0].Data}})
+	restarted.loadPendingFailures()
+	if events := restarted.DrainEvents(); len(events) != 0 {
+		t.Fatalf("redelivered acknowledged failure: %+v", events)
+	}
+	if err := restarted.process(context.Background(), *target); err != errAlreadyFailed {
+		t.Fatalf("retried after failure was acknowledged: %v", err)
+	}
+	if _, err := VerifyKioskRequest(dir, trusted, "arm64", "1.1.0"); err != errAlreadyFailed {
+		t.Fatalf("supervisor accepted replay of failed release: %v", err)
+	}
+}
+
+func TestKioskRefusesTamperedRequest(t *testing.T) {
+	key, trusted := testKeys(t)
+	r := newRelease(t, "1.2.0", key, map[string][]byte{"arm.AppImage": []byte("payload")}, func(string) updates.Artifact {
+		return updates.Artifact{Component: updates.ComponentDesktop, OS: "linux", Arch: "arm64", Format: "appimage"}
+	})
+	envelope, err := updates.ParseEnvelope(r.envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope.Manifest = bytes.Replace(envelope.Manifest, []byte("arm.AppImage"), []byte("other.AppImage"), 1)
+	tampered, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{tampered, []byte(`{"version":"1.2.0","image":{"name":"other.AppImage"}}`)} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, RequestFileName), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := VerifyKioskRequest(dir, trusted, "arm64", "1.1.0"); err == nil {
+			t.Fatal("accepted unsigned image selection")
+		}
 	}
 }
 

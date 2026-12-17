@@ -39,7 +39,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), terminationSignals()...)
 	defer stop()
 	if len(os.Args) >= 2 && os.Args[1] == "provision" {
-		if err := runProvision(ctx, os.Args[2:], os.LookupEnv, os.Stdout); err != nil {
+		if err := runProvision(ctx, os.Args[2:], os.LookupEnv, os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

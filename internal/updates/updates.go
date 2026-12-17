@@ -193,6 +193,9 @@ func (e Envelope) Verify(trusted map[string]ed25519.PublicKey) (Manifest, error)
 	if err := decoder.Decode(&manifest); err != nil {
 		return Manifest{}, fmt.Errorf("decode release manifest: %w", err)
 	}
+	if len(bytes.TrimSpace(e.Manifest[decoder.InputOffset():])) != 0 {
+		return Manifest{}, errors.New("trailing data after release manifest")
+	}
 	if err := manifest.Validate(); err != nil {
 		return Manifest{}, err
 	}
@@ -206,6 +209,9 @@ func ParseEnvelope(document []byte) (Envelope, error) {
 	var envelope Envelope
 	if err := decoder.Decode(&envelope); err != nil {
 		return Envelope{}, fmt.Errorf("decode release envelope: %w", err)
+	}
+	if len(bytes.TrimSpace(document[decoder.InputOffset():])) != 0 {
+		return Envelope{}, errors.New("trailing data after release envelope")
 	}
 	return envelope, nil
 }

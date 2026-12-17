@@ -148,12 +148,9 @@ arch=arm64
 stage=$(mktemp -d)
 gh release download "v$version" -D "$stage" -p cuelight-release.json
 manifest="$stage/cuelight-release.json"
-go run ./cmd/cuelight-release verify --manifest "$manifest"
-read -r image digest < <(jq -r .manifest "$manifest" | base64 -d |
-  jq -er --arg v "$version" --arg arch "$arch" '
-    select(.version==$v) | .artifacts[] |
-    select(.component=="desktop" and .os=="linux" and .arch==$arch and .format=="appimage") |
-    [.name,.sha256] | @tsv')
+selection=$(go run ./cmd/cuelight-release verify --manifest "$manifest" --linux-appimage "$arch")
+read -r image digest signed_version signed_arch <<< "$selection"
+[[ "$signed_version" == "$version" && "$signed_arch" == "$arch" ]] || exit 1
 gh release download "v$version" -D "$stage" -p "$image"
 printf '%s  %s\n' "$digest" "$stage/$image" | sha256sum -c -
 ssh "$screen" 'umask 077; mkdir -p ~/cuelight-install'
@@ -171,10 +168,8 @@ AppImage digest again, enrolls via the bundled player and prints the new node ID
 ```bash
 printf -v install '%q ' python3 kiosk.py install "$image" --sha256 "$digest" \
   --name "$name" --control-url "$control" --ca-file control.pem --web-ca-file web.pem
-(read -rs -p 'One-use enrollment token: ' token; printf '%s\n' "$token") |
-  ssh "$screen" "cd cuelight-install &&
-    read -r CUELIGHT_PLAYER_PROVISION_TOKEN && export CUELIGHT_PLAYER_PROVISION_TOKEN &&
-    $install"
+systemd-ask-password 'One-use enrollment token:' |
+  ssh -T "$screen" "cd cuelight-install && $install"
 ```
 
 Assign the new ID a Cable **app access** media item with delivery **Stream**.
@@ -207,7 +202,8 @@ and service. Keep identities separate; retire the abandoned row in control.
 manifest, architecture-specific Linux feed and AppImage. The user service
 extracts the inactive slot without elevation. A trial gets 120 seconds from
 launch for control to accept a fresh report of healthy playback of the assigned
-release, or readiness if unassigned. A crash, interrupted trial or timeout
+release (including scheduled off-air time), or readiness if unassigned. The
+player checks that the assignment is still current. A crash, interrupted trial or timeout
 keeps the previous slot active. The restored player reports `software.update.failed`
 and remembers the failed version across reboots. Check **Software** and the
 journal; ship a newer fix rather than repeatedly targeting that version. A

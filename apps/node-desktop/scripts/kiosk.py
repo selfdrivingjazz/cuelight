@@ -23,7 +23,6 @@ REQUEST = UPDATES / 'request.json'
 TRIAL = UPDATES / 'trial.json'
 HEALTH = UPDATES / 'health.json'
 CONFIG = Path.home() / '.config'
-TOKEN = 'CUELIGHT_PLAYER_PROVISION_TOKEN'
 SERVICE = 'cuelight-desktop.service'
 UNIT = '''[Unit]
 Description=Cuelight screen
@@ -75,10 +74,13 @@ def extract(image, digest, slot):
             raise ValueError('Expected a 64-bit Type 2 AppImage')
         table, = struct.unpack_from('<Q', header, 40)
         size, count = struct.unpack_from('<HH', header, 58)
-    if slot.exists():
-        shutil.rmtree(slot)
-    subprocess.run(['unsquashfs', '-no-progress', '-offset', str(table + size * count),
-                    '-d', slot, image], check=True, timeout=180, stdout=subprocess.DEVNULL)
+        if slot.exists():
+            shutil.rmtree(slot)
+        # Extract from the same open inode that passed the checksum.
+        fd = stream.fileno()
+        subprocess.run(['unsquashfs', '-strict-errors', '-no-progress', '-offset', str(table + size * count),
+                        '-d', slot, f'/proc/self/fd/{fd}'], pass_fds=(fd,), check=True, timeout=180,
+                       stdout=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
     for name in ('cuelight', 'resources/bin/cuelight-player', 'resources/kiosk.py'):
         if not (slot / name).is_file():
             raise ValueError(f'AppImage is missing {name}')
@@ -87,7 +89,9 @@ def extract(image, digest, slot):
 
 
 def install(args):
-    token = os.environ.pop(TOKEN, '')
+    token = sys.stdin.buffer.readline(4097)
+    if not token.strip() or len(token) > 4096:
+        raise SystemExit('Supply a one-use enrollment token on stdin.')
     origin = args.control_url.rstrip('/')
     url = urlsplit(origin)
     if url.scheme != 'https' or not url.hostname or url.username is not None or url.path or url.query or url.fragment:
@@ -95,12 +99,10 @@ def install(args):
     identity = NETWORK / 'identity'
     if CURRENT.exists() or (identity / 'node.json').exists():
         raise SystemExit('This account already has a kiosk identity. Use a software rollout to update it.')
-    if not token:
-        raise SystemExit(f'Set {TOKEN} for enrollment.')
     ROOT.mkdir(parents=True, exist_ok=True)
     slot = ROOT / 'a'
     extract(args.image, args.sha256, slot)
-    command = [slot / 'resources/bin/cuelight-player', 'provision', '--control-url', origin,
+    command = [slot / 'resources/bin/cuelight-player', 'provision', '--token-stdin', '--control-url', origin,
                '--node-name', args.name, '--output', identity]
     if args.ca_file:
         command.extend(['--ca-file', args.ca_file])
@@ -118,7 +120,7 @@ def install(args):
     replace(PROFILE / 'settings.json', json.dumps(dict(networks=[membership], fullScreen=True)))
     replace(CONFIG / 'systemd/user' / SERVICE, UNIT)
     subprocess.run(['systemctl', '--user', 'daemon-reload'], check=True)
-    node = json.loads(subprocess.check_output(command, env={**os.environ, TOKEN: token}))
+    node = json.loads(subprocess.check_output(command, input=token))
     activate(slot)
     print(node['nodeId'])
 
@@ -144,39 +146,81 @@ def enable():
         path.chmod(mode)
 
 
-def failed(version, reason):
+def inactive():
+    return ROOT / ('b' if CURRENT.readlink().name == 'a' else 'a')
+
+
+def failed(trial, reason):
+    version = trial['version']
     print(f'Rolling back {version}: {reason}', file=sys.stderr)
-    result = dict(version=version, status='failed', error=reason, at=datetime.now(timezone.utc).isoformat())
-    replace(UPDATES / 'result.json', json.dumps(result))
-    TRIAL.unlink()
+    # Only remove the inactive slot, never a path supplied by a request.
+    slot = inactive()
+    if slot.exists():
+        shutil.rmtree(slot)
+    # TRIAL is already a complete failure record, allocated before extraction.
+    # A more specific diagnostic is optional; rollback must work at ENOSPC.
+    try:
+        replace(TRIAL, json.dumps({**trial, 'error': reason}))
+    except OSError as error:
+        print(f'Keeping preallocated rollback record: {error}', file=sys.stderr)
+    TRIAL.replace(UPDATES / f'pending-{version}.json')
+
+
+def prepare_trial():
+    if TRIAL.exists():
+        trial = json.loads(TRIAL.read_text())
+        if CURRENT.readlink().name == trial['slot']:
+            TRIAL.unlink()
+        else:
+            failed(trial, trial['error'])
+    if not REQUEST.exists():
+        return None
+
+    # Ask the *installed* player to authenticate the staged vendor envelope.
+    # Never select the image, digest or version from unverified JSON.
+    verified = subprocess.check_output([CURRENT / 'resources/bin/cuelight-player',
+                                        'update', 'verify-kiosk', UPDATES], timeout=15)
+    return extract_trial(json.loads(verified))
+
+
+def extract_trial(request):
+    version, image = request['version'], request['image']
+    slot = inactive()
+    trial = dict(version=version, slot=slot.name, status='failed',
+                 error='Kiosk update interrupted before a healthy report',
+                 at=datetime.now(timezone.utc).isoformat())
+    replace(TRIAL, json.dumps(trial))
+    REQUEST.unlink()
+    HEALTH.unlink(missing_ok=True)
+    try:
+        extract(UPDATES / version / image['name'], image['sha256'], slot)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        failed(trial, f'Could not install kiosk update: {error}')
+        return None
+    return trial
 
 
 def run():
     os.environ.update(CUELIGHT_LINUX_KIOSK='1', HOME=str(ROOT), XDG_CONFIG_HOME=str(ROOT / '.config'),
                       XDG_CACHE_HOME=str(ROOT / '.cache'), XDG_DATA_HOME=str(ROOT / '.local/share'))
     args = ['--ozone-platform=wayland' if os.getenv('WAYLAND_DISPLAY') else '--ozone-platform=x11']
-    if TRIAL.exists():
-        # Power loss or service interruption during a trial. The last good
-        # slot stays current until after a fresh controller acknowledgement.
-        pending = json.loads(TRIAL.read_text())
-        if CURRENT.readlink().name == pending['slot']:
-            TRIAL.unlink()
-        else:
-            failed(pending['version'], 'Kiosk update interrupted before a healthy report')
-    if not REQUEST.exists():
+    try:
+        trial = prepare_trial()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Failure to authenticate or persist state must not become a restart loop.
+        print(f'Cannot prepare kiosk update: {error}', file=sys.stderr)
+        if REQUEST.is_file():
+            REQUEST.unlink(missing_ok=True)
+        trial = None
+    if trial is None:
         os.execv(CURRENT / 'cuelight', ['cuelight', *args])
 
-    request = json.loads(REQUEST.read_text())
-    version, image = request['version'], request['image']
-    slot = ROOT / ('b' if CURRENT.readlink().name == 'a' else 'a')
-    replace(REQUEST, json.dumps({**request, 'slot': slot.name}))
-    REQUEST.replace(TRIAL)
-    HEALTH.unlink(missing_ok=True)
+    version = trial['version']
+    slot = inactive()
     try:
-        extract(UPDATES / version / image['name'], image['sha256'], slot)
         child = subprocess.Popen([slot / 'cuelight', *args], env={**os.environ, 'CUELIGHT_KIOSK_HEALTH': str(HEALTH)})
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        failed(version, f'Could not install kiosk update: {error}')
+    except OSError as error:
+        failed(trial, f'Could not launch kiosk update: {error}')
         return 1
     deadline = time.monotonic() + 120
     while child.poll() is None and time.monotonic() < deadline:
@@ -191,7 +235,7 @@ def run():
         reason = 'No healthy playback or ready report accepted by control within 120 seconds'
     else:
         reason = f'Kiosk exited before a healthy report (exit {child.returncode})'
-    failed(version, reason)
+    failed(trial, reason)
     # systemd stops any remaining cgroup members before restarting current.
     return 1
 

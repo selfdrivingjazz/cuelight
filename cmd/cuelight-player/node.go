@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"os"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/player/renderer"
 	playerruntime "github.com/selfdrivingjazz/cuelight/internal/player/runtime"
 	"github.com/selfdrivingjazz/cuelight/internal/player/update"
+	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
 const outputPollInterval = 2 * time.Second
@@ -44,7 +46,7 @@ func (c *capabilityController) PutCapabilities(ctx context.Context, report playe
 // for the assigned release (or the screen is ready but still unassigned).
 func (c *capabilityController) Report(ctx context.Context, report playerclient.NodeReport, key string) (bool, error) {
 	accepted, err := c.Client.Report(ctx, report, key)
-	if accepted && c.trialHealth != "" && kioskReady(report) {
+	if accepted && c.trialHealth != "" && kioskReady(report) && c.assignmentCurrent(ctx, report) {
 		if err := update.WriteHealth(c.trialHealth, buildinfo.Version, time.Now()); err != nil {
 			log.Printf("write kiosk health marker: %v", err)
 		} else {
@@ -52,6 +54,24 @@ func (c *capabilityController) Report(ctx context.Context, report playerclient.N
 		}
 	}
 	return accepted, err
+}
+
+// Acceptance acknowledges a sequence, not its content generation. Read
+// without an ETag so even the first report after reassignment is checked.
+func (c *capabilityController) assignmentCurrent(ctx context.Context, report playerclient.NodeReport) bool {
+	current, err := c.Client.GetAssignment(ctx, "", 0)
+	if err != nil {
+		var status *playerclient.StatusError
+		return errors.As(err, &status) && status.StatusCode == 404 && report.ObservedGeneration == 0
+	}
+	a := current.Assignment
+	if current.NotModified || a.DesiredGeneration != report.ObservedGeneration {
+		return false
+	}
+	if report.ObservedGeneration == 0 {
+		return a.ReleaseID == "" && a.ReleaseDigest == ""
+	}
+	return report.HealthyReleaseDigest != nil && a.ReleaseDigest == *report.HealthyReleaseDigest
 }
 
 func kioskReady(report playerclient.NodeReport) bool {
@@ -67,9 +87,14 @@ func kioskReady(report playerclient.NodeReport) bool {
 		return true
 	}
 	current := report.CurrentContent
-	return current != nil && current.State == playerclient.ContentStatePlaying &&
-		report.HealthyReleaseDigest != nil && current.ReleaseDigest == *report.HealthyReleaseDigest &&
-		report.RenderingReleaseDigest != nil && current.ReleaseDigest == *report.RenderingReleaseDigest
+	if current == nil || current.ReleaseDigest == "" || report.HealthyReleaseDigest == nil ||
+		current.ReleaseDigest != *report.HealthyReleaseDigest || report.RenderingReleaseDigest == nil ||
+		current.ReleaseDigest != *report.RenderingReleaseDigest {
+		return false
+	}
+	return current.State == playerclient.ContentStatePlaying ||
+		(current.State == playerclient.ContentStateOffAir && current.PresentationKind == release.PresentationMediaSchedule &&
+			report.PresentationKind == release.PresentationMediaSchedule)
 }
 
 // setStandby records the output state and re-sends the last report on change.
@@ -165,6 +190,12 @@ func (h *nodeHooks) DrainEvents() []playerruntime.ExternalEvent {
 		return nil
 	}
 	return h.updates.DrainEvents()
+}
+
+func (h *nodeHooks) EventsAcknowledged(events []playerclient.NodeEvent) {
+	if h.updates != nil {
+		h.updates.EventsAcknowledged(events)
+	}
 }
 
 // announce tells the arbiter when the (generation, release) pair changes; a

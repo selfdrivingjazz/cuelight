@@ -3,6 +3,7 @@ package updates
 import (
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +45,28 @@ func TestSignedManifestVerifies(t *testing.T) {
 	}
 	if _, ok := manifest.Find(ComponentDesktop, "darwin", "arm64", "zip"); !ok {
 		t.Fatal("signed artifact missing after verification")
+	}
+}
+
+func TestNoTrailingReleaseData(t *testing.T) {
+	key, trusted := testKeys(t)
+	envelope, err := Sign(testManifest(), "test", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, extra := range []string{`\`, "\n{}", "\nnull"} {
+		if _, err := ParseEnvelope(append(doc, extra...)); err == nil {
+			t.Fatalf("accepted %q after signed envelope", extra)
+		}
+	}
+	envelope.Manifest = append(envelope.Manifest, "\n{}"...)
+	envelope.Signature = ed25519.Sign(key, signed(envelope.Manifest))
+	if _, err := envelope.Verify(trusted); err == nil {
+		t.Fatal("accepted second document in signed payload")
 	}
 }
 

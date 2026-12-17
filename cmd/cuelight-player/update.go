@@ -3,11 +3,13 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	"os"
 	"os/exec"
 	goruntime "runtime"
 	"strings"
@@ -20,9 +22,15 @@ import (
 
 const updateUsage = "usage: cuelight-player update apply [--opt-dir DIR] [--state-dir DIR] [--units UNIT,...] [--systemctl PATH] [--health-timeout DURATION]"
 
-// runUpdate implements `cuelight-player update apply`, run as root by
-// cuelight-updater.service when the player stages an appliance update.
 func runUpdate(ctx context.Context, args []string) error {
+	if len(args) == 2 && args[0] == "verify-kiosk" {
+		// Run from the active slot, never the untrusted extraction target.
+		request, err := update.VerifyKioskRequest(args[1], updates.TrustedKeys(), goruntime.GOARCH, buildinfo.Version)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(request)
+	}
 	if len(args) == 0 || args[0] != "apply" {
 		return errors.New(updateUsage)
 	}

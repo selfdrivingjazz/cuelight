@@ -9,6 +9,7 @@
 package main
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -40,7 +41,7 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 	case "manifest":
 		err = runManifest(args[1:], getenv, stdout, stderr)
 	case "verify":
-		err = runVerify(args[1:], stdout, stderr)
+		err = runVerify(args[1:], updates.TrustedKeys(), stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "cuelight-release: unknown command %q\n", args[0])
 		return 2
@@ -113,11 +114,12 @@ func runManifest(args []string, getenv func(string) string, stdout, stderr io.Wr
 	return nil
 }
 
-func runVerify(args []string, stdout, stderr io.Writer) error {
+func runVerify(args []string, trusted map[string]ed25519.PublicKey, stdout, stderr io.Writer) error {
 	flags := flag.NewFlagSet("verify", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	path := flags.String("manifest", "", "signed envelope path")
 	dir := flags.String("dir", "", "optional directory to check artifact sizes and digests")
+	arch := flags.String("linux-appimage", "", "print the verified AppImage name, SHA-256, version and architecture (amd64 or arm64)")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -129,7 +131,7 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	manifest, err := envelope.Verify(updates.TrustedKeys())
+	manifest, err := envelope.Verify(trusted)
 	if err != nil {
 		return err
 	}
@@ -143,6 +145,14 @@ func runVerify(args []string, stdout, stderr io.Writer) error {
 				return fmt.Errorf("%s does not match the signed manifest", artifact.Name)
 			}
 		}
+	}
+	if *arch != "" {
+		image, ok := manifest.Find(updates.ComponentDesktop, "linux", *arch, "appimage")
+		if !ok || (*arch != "amd64" && *arch != "arm64") || strings.ContainsAny(image.Name, " \t\r\n") {
+			return fmt.Errorf("no suitable signed Linux AppImage for %q", *arch)
+		}
+		_, err = fmt.Fprintf(stdout, "%s\t%s\t%s\t%s\n", image.Name, image.SHA256, manifest.Version, image.Arch)
+		return err
 	}
 	fmt.Fprintf(stdout, "verified %s %s (%s, key %s, %d artifacts)\n", manifest.Product, manifest.Version, manifest.Channel, envelope.KeyID, len(manifest.Artifacts))
 	return nil

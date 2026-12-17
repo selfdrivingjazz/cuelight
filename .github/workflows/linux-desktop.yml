@@ -13,6 +13,8 @@ on:
       - 'apps/node-desktop/**'
       - 'cmd/cuelight-player/**'
       - 'internal/player/update/**'
+      - 'cmd/cuelight-release/**'
+      - 'internal/updates/**'
 
 permissions:
   contents: read
@@ -41,6 +43,10 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm --filter @cuelight/node-desktop... install --frozen-lockfile
+      - name: Check authenticated installation, rollback and reconnect
+        run: |
+          go test -run 'Test(NoTrailingReleaseData|VerifiedLinuxInstallerSelection|Kiosk|Provision|ControllerReconnect)' \
+            ./internal/updates ./cmd/cuelight-release ./cmd/cuelight-player ./internal/player/{update,runtime}
       - run: node apps/node-desktop/scripts/build-sidecars.mjs --platform=linux --arch=${{ matrix.arch }}
       - run: pnpm --filter @cuelight/node-desktop build
       - name: Package and check the kiosk payload
@@ -58,6 +64,10 @@ jobs:
           import sys, kiosk
           kiosk.extract(Path(sys.argv[1]), sys.argv[2], Path("kiosk-check"))
           ' "$image" "$(sha256sum "$image" | cut -d" " -f1)"
+          tiny=$(mktemp -d)
+          sudo mount -t tmpfs -o "size=4m,uid=$(id -u),mode=700" tmpfs "$tiny"
+          trap 'sudo umount "$tiny"; rmdir "$tiny"' EXIT
+          HOME="$tiny" python3 -B ../scripts/test_kiosk.py "$image" kiosk-check
           cd kiosk-check
           test -x cuelight
           python3 resources/kiosk.py install --help

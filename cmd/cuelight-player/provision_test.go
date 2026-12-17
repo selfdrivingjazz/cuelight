@@ -83,7 +83,7 @@ func TestProvisionPinsControllerCAByDigest(t *testing.T) {
 
 	output := filepath.Join(t.TempDir(), "node")
 	var stdout strings.Builder
-	if err := runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-sha256", hex.EncodeToString(digest[:]), "--output", output}, provisionLookup, &stdout); err != nil {
+	if err := runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-sha256", hex.EncodeToString(digest[:]), "--output", output}, provisionLookup, nil, &stdout); err != nil {
 		t.Fatal(err)
 	}
 	var result provisionedNode
@@ -100,12 +100,29 @@ func TestProvisionPinsControllerCAByDigest(t *testing.T) {
 
 	mismatch := filepath.Join(t.TempDir(), "node")
 	digest[0] ^= 0xff
-	err = runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-sha256", hex.EncodeToString(digest[:]), "--output", mismatch}, provisionLookup, io.Discard)
+	err = runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-sha256", hex.EncodeToString(digest[:]), "--output", mismatch}, provisionLookup, nil, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "pinned CA") {
 		t.Fatalf("mismatched pin err = %v", err)
 	}
 	if _, statErr := os.Stat(filepath.Join(mismatch, "node.json")); !os.IsNotExist(statErr) {
 		t.Fatal("mismatched pin still provisioned a node")
+	}
+}
+
+func TestProvisionTokenFromPipeOnly(t *testing.T) {
+	var received playerclient.EnrollmentRequest
+	server := newEnrollmentServer(t, &received)
+	digest := sha256.Sum256(server.Certificate().Raw)
+	args := []string{"--token-stdin", "--control-url", server.URL, "--ca-sha256", hex.EncodeToString(digest[:]), "--output", t.TempDir()}
+	var stdout strings.Builder
+	if err := runProvision(context.Background(), args, provisionLookup, strings.NewReader(""), &stdout); err == nil {
+		t.Fatal("fell back to the environment on empty stdin")
+	}
+	if err := runProvision(context.Background(), args, nil, strings.NewReader("private-token\n"), &stdout); err != nil {
+		t.Fatal(err)
+	}
+	if received.Token != "private-token" || strings.Contains(stdout.String(), received.Token) {
+		t.Fatal("piped token missing from enrollment or exposed in stdout")
 	}
 }
 
@@ -120,7 +137,7 @@ func TestProvisionEnrollsNamedNodeAndWritesPrivateRuntimeIdentity(t *testing.T) 
 	}
 	outputDirectory := filepath.Join(root, "node")
 	var output strings.Builder
-	if err := runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-file", caPath, "--node-name", "MacBook Pro", "--output", outputDirectory}, provisionLookup, &output); err != nil {
+	if err := runProvision(context.Background(), []string{"--control-url", server.URL, "--ca-file", caPath, "--node-name", "MacBook Pro", "--output", outputDirectory}, provisionLookup, nil, &output); err != nil {
 		t.Fatal(err)
 	}
 	if received.Token != "one-time-token" || received.Name != "MacBook Pro" {

@@ -188,6 +188,9 @@ func (m *Manager) Run(ctx context.Context) error {
 	// Rollback may have just restarted this sidecar. Do not immediately
 	// reinstall the same broken build in an endless restart loop.
 	handled := m.collectApplyResult()
+	if m.config.Kiosk {
+		m.loadPendingFailures()
+	}
 	retry := time.NewTimer(time.Hour)
 	retry.Stop()
 	defer retry.Stop()
@@ -265,7 +268,11 @@ func (m *Manager) process(ctx context.Context, target playerclient.SoftwareTarge
 		}
 		return nil
 	}
-	if m.config.Method == MethodAppliance || m.config.Kiosk {
+	if m.config.Kiosk {
+		if err := checkKioskFailure(m.config.Dir, target.Version); err != nil {
+			return err
+		}
+	} else if m.config.Method == MethodAppliance {
 		if _, err := os.Stat(failedRecordPath(m.config.Dir, target.Version)); err == nil {
 			return errAlreadyFailed
 		}
@@ -291,7 +298,7 @@ func (m *Manager) process(ctx context.Context, target playerclient.SoftwareTarge
 	}
 	switch m.config.Method {
 	case MethodDesktop:
-		if err := m.stageDesktop(ctx, target, manifest, dir); err != nil {
+		if err := m.stageDesktop(ctx, target, manifest, document, dir); err != nil {
 			return err
 		}
 	case MethodAppliance:
@@ -305,7 +312,7 @@ func (m *Manager) process(ctx context.Context, target playerclient.SoftwareTarge
 	return nil
 }
 
-func (m *Manager) stageDesktop(ctx context.Context, target playerclient.SoftwareTarget, manifest updates.Manifest, dir string) error {
+func (m *Manager) stageDesktop(ctx context.Context, target playerclient.SoftwareTarget, manifest updates.Manifest, envelope []byte, dir string) error {
 	feed, err := FeedArtifact(manifest, m.config.OS, m.config.Arch)
 	if err != nil {
 		return &permanentError{err: err}
@@ -332,14 +339,9 @@ func (m *Manager) stageDesktop(ctx context.Context, target playerclient.Software
 		return err
 	}
 	if m.config.Kiosk {
-		request, err := json.Marshal(struct {
-			Version string           `json:"version"`
-			Image   updates.Artifact `json:"image"`
-		}{target.Version, files[0]})
-		if err != nil {
-			return err
-		}
-		if err := atomicWrite(filepath.Join(m.config.Dir, RequestFileName), request, 0o600); err != nil {
+		// The request itself is the vendor-signed document. There is no
+		// second, mutable source of the version, filename, or digest.
+		if err := atomicWrite(filepath.Join(m.config.Dir, RequestFileName), envelope, 0o600); err != nil {
 			return err
 		}
 	}
@@ -461,7 +463,7 @@ func (m *Manager) collectApplyResult() string {
 		_ = os.Remove(path)
 		return ""
 	}
-	if (m.config.Method == MethodDesktop && !m.config.Kiosk) || strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
+	if m.config.Method == MethodDesktop || strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
 		_ = os.Remove(path)
 	}
 	m.config.Logf("software update %s failed to apply: %s", result.Version, result.Error)
