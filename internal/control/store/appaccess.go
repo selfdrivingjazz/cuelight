@@ -36,8 +36,8 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 		// Resolve and bind in one statement. A renewal must not follow a new
 		// assignment even if the node has already switched back to the app.
 		var id string
-		err := tx.QueryRowContext(txCtx, `INSERT INTO app_tokens (token_hash,node_id,media_id,created_at,expires_at,assignment_id)
-			SELECT $1,n.id,a.media_id,$4,$5,a.id FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
+		err := tx.QueryRowContext(txCtx, `INSERT INTO app_tokens (token_hash,node_id,media_id,created_at,expires_at,assignment_id,event_epoch)
+			SELECT $1,n.id,a.media_id,$4,$5,a.id,n.event_epoch FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
 			JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
 			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR n.desired_generation=$6)
 			AND m.app_access AND `+signedAppSQL+` AND `+nodeActiveClause("$4")+` RETURNING assignment_id::text`,

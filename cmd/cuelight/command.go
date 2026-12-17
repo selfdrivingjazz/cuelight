@@ -123,6 +123,8 @@ func dispatch(ctx context.Context, remaining []string, options globalOptions, st
 		return runConfig(remaining[1:], options, streams)
 	case "token":
 		return runToken(ctx, remaining[1:], options, streams)
+	case "app-assets":
+		return runAppAssets(ctx, remaining[1:], options, streams)
 	case "enrollment-token", "enrollment":
 		return runEnrollment(ctx, remaining[1:], options, streams)
 	case "recovery-token", "recovery":
@@ -1611,7 +1613,7 @@ func usageError(stderr io.Writer, message string) int {
 func writeUsage(output io.Writer) {
 	fmt.Fprintln(output, "usage: cuelight [global flags] <command>")
 	fmt.Fprintln(output, "global flags: --output human|json|jsonl, --json, --config PATH, --server URL, --token TOKEN, --ca PATH, --allow-insecure-loopback")
-	fmt.Fprintln(output, "commands: login, config, token, enrollment-token, recovery-token, node, media, playlist, composition, placement, release, assignment, status, events, play, wait, fixture")
+	fmt.Fprintln(output, "commands: login, config, token, app-assets, enrollment-token, recovery-token, node, media, playlist, composition, placement, release, assignment, status, events, play, wait, fixture")
 	fmt.Fprintln(output, "help: cuelight <command> --help lists subcommands; cuelight <command> <subcommand> --help lists its flags")
 	fmt.Fprintln(output, "exit codes: 0 success, 2 usage, 3 config, 4 auth, 5 not found, 6 conflict, 7 API, 8 I/O, 9 timeout")
 }
@@ -1621,6 +1623,7 @@ var commandUsage = map[string][]string{
 	"login":            {"cuelight login --server URL [--token TOKEN] [--ca PATH]"},
 	"config":           {"cuelight config [show]"},
 	"token":            {"cuelight token list", "cuelight token revoke [--idempotency-key KEY] TOKEN_ID"},
+	"app-assets":       {"cuelight app-assets grant --app-media-id ID --app-origin ORIGIN --deployment-id ID --media-ids ID,ID", "cuelight app-assets list", "cuelight app-assets revoke GRANT_ID"},
 	"enrollment-token": {"cuelight enrollment-token create [--idempotency-key KEY]"},
 	"recovery-token":   {"cuelight recovery-token create [--idempotency-key KEY] NODE_ID"},
 	"node":             {"cuelight node list", "cuelight node show NODE_ID", "cuelight node preferences NODE_ID [--gallery on|off] [--ui-scale auto|compact|normal|large|extra-large]", "cuelight node remote-link NODE_ID"},

@@ -111,6 +111,8 @@ type Service struct {
 	// BrowserArtifact checks both identity and closure atomically for hosted
 	// players. Native players use mTLS and AuthorizeArtifact.
 	BrowserArtifact func(*http.Request, string) (bool, error)
+	// AppAsset grants additional native-only reads for a live app manifest.
+	AppAsset func(*http.Request, string) (bool, error)
 }
 
 func (s *Service) configured() error {

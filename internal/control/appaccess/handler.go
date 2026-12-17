@@ -46,6 +46,12 @@ func NewPlayerHandler(service *Service, identity Identity) http.Handler {
 			writeError(w, err)
 			return
 		}
+		// A slow request can span recovery at the same generation. Do not
+		// transfer the newly enrolled player's token to the old credential.
+		if current, err := identity(r); err != nil || current != nodeID {
+			writeError(w, ErrUnauthorized)
+			return
+		}
 		writeJSON(w, http.StatusCreated, withAPIURL(token, r))
 	})
 	return mux

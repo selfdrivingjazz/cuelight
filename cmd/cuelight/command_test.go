@@ -104,6 +104,40 @@ func TestSecretsPrintOnlyFromCreationCommands(t *testing.T) {
 	}
 }
 
+func TestAppAssetGrantCLI(t *testing.T) {
+	server := newAPIServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /app-assets/grants":
+			var scope operator.AppAssetScope
+			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || scope.AppMediaID != "web" || scope.AppOrigin != "https://app.example" || scope.DeploymentID != "deployment" || strings.Join(scope.MediaIDs, ",") != "video,audio" {
+				t.Error("wrong grant scope", scope, err)
+			}
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"id":"grant","deploymentId":"deployment","token":"once-only"}`)
+		case "GET /app-assets/grants":
+			fmt.Fprint(w, `{"items":[{"id":"grant","deploymentId":"deployment","appMediaId":"web","appOrigin":"https://app.example","mediaIds":["video","audio"],"token":"must-not-print"}]}`)
+		case "DELETE /app-assets/grants/grant":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	created := executeCLI(t, server, nil, "--json", "app-assets", "grant", "--app-media-id", "web", "--app-origin", "https://app.example", "--deployment-id", "deployment", "--media-ids", "video, audio")
+	if created.code != exitOK || !strings.Contains(created.stdout, "once-only") || strings.Contains(created.stderr, "once-only") {
+		t.Fatal("grant secret not returned once on stdout")
+	}
+	for _, mode := range []string{"human", "json", "jsonl"} {
+		list := executeCLI(t, server, nil, "--output", mode, "app-assets", "list")
+		if list.code != exitOK || !strings.Contains(list.stdout, "audio") || strings.Contains(list.stdout, "must-not-print") {
+			t.Fatal("unsafe or incomplete grant inventory", mode)
+		}
+	}
+	if revoked := executeCLI(t, server, nil, "app-assets", "revoke", "grant"); revoked.code != exitOK {
+		t.Fatal(revoked.stderr)
+	}
+}
+
 func TestLoginWritesPrivateConfigWithoutEchoingToken(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	defer server.Close()

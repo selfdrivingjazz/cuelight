@@ -117,6 +117,110 @@ paths:
                 $ref: "#/components/schemas/EnrollmentTokenCreated"
         default:
           $ref: "#/components/responses/Problem"
+  /app-assets/grants:
+    post:
+      tags: [operator]
+      operationId: createAppAssetGrant
+      security: [{operatorToken: []}]
+      x-required-scopes: [security_admin]
+      description: Pin one app-access web media URL and deployment to an explicit collection of ready files. Revoke the previous grant before replacing it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/AppAssetScope"}
+      responses:
+        "201":
+          description: Backend bearer token. Only its hash is stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, token, deploymentId]
+                properties:
+                  id: {$ref: "#/components/schemas/Id"}
+                  token: {type: string}
+                  deploymentId: {$ref: "#/components/schemas/Id"}
+        default: {$ref: "#/components/responses/Problem"}
+    get:
+      tags: [operator]
+      operationId: listAppAssetGrants
+      security: [{operatorToken: []}]
+      x-required-scopes: [security_admin]
+      responses:
+        "200":
+          description: Active scopes and grant IDs without bearer secrets.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, appMediaId, appOrigin, deploymentId, mediaIds]
+                      properties:
+                        id: {$ref: "#/components/schemas/Id"}
+                        appMediaId: {$ref: "#/components/schemas/Id"}
+                        appOrigin: {type: string}
+                        deploymentId: {$ref: "#/components/schemas/Id"}
+                        mediaIds: {type: array, items: {$ref: "#/components/schemas/Id"}}
+        default: {$ref: "#/components/responses/Problem"}
+  /app-assets/grants/{grantId}:
+    delete:
+      tags: [operator]
+      operationId: revokeAppAssetGrant
+      security: [{operatorToken: []}]
+      x-required-scopes: [security_admin]
+      parameters:
+        - {name: grantId, in: path, required: true, schema: {$ref: "#/components/schemas/Id"}}
+      responses:
+        "204": {description: Grant and current manifests withdrawn.}
+        default: {$ref: "#/components/responses/Problem"}
+  /app-assets/nominations:
+    post:
+      tags: [app]
+      operationId: nominateAppAssets
+      security: [{appAssetBackend: [], nominatingAppToken: []}]
+      description: Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant, resolves current originals and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [deploymentId, assets]
+              properties:
+                deploymentId: {$ref: "#/components/schemas/Id"}
+                assets:
+                  type: array
+                  maxItems: 128
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required: [id, priority]
+                    properties:
+                      id: {$ref: "#/components/schemas/Id"}
+                      priority: {type: integer, minimum: 0, maximum: 127}
+      responses:
+        "204": {description: Nominations processed.}
+        default: {$ref: "#/components/responses/Problem"}
+  /player/app-assets:
+    get:
+      tags: [player]
+      operationId: getPlayerAppAssets
+      security: [{nodeMTLS: []}]
+      responses:
+        "200":
+          description: Signed app-assets.v1 envelope (64 KiB maximum, valid for at most six hours). Use the player artifact endpoint for bytes.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AppAssetEnvelope"}
+        "204": {description: No current authority. Discard previous app assets.}
+        default: {$ref: "#/components/responses/Problem"}
   /admin-tokens:
     get:
       tags: [operator]
@@ -2407,6 +2511,14 @@ components:
       type: http
       scheme: bearer
       bearerFormat: CuelightAppToken
+    appAssetBackend:
+      type: http
+      scheme: bearer
+      bearerFormat: CuelightAppAssetGrant
+    nominatingAppToken:
+      type: apiKey
+      in: header
+      name: X-Cuelight-App-Token
     browserClaimToken:
       type: http
       scheme: bearer
@@ -2917,6 +3029,7 @@ components:
         token: {type: string, minLength: 1}
         expiresAt: {type: string, format: date-time}
         apiUrl: {type: string, format: uri, description: "Public API base of the control plane, e.g. https://control.example/api/v1."}
+        appAssets: {type: boolean, description: Native launch may expose app asset resolution. File access requires a current signed manifest.}
     AppContext:
       type: object
       additionalProperties: false
@@ -2963,6 +3076,54 @@ components:
         id: {type: string, format: uuid}
         result: {type: string, enum: [accepted, ignored, unsupported, failed]}
         status: {type: object, additionalProperties: true, description: Up to 4096 JSON bytes.}
+    AppAssetScope:
+      type: object
+      additionalProperties: false
+      required: [appMediaId, appOrigin, deploymentId, mediaIds]
+      properties:
+        appMediaId: {$ref: "#/components/schemas/Id"}
+        appOrigin: {type: string, description: Canonical origin of the published app URL.}
+        deploymentId: {$ref: "#/components/schemas/Id"}
+        mediaIds:
+          type: array
+          minItems: 1
+          maxItems: 1024
+          uniqueItems: true
+          items: {$ref: "#/components/schemas/Id"}
+    AppAssetEnvelope:
+      type: object
+      additionalProperties: false
+      required: [manifest, keyId, signature]
+      properties:
+        keyId: {type: string}
+        signature: {type: string, format: byte}
+        manifest:
+          type: object
+          additionalProperties: false
+          required: [v, node, credentialEpoch, generation, releaseDigest, appOrigin, revision, issuedAt, expiresAt, assets]
+          properties:
+            v: {type: integer, const: 1}
+            node: {$ref: "#/components/schemas/Id"}
+            credentialEpoch: {$ref: "#/components/schemas/Id"}
+            generation: {type: integer, format: int64, minimum: 1}
+            releaseDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
+            appOrigin: {type: string}
+            revision: {type: integer, format: int64, minimum: 1}
+            issuedAt: {type: string, format: date-time}
+            expiresAt: {type: string, format: date-time}
+            assets:
+              type: array
+              maxItems: 128
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, sha256, bytes, mime, priority]
+                properties:
+                  id: {$ref: "#/components/schemas/Id"}
+                  sha256: {type: string, pattern: "^[a-f0-9]{64}$"}
+                  bytes: {type: integer, format: int64, minimum: 1, maximum: 536870912}
+                  mime: {type: string}
+                  priority: {type: integer, minimum: 0, maximum: 127}
     SignalExchange:
       type: object
       description: Maximum 16 KiB. Send state and seq together. Only repeat a sequence for a heartbeat.
