@@ -6,11 +6,16 @@ const { createHash, randomBytes, randomUUID } = require("node:crypto");
 const { once } = require("node:events");
 const { createServer } = require("node:http");
 const { app, screen } = require("electron");
+const { installKioskCrashHandler } = require("../dist-electron/main/kiosk");
 const { registerAssetScheme } = require("../dist-electron/main/app-assets");
 const { OutputWindows } = require("../dist-electron/main/output-windows");
 const { RendererServer } = require("../dist-electron/main/renderer-server");
 
 registerAssetScheme();
+installKioskCrashHandler();
+let restarts = 0;
+function recordRestart(event) { event.preventDefault(); restarts++; }
+app.on("before-quit", recordRestart);
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 const timeout = setTimeout(() => { console.error("Electron asset bridge timed out"); app.exit(1); }, 20_000);
 
@@ -231,11 +236,53 @@ async function run() {
   assert.equal(replacement.status, 201);
   await retired;
   assert.equal((await call(bridgePath, "GET")).status, 404);
-  assert.equal((await call(`/v1/windows/${(await replacement.json()).id}`, "GET")).status, 200);
-  assert.equal(await contents().executeJavaScript("boundAtStart"), "object");
+  const probation = `/v1/windows/${(await replacement.json()).id}`;
+  assert.equal((await call(probation, "GET")).status, 200);
+  const candidate = contents();
+  const priorHandle = await candidate.executeJavaScript(resolve);
+  async function crash(page) {
+    const gone = once(page, "render-process-gone");
+    page.debugger.attach();
+    await Promise.race([gone, page.debugger.sendCommand("Page.crash")]);
+    assert.notEqual((await gone)[1].reason, "clean-exit");
+  }
+  const closed = once(candidate, "destroyed");
+  await crash(candidate);
+  await closed;
+  assert.equal(restarts, 0);
+  assert.equal((await call(probation, "GET")).status, 404);
+  assert.equal((await call(probation, "DELETE")).status, 404);
+  assert(!renderer.hasOutput() && host.isVisible());
+
+  // Native rolls back its last committed output and retries the same app
+  // assignment with fresh credentials, without restarting Electron.
+  const rollback = await call("/v1/windows", "POST", { kind: "bridge", url: site + "/fallback" });
+  assert.equal(rollback.status, 201);
+  const rollbackPath = `/v1/windows/${(await rollback.json()).id}`;
+  assert.equal((await call(rollbackPath, "GET")).status, 200);
+  const restored = contents();
+  const frameTime = () => restored.executeJavaScript("new Promise(resolve=>document.querySelector('video').requestVideoFrameCallback((_,frame)=>resolve(frame.mediaTime)))");
+  const start = await frameTime();
+  assert(await frameTime() > start);
+  token = randomBytes(32).toString("base64url");
+  const retry = await launch("app");
+  assert.equal(retry.status, 201);
+  assert.equal((await call(`/v1/windows/${(await retry.json()).id}`, "GET")).status, 200);
+  assert.equal((await call(rollbackPath, "GET")).status, 404);
+  assert.equal(await contents().executeJavaScript(get(priorHandle)), false);
+  assert.equal(await contents().executeJavaScript(`(${resolve}).then(url=>fetch(url)).then(r=>r.ok)`), true);
+
+  // The exemption must not leak to plain websites after an app launch.
+  assert.equal((await launch("app", null)).status, 201);
+  assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/ordinary" })).status, 201);
+  const quitting = once(app, "before-quit");
+  await crash(contents());
+  await quitting;
+  assert.equal(restarts, 1);
+  app.off("before-quit", recordRestart);
   await renderer.close();
   windows.closeAll();
-  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff");
+  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff, Page.crash rollback and retry");
 }
 
 app.whenReady().then(run).then(() => { clearTimeout(timeout); app.exit(); }, error => { console.error(error); app.exit(1); });
