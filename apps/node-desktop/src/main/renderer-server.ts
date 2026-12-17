@@ -8,6 +8,7 @@ import { isVersion } from "../shared/version";
 import { AppAssetDocument, type AssetEndpoint, assetEndpoint, assetPreferences, supportsAppAssets } from "./app-assets";
 import { blendInto, parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
+import { watchAppRenderer } from "./kiosk";
 import type { NetworkTunnel } from "./tunnel";
 import { PointerGlow } from "./pointer-glow";
 import { mapRemoteEvent, parseInputBody, parseRemoteBody, prepareAppLaunch, remoteQrLayout, webURL, type InputAction, type Point } from "./remote-input";
@@ -69,7 +70,7 @@ export class RendererServer {
   private baseUrl?: string;
   private host?: BrowserWindow;
   private view?: WebContentsView;
-  private viewKind?: OutputKind;
+  private viewKind?: OutputKind | "app";
   private assets?: AppAssetDocument;
   private pendingApp?: PendingApp;
   private appSlot = 0;
@@ -326,7 +327,7 @@ export class RendererServer {
     return view;
   }
 
-  private mountView(kind: OutputKind, view: WebContentsView): void {
+  private mountView(kind: OutputKind | "app", view: WebContentsView): void {
     this.view = view;
     this.viewKind = kind;
     view.setVisible(this.onAir);
@@ -344,7 +345,7 @@ export class RendererServer {
   }
 
   private ensureView(kind: OutputKind): WebContentsView {
-    if (!this.assets && this.view && !this.view.webContents.isDestroyed() && this.viewKind === kind) return this.view;
+    if (this.view && !this.view.webContents.isDestroyed() && this.viewKind === kind) return this.view;
     this.destroyView();
     const view = this.createView(kind);
     this.mountView(kind, view);
@@ -403,6 +404,26 @@ export class RendererServer {
     }
   }
 
+  private appRendererGone(view: WebContentsView): void {
+    if (this.pendingApp?.view === view) {
+      // Reject the outstanding navigation. stageApp owns the failed POST and
+      // keeps the live fallback, even if the process died before first paint.
+      if (!view.webContents.isDestroyed()) view.webContents.close();
+      return;
+    }
+    if (this.view !== view) return; // already superseded
+    // The next health check reports this ID missing. Only the sidecar reports
+    // the release failure; it can now launch its last good output on this port.
+    this.endHandover();
+    this.output = undefined;
+    this.outputSeq = undefined;
+    this.destroyView();
+    this.destroyOverlay();
+    this.glow.hide();
+    this.waitingForLaunch = supportsAppAssets;
+    this.delegate.outputChanged();
+  }
+
   /** A retry must not unload, mute, or change the QR of the healthy fallback.
    * Keep its window ID live until the candidate has committed a real page. */
   private async stageApp(output: ManagedOutput, target: URL, endpoint: AssetEndpoint | undefined, remoteURL: string | undefined, response: ServerResponse): Promise<void> {
@@ -428,6 +449,9 @@ export class RendererServer {
         if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
       }
       const view = pending.view = this.createView("web", preferences);
+      if (new URLSearchParams(target.hash.slice(1)).get("cuelight-token")) {
+        watchAppRenderer(view.webContents, () => this.appRendererGone(view));
+      }
       const { width, height } = this.delegate.window().getContentBounds();
       view.setBounds({ x: 0, y: 0, width, height });
       if (remoteURL) {
@@ -441,7 +465,7 @@ export class RendererServer {
       view.webContents.once("did-navigate", (_event, _url, status) => { failed = status >= 400; });
       await view.webContents.loadURL(target.href);
       if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
-      if (failed || view.webContents.isDestroyed() || (pending.assets && !pending.assets.active())) throw new Error("app launch failed");
+      if (failed || view.webContents.isDestroyed() || view.webContents.isCrashed() || (pending.assets && !pending.assets.active())) throw new Error("app launch failed");
     } catch {
       if (this.pendingApp !== pending) return this.problem(response, 409, "renderer output was replaced");
       this.cancelPendingApp();
@@ -460,7 +484,9 @@ export class RendererServer {
     this.sentScreenContext = undefined;
     this.cursor.x = this.cursor.y = 0;
     this.glow.hide();
-    this.mountView("web", pending.view);
+    // Even without an asset grant, this app's crash policy must not transfer
+    // to a later ordinary web assignment.
+    this.mountView("app", pending.view);
     this.waitingForLaunch = false;
     this.outputSeq = nextSequence();
     this.setOnAir(this.onAir);
@@ -717,7 +743,9 @@ export class RendererServer {
     const match = url.pathname.match(/^\/v1\/windows\/([^/]+)$/);
     const windowID = match?.[1];
     if (windowID && request.method === "GET") {
-      const active = this.output?.id === decodeURIComponent(windowID) && (this.assets ? this.assets.active() : this.stage ? this.stage.alive() : Boolean(this.view && !this.view.webContents.isDestroyed()));
+      const contents = this.view?.webContents;
+      const active = this.output?.id === decodeURIComponent(windowID) && (this.stage ? this.stage.alive()
+        : contents && !contents.isDestroyed() && !contents.isCrashed() && (!this.assets || this.assets.active()));
       return active ? this.json(response, 200, { alive: true }) : this.problem(response, 404, "renderer window not found");
     }
     if (windowID && request.method === "DELETE") {

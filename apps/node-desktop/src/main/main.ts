@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
 import { displayBindingSchema, joinInputSchema, manualJoinSchema, membershipIdSchema, preferencesSchema, type DesktopStatus } from "../shared/contracts";
 import { registerAssetScheme } from "./app-assets";
-import { kiosk } from "./kiosk";
+import { installKioskCrashHandler, kiosk } from "./kiosk";
 import { Layout } from "./layout";
 import { NetworkManager } from "./networks";
 import { StatusTray } from "./tray";
@@ -15,9 +15,7 @@ if (kiosk) {
   app.setPath("userData", path.join(app.getPath("home"), "profile"));
   app.commandLine.appendSwitch("noerrdialogs");
   app.commandLine.appendSwitch("password-store", "basic");
-  app.on("render-process-gone", (_event, _contents, details) => {
-    if (details.reason !== "clean-exit") app.exit(1);
-  });
+  installKioskCrashHandler();
   process.on("uncaughtException", (error) => {
     console.error(error);
     app.exit(1);
