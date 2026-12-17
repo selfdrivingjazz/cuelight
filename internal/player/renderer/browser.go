@@ -157,25 +157,35 @@ func NewHTTPBrowserLauncher(baseURL, token string, client *http.Client) (*HTTPBr
 	return &HTTPBrowserLauncher{BaseURL: parsed.String(), Token: token, Client: client}, nil
 }
 
+type desktopPage struct {
+	URL       string          `json:"url"`
+	Kind      string          `json:"kind,omitempty"`
+	Remote    *desktopRemote  `json:"remote,omitempty"`
+	AppAssets *AppAssetBridge `json:"appAssets,omitempty"`
+	// Absent for ordinary windows, false for the initial playlist item,
+	// true for boundaries that may update a fallback but never replace an app.
+	ScheduleTransition *bool `json:"scheduleTransition,omitempty"`
+}
+
+type desktopRemote struct {
+	URL    string `json:"url"`
+	ShowQR bool   `json:"showQr"`
+}
+
+func desktopWebPage(launch WebLaunch) desktopPage {
+	body := desktopPage{URL: launch.URL, Kind: "web", AppAssets: launch.AppAssets}
+	if launch.Remote != nil && launch.Remote.URL != "" {
+		body.Remote = &desktopRemote{URL: launch.Remote.URL, ShowQR: launch.Remote.ShowQR}
+	}
+	return body
+}
+
 func (l *HTTPBrowserLauncher) Launch(ctx context.Context, targetURL, _ string) (BrowserSession, error) {
-	return l.createWindow(ctx, map[string]string{"url": targetURL})
+	return l.createWindow(ctx, desktopPage{URL: targetURL})
 }
 
 func (l *HTTPBrowserLauncher) LaunchWeb(ctx context.Context, launch WebLaunch) (BrowserSession, error) {
-	type remote struct {
-		URL    string `json:"url"`
-		ShowQR bool   `json:"showQr"`
-	}
-	body := struct {
-		URL       string          `json:"url"`
-		Kind      string          `json:"kind"`
-		Remote    *remote         `json:"remote,omitempty"`
-		AppAssets *AppAssetBridge `json:"appAssets,omitempty"`
-	}{URL: launch.URL, Kind: "web", AppAssets: launch.AppAssets}
-	if launch.Remote != nil && launch.Remote.URL != "" {
-		body.Remote = &remote{URL: launch.Remote.URL, ShowQR: launch.Remote.ShowQR}
-	}
-	return l.createWindow(ctx, body)
+	return l.createWindow(ctx, desktopWebPage(launch))
 }
 
 func (l *HTTPBrowserLauncher) createWindow(ctx context.Context, body any) (BrowserSession, error) {
