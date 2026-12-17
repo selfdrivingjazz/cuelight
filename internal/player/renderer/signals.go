@@ -53,10 +53,11 @@ func reportSchedule(report StateReporter, itemID string, err error) {
 		return
 	}
 	state := map[string]any{"kind": release.PresentationMediaSchedule, "state": client.ContentStateOffAir}
+	if itemID != "" {
+		state["state"], state["itemId"] = client.ContentStatePlaying, itemID
+	}
 	if err != nil {
 		state["state"] = client.ContentStateStale
-	} else if itemID != "" {
-		state["state"], state["itemId"] = client.ContentStatePlaying, itemID
 	}
 	report(state, "")
 }

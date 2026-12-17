@@ -815,7 +815,11 @@ func (r *Reconciler) inspectActive(ctx context.Context) {
 		if healthy {
 			r.signals.observe(status.Current)
 		} else {
-			r.signals.publish(map[string]any{"kind": r.lkg.Kind, "state": playerclient.ContentStateStale}, "")
+			state := map[string]any{"kind": r.lkg.Kind, "state": playerclient.ContentStateStale}
+			if status.Current != nil && status.Current.ReleaseDigest == r.lkg.ReleaseDigest && status.Current.ItemID != "" {
+				state["itemId"] = status.Current.ItemID
+			}
+			r.signals.publish(state, "")
 		}
 	}
 	r.snapshot.CurrentContent = status.Current
