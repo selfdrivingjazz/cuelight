@@ -1724,6 +1724,19 @@
     "readOnlyHint": false,
     "role": "protocol"
   },
+  "exchangeAppTuning": {
+    "credentials": [
+      "appToken"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "exchange_app_tuning",
+    "path": "/app/remote/tuning",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "getActiveProfile": {
     "credentials": [
       "operatorToken"

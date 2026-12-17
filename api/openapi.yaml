@@ -57,7 +57,7 @@ tags:
       returns a successor. Pages authenticate /app/* with `Authorization: Bearer <token>`
       (media content and thumbnails also accept the access_token query parameter). /app/*
       responses carry `Access-Control-Allow-Origin: *`, allow OPTIONS preflight, use no
-      cookies, and are read-only except token renewal and /app/remote/controls. Nodes do not inject native remote input
+      cookies, and are read-only except token renewal and remote control and tuning reports. Nodes do not inject native remote input
       into app pages and do not show their own remote QR overlay for them; the page polls
       /app/remote/events and renders the phone-remote QR itself from the remote field.
 paths:
@@ -1862,12 +1862,38 @@ paths:
               schema: {$ref: "#/components/schemas/Playlist"}
         "401": {$ref: "#/components/responses/Problem"}
         default: {$ref: "#/components/responses/Problem"}
+  /app/remote/tuning:
+    post:
+      tags: [app]
+      operationId: exchangeAppTuning
+      security: [{appToken: []}]
+      description: Report the current Cable view, acknowledging a command by ID. Long-poll up to 10 seconds for the next command, independent of phone input.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/TuningReport"}
+      responses:
+        "200":
+          description: Pending command for this screen and assignment, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [command]
+                properties:
+                  command:
+                    oneOf:
+                      - {$ref: "#/components/schemas/TuningCommand"}
+                      - {type: "null"}
+        default: {$ref: "#/components/responses/Problem"}
   /app/remote/events:
     get:
       tags: [app]
       operationId: pollAppRemoteEvents
       security: [{appToken: []}]
       parameters:
+        - {name: tuning, in: query, schema: {type: string, enum: ["1"]}, description: The guide supports exchangeAppTuning.}
         - name: after
           in: query
           schema: {type: integer, format: int64, minimum: 0, default: 0}
@@ -2887,6 +2913,31 @@ components:
         url: {type: string, format: uri}
         showQr: {type: boolean}
         expiresAt: {type: string, format: date-time}
+    TuningCommand:
+      type: object
+      additionalProperties: false
+      required: [id, key]
+      properties:
+        id: {type: string}
+        key: {type: string, pattern: '^(Guide|ChannelUp|ChannelDown|ChannelNumber:[1-9][0-9]{0,3})$'}
+        channelId: {type: string}
+    TuningReport:
+      type: object
+      additionalProperties: false
+      required: [state]
+      properties:
+        state: {type: string, enum: [guide, opening, playing, error]}
+        ack: {type: string, maxLength: 64}
+        rejected: {type: boolean}
+        program: {type: string, maxLength: 2048}
+        channel:
+          type: object
+          additionalProperties: false
+          required: [id, name, number]
+          properties:
+            id: {type: string, minLength: 1, maxLength: 80}
+            name: {type: string, minLength: 1, maxLength: 512}
+            number: {type: integer, minimum: 1, maximum: 9999}
     AppRemoteEventPage:
       type: object
       additionalProperties: false

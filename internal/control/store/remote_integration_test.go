@@ -78,7 +78,26 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	// The restarted control plane starts without sessions.
 	now := time.Now()
 	sessions := &remote.Service{Policies: repository, PublicURL: "https://phone.example:8486", TTL: 12 * time.Hour, Now: func() time.Time { return now }}
-	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions})
+	tuning := &remote.Tuning{}
+	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions, Tuning: tuning})
+	t.Run("app tuning needs the screen token and no phone session", func(t *testing.T) {
+		target := remote.Screen{NodeID: nodeID, MediaID: guide.ID, Generation: assigned.DesiredGeneration}
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		tuning.Tune(cancelled, target, remote.Command{ID: "command", Key: "ChannelDown"})
+		for _, tc := range []struct {
+			token, body string
+			status      int
+		}{{"bad", `{"state":"guide"}`, 401}, {appToken.Token, `{"state":"playing"}`, 400}, {appToken.Token, `{"state":"guide"}`, 200}} {
+			req := httptest.NewRequest(http.MethodPost, "/app/remote/tuning", strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			w := httptest.NewRecorder()
+			app.ServeHTTP(w, req)
+			if w.Code != tc.status || strings.Contains(w.Body.String(), "ChannelDown") != (w.Code == 200) {
+				t.Fatal(w.Code, w.Body.String())
+			}
+		}
+	})
 	phone := remote.NewHandler(sessions, nil)
 	type eventPage struct {
 		Events       []remote.Event       `json:"events"`

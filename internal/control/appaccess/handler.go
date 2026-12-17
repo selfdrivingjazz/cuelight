@@ -71,6 +71,7 @@ type AppDependencies struct {
 	Media     http.Handler
 	Playlists playlist.Repository
 	Remote    RemoteSessions
+	Tuning    *remote.Tuning
 }
 
 // AppContext tells a page which screen and media item it is running as.
@@ -112,6 +113,7 @@ func NewAppHandler(deps AppDependencies) http.Handler {
 	mux.HandleFunc("GET /app/playlists/{playlistId}", h.authorized(false, h.playlist))
 	mux.HandleFunc("GET /app/remote/events", h.authorized(false, h.remoteEvents))
 	mux.HandleFunc("POST /app/remote/controls", h.authorized(false, h.setControls))
+	mux.HandleFunc("POST /app/remote/tuning", h.authorized(false, h.tuning))
 	mux.HandleFunc("POST /app/token:renew", h.authorized(false, h.renew))
 	return WithCORS(mux)
 }
@@ -244,8 +246,44 @@ func (h appHandler) setControls(w http.ResponseWriter, r *http.Request, grant Gr
 	}
 }
 
+func screen(grant Grant) remote.Screen {
+	return remote.Screen{NodeID: grant.NodeID, MediaID: grant.MediaID, Generation: grant.Generation}
+}
+
+func (h appHandler) tuning(w http.ResponseWriter, r *http.Request, grant Grant) {
+	if h.deps.Tuning == nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	var report remote.Report
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&report) != nil || decoder.Decode(new(any)) != io.EOF || !report.Valid() {
+		writeError(w, ErrInvalid)
+		return
+	}
+	cmd, err := h.deps.Tuning.Exchange(r.Context(), screen(grant), report)
+	if err != nil {
+		if errors.Is(err, remote.ErrStale) {
+			writeError(w, ErrUnauthorized)
+		}
+		return
+	}
+	if cmd != nil {
+		current, err := h.deps.Service.Authenticate(r.Context(), r.Header.Get("Authorization")[7:])
+		if err != nil || current.Generation != grant.Generation {
+			writeError(w, ErrUnauthorized)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+}
+
 func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant Grant) {
 	query := r.URL.Query()
+	if h.deps.Tuning != nil && query.Get("tuning") != "1" {
+		h.deps.Tuning.LegacyPoll(screen(grant))
+	}
 	after, err := strconv.ParseInt(defaultValue(query.Get("after"), "0"), 10, 64)
 	if err != nil || after < 0 {
 		writeError(w, ErrInvalid)

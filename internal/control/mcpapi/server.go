@@ -21,6 +21,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 )
 
@@ -46,9 +47,12 @@ func (o *operation) allowed(p principal) bool {
 		if p.grant == nil {
 			return slices.Contains(p.actor.Scopes, auth.ScopeSecurityAdmin)
 		}
-		return slices.ContainsFunc(p.actor.Scopes, func(scope string) bool { return scope != "import" })
+		return slices.ContainsFunc(p.actor.Scopes, func(scope string) bool { return scope != "import" && scope != "tune" })
 	}
 	for _, scope := range o.Scopes {
+		if scope == "tune" && p.grant == nil {
+			return false
+		}
 		if scope == "import" && p.grant == nil {
 			if !slices.Contains(p.actor.Scopes, "media_read") || !slices.Contains(p.actor.Scopes, "media_write") {
 				return false
@@ -84,6 +88,8 @@ func operations(deps Services) (map[string]*operation, error) {
 		return nil, errors.New("unclassified MCP handler")
 	}
 	ops["listNodes"].Description = "List Cuelight screens by name. Follow page.nextCursor for more screens."
+	ops["cableTune"] = cableOperation(true)
+	ops["cableNowPlaying"] = cableOperation(false)
 	ops["importMedia"] = &operation{Name: "import_media", Role: "member", Effect: "create", Scopes: []string{"import"}, Description: "Import a public video (up to 900 seconds and 256 MiB) or save a non-video page as web media.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048}},"additionalProperties":false,"required":["url"]}`)}
 	ops["play"] = &operation{Name: "play", Role: "member", Effect: "replace", DestructiveHint: true, Scopes: []string{"node_read", "media_read", "media_write", "assignment_write", "import"}, Description: "Play a public video or web page on one Cuelight screen by exact name. Only playing=true confirms playback.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"node":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false,"required":["node","url"]}`)}
 	ops["auditEvents"] = &operation{Name: "audit_events", Role: "organizer", Effect: "read", ReadOnlyHint: true, IdempotentHint: true, Description: "Review recent MCP activity, optionally for one resource.", InputSchema: json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"resourceId":{"type":"string","format":"uuid"}},"additionalProperties":false}`)}
@@ -109,6 +115,7 @@ type service struct {
 	replay  *auth.IdempotencyService
 	version string
 	servers sync.Map
+	tuning  *remote.Tuning
 }
 
 type principalKey struct{}
@@ -123,7 +130,7 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 	if err != nil {
 		return nil, err
 	}
-	s := &service{grants: grants, ops: ops, store: repository, auth: authn, replay: auth.NewIdempotencyService(repository, pki.SystemClock(), 24*time.Hour), version: version}
+	s := &service{grants: grants, ops: ops, store: repository, auth: authn, replay: auth.NewIdempotencyService(repository, pki.SystemClock(), 24*time.Hour), version: version, tuning: deps.Tuning}
 	// For a loopback TLS tunnel only the administrator-pinned audience may use
 	// its real DNS Host. All other requests retain the SDK's localhost checks.
 	opts := &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 2 << 20, PropagateRequestCancellation: true}
@@ -215,7 +222,7 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	e := newEvent(p, op.Name, args)
 	// Mutations record success in their own DB transaction. Refusals and
 	// failures have a separate receipt, even if the request was cancelled.
-	ownReceipt := op.handler != nil && !op.ReadOnlyHint
+	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "cableTune"
 	defer func() {
 		if err != nil || !ownReceipt && !op.ReadOnlyHint {
 			if failure := s.receipt(ctx, e, err); failure != nil {
@@ -234,6 +241,8 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	// grant's ceiling from catalog discovery.
 	ctx = context.WithValue(ctx, principalKey{}, p)
 	switch id {
+	case "cableTune", "cableNowPlaying":
+		return s.cable(ctx, p, args, e, id == "cableTune")
 	case "auditEvents":
 		if args["resourceId"] != nil && validID(args["resourceId"]) == "" {
 			return nil, invalid

@@ -25,6 +25,7 @@ type event struct {
 	Resource                      string `json:"resource,omitempty"`
 	Node                          string `json:"nodeId,omitempty"`
 	Target                        string `json:"target,omitempty"`
+	TuneKey                       string `json:"tuneKey,omitempty"`
 	Previous                      *int64 `json:"previousVersion,omitempty"`
 	Version                       *int64 `json:"version,omitempty"`
 	Destructive                   bool   `json:"destructive,omitempty"`

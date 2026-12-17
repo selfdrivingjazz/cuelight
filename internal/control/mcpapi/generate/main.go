@@ -37,7 +37,7 @@ var policies = []struct{ role, effect, ids string }{
 	{"native", "publish", `publishRelease importSoftwareRelease`},
 	{"native", "rollout", `activateProfile setNodeSoftwareTarget clearNodeSoftwareTarget rolloutSoftware`},
 	{"protocol", "read", `getHealth getOpenApiSpec getNextScreenshot getPlayerAssignment getPlayerRelease headPlayerArtifact getPlayerArtifact getPlayerPlacements readPhoneControls pollPlayerRemoteEvents getAppContext listAppMedia getAppMedia headAppMediaContent getAppMediaContent getAppMediaThumbnail listAppPlaylists getAppPlaylist pollAppRemoteEvents pollBrowserNodeClaim getBrowserNodePlacements getPlayerSoftwareRelease headPlayerSoftwareArtifact getPlayerSoftwareArtifact downloadSoftwareArtifact`},
-	{"protocol", "edit", `claimScreenshot completeScreenshot putPlayerCapabilities postPlayerReport appendPlayerEvents setAppControls postRemoteEvent`},
+	{"protocol", "edit", `claimScreenshot completeScreenshot putPlayerCapabilities postPlayerReport appendPlayerEvents setAppControls exchangeAppTuning postRemoteEvent`},
 	{"protocol", "credential", `enrollPlayer recoverPlayer rotatePlayerCredential createPlayerRemoteSession createAppToken renewAppToken startBrowserNodeClaim renewBrowserNodeCredential leaseBrowserNodeMediaToken createBrowserNodeAppToken`},
 }
 

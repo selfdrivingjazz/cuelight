@@ -279,11 +279,13 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		},
 		MaxJSONBytes: config.MaxBodyBytes,
 	})
+	tuning := &remote.Tuning{}
 	api.Handle("/app/", appaccess.NewAppHandler(appaccess.AppDependencies{
 		Service:   appService,
 		Media:     appMediaHandler,
 		Playlists: repository,
 		Remote:    remoteService,
+		Tuning:    tuning,
 	}))
 	api.Handle("GET /openapi.yaml", appaccess.WithCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
@@ -297,7 +299,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	root := http.NewServeMux()
 	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, mcpapi.Services{
 		Operator: operatorDependencies, Media: mediaDependencies, Usage: usageService,
-		Screenshots: previewService, Software: softwareService,
+		Screenshots: previewService, Software: softwareService, Tuning: tuning,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure MCP: %w", err)

@@ -1264,6 +1264,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/remote/tuning": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Report the current Cable view, acknowledging a command by ID. Long-poll up to 10 seconds for the next command, independent of phone input. */
+        post: operations["exchangeAppTuning"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/remote/events": {
         parameters: {
             query?: never;
@@ -1992,6 +2009,23 @@ export interface components {
             showQr: boolean;
             /** Format: date-time */
             expiresAt: string;
+        };
+        TuningCommand: {
+            id: string;
+            key: string;
+            channelId?: string;
+        };
+        TuningReport: {
+            /** @enum {string} */
+            state: "guide" | "opening" | "playing" | "error";
+            ack?: string;
+            rejected?: boolean;
+            program?: string;
+            channel?: {
+                id: string;
+                name: string;
+                number: number;
+            };
         };
         AppRemoteEventPage: {
             events: components["schemas"]["RemoteEvent"][];
@@ -5400,9 +5434,38 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
+    exchangeAppTuning: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TuningReport"];
+            };
+        };
+        responses: {
+            /** @description Pending command for this screen and assignment, or null. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        command: components["schemas"]["TuningCommand"] | null;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
     pollAppRemoteEvents: {
         parameters: {
             query?: {
+                /** @description The guide supports exchangeAppTuning. */
+                tuning?: "1";
                 after?: number;
                 waitSeconds?: number;
             };

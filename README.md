@@ -296,9 +296,16 @@ Each entry needs `tokenSha256` (hex digest of an independent random bearer),
 `issuer`, `audience` (the HTTPS `/mcp` URL), `publicKey` (base64url Ed25519
 SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
 (selected from `node_read`, `node_write`, `assignment_read`,
-`assignment_write`, `media_read`, `media_write`, `release_read`, `import`). An `import`-only
+`assignment_write`, `media_read`, `media_write`, `release_read`, `import`, `tune`). An `import`-only
 grant cannot list the library or control screens. These bearers do not work
 on REST. Restart control after rotating or removing a grant.
+
+Give Cable's delegated `tune` grant a `cableMediaId` pin for the published
+app. `cable_tune` can switch a single screen to that app without general
+assignment permissions. `cable_now_playing` reports the guide's view, not
+the schedule. Use Cable's `tune` and `now_playing` tools to resolve channels
+by name or number. Each screen and requester can make four changes in ten
+seconds. Reload guides opened before the upgrade.
 
 Send the grant bearer on every request. Each tool call also needs
 `X-MCP-Delegation`: base64url JSON, a dot, then the base64url Ed25519

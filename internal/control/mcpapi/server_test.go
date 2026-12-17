@@ -22,6 +22,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
+	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	"github.com/selfdrivingjazz/cuelight/internal/control/software"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
@@ -44,6 +45,12 @@ func TestCatalog(t *testing.T) {
 	library := principal{grant: &grant{}, actor: auth.Actor{Scopes: []string{"import"}}, role: "organizer"}
 	for key, op := range ops {
 		if op.allowed(library) != (key == "importMedia") {
+			t.Fatal(key)
+		}
+	}
+	tuner := principal{grant: &grant{CableMediaID: randomID()}, actor: auth.Actor{Scopes: []string{"tune"}}, role: "member"}
+	for key, op := range ops {
+		if op.allowed(tuner) != (key == "cableTune" || key == "cableNowPlaying") {
 			t.Fatal(key)
 		}
 	}
@@ -121,6 +128,8 @@ func TestDelegatedWorkflows(t *testing.T) {
 	b64 := base64.RawURLEncoding.EncodeToString
 	bearer := randomID() + randomID()
 	g := grant{TokenSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(bearer))), PublicKey: b64(der), Issuer: "https://mount.example", Audience: "https://control.example/mcp", Role: "organizer", Scopes: scopes}
+	g.CableMediaID = randomID()
+	tuning := &remote.Tuning{}
 	adapter := store.NewOperatorAdapter(st)
 	lib, err := media.NewAuthoredService(adapter, randomID)
 	if err != nil {
@@ -137,6 +146,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 	operator.ReleasePages = st
 	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
 	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
+		Tuning:   tuning,
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
 		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
@@ -402,6 +412,41 @@ func TestDelegatedWorkflows(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FILTER(WHERE action='mcp.create_playlist' AND result->>'outcome'='ok'),count(*) FILTER(WHERE result->>'outcome'='denied' AND result->>'resource'=$1),bool_or(result::text LIKE '%private revision%' OR result::text LIKE '%sensitive%') FROM audit_events`, placement["id"]).Scan(&successes, &refusals, &leaked); err != nil || successes != 1 || refusals == 0 || leaked {
 		t.Fatalf("audit: %d %d %t %v", successes, refusals, leaked, err)
 	}
+	t.Run("tuning is pinned, attributed, and rate limited independently by actor and node", func(t *testing.T) {
+		id, second := randomID(), randomID()
+		exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Bedroom','active',$1),($2,'Living','active',$2)`, id, second)
+		exec(`INSERT INTO media(id,kind,url,title,app_access,created_by,updated_by) VALUES($1,'web','https://example.com/guide','Cable',true,$2,$2)`, g.CableMediaID, actor)
+		request := args{"node": "bedroom", "mediaId": mediaID, "key": "ChannelNumber:66", "channelId": randomID()}
+		call("viewer", "cable_tune", request, true)
+		request["mediaId"] = g.CableMediaID
+		status := args{"node": id, "mediaId": g.CableMediaID}
+		if out := call("viewer", "cable_now_playing", status, false); out["state"] != "not_assigned" {
+			t.Fatal(out)
+		}
+		for range 4 {
+			target := remote.Screen{NodeID: id, MediaID: g.CableMediaID, Generation: 1}
+			go func() {
+				cmd, err := tuning.Exchange(t.Context(), target, remote.Report{State: "guide"})
+				if err != nil || cmd == nil {
+					return
+				}
+				tuning.Exchange(t.Context(), target, remote.Report{State: "playing", Ack: cmd.ID, Channel: &remote.Channel{ID: cmd.ChannelID, Number: 66, Name: "TV"}})
+			}()
+			if out := call("viewer", "cable_tune", request, false); out["state"] != "playing" || out["confirmed"] != true {
+				t.Fatal(out)
+			}
+		}
+		call("other-viewer", "cable_tune", request, true)
+		request["node"] = second
+		call("viewer", "cable_tune", request, true)
+		if out := call("viewer", "cable_now_playing", status, false); out["confirmed"] != true {
+			t.Fatal(out)
+		}
+		var count int
+		if err := db.QueryRow(`SELECT count(*) FROM audit_events e JOIN actors a ON e.actor_id=a.id JOIN assignments s ON s.node_id=$1 AND s.desired_generation=1 AND s.media_id=$2 WHERE a.mcp_subject='viewer' AND action='mcp.cable_tune' AND result->>'nodeId'=$1::text AND result->>'tuneKey'='ChannelNumber:66' AND result->>'outcome'='ok'`, id, g.CableMediaID).Scan(&count); err != nil || count != 4 {
+			t.Fatal(count, err)
+		}
+	})
 	exec(`ALTER TABLE audit_events ADD CONSTRAINT reject_edit CHECK (action <> 'mcp.update_playlist' OR result->>'outcome'<>'ok') NOT VALID`)
 	edit["ifMatch"] = `"v2"`
 	playlist["name"] = "Should roll back"
