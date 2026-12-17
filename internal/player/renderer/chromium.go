@@ -596,30 +596,42 @@ func (c *Chromium) showScheduleItem(ctx context.Context, state *chromiumState, b
 		itemID = item.ID
 	}
 	c.mu.Lock()
-	if c.session != nil && !state.scheduleFailed && state.scheduleItemID() == itemID {
+	transition := c.session != nil
+	if transition && !state.scheduleFailed && state.scheduleItemID() == itemID {
 		c.mu.Unlock()
 		return nil
+	}
+	var remote *RemoteDescriptor
+	if item != nil && item.WebURL != "" {
+		remote = state.remote
 	}
 	c.mu.Unlock()
 	var (
 		session BrowserSession
-		remote  *RemoteDescriptor
 		err     error
+		page    desktopPage
 	)
 	switch {
 	case item == nil:
-		session, err = c.launcher.Launch(ctx, bridgePage(state, base+"/blank.html"), state.profile)
+		page.URL = bridgePage(state, base+"/blank.html")
 	case item.WebURL != "":
+		page = desktopWebPage(WebLaunch{URL: item.WebURL, Remote: remote})
+	default:
+		page.URL = bridgePage(state, base+"/items/"+url.PathEscape(item.ID)+".html")
+	}
+	if desktop, ok := c.launcher.(*HTTPBrowserLauncher); ok {
+		// A boundary POST can reach Electron before, during, or just after
+		// promotion. Mark every transition, not just ones we see overlapping.
+		page.ScheduleTransition = &transition
+		session, err = desktop.createWindow(ctx, page)
+	} else if page.Kind == "web" {
 		launcher, ok := c.launcher.(WebBrowserLauncher)
 		if !ok {
 			return errors.New("web schedule items require the desktop renderer")
 		}
-		c.mu.Lock()
-		remote = state.remote
-		c.mu.Unlock()
-		session, err = launcher.LaunchWeb(ctx, WebLaunch{URL: item.WebURL, Remote: remote})
-	default:
-		session, err = c.launcher.Launch(ctx, bridgePage(state, base+"/items/"+url.PathEscape(item.ID)+".html"), state.profile)
+		session, err = launcher.LaunchWeb(ctx, WebLaunch{URL: page.URL, Remote: remote})
+	} else {
+		session, err = c.launcher.Launch(ctx, page.URL, state.profile)
 	}
 	c.mu.Lock()
 	if err != nil {
