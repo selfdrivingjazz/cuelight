@@ -33,15 +33,17 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 		if _, err := tx.ExecContext(txCtx, `DELETE FROM app_tokens WHERE expires_at <= $1`, now); err != nil {
 			return wrap("prune app tokens", err)
 		}
-		// Resolve and bind in one statement. A renewal must not follow a new
-		// assignment even if the node has already switched back to the app.
+		// Only the player's initial mint may adopt the current binding. Lock
+		// the node so PostgreSQL rechecks a renewal after concurrent recovery,
+		// which rotates the epoch without changing the assignment.
 		var id string
 		err := tx.QueryRowContext(txCtx, `INSERT INTO app_tokens (token_hash,node_id,media_id,created_at,expires_at,assignment_id,event_epoch)
 			SELECT $1,n.id,a.media_id,$4,$5,a.id,n.event_epoch FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
 			JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
-			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR n.desired_generation=$6)
-			AND m.app_access AND `+signedAppSQL+` AND `+nodeActiveClause("$4")+` RETURNING assignment_id::text`,
-			hash, grant.NodeID, grant.MediaID, now, grant.ExpiresAt, grant.Generation).Scan(&id)
+			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR (n.desired_generation=$6 AND n.event_epoch::text=$7))
+			AND m.app_access AND `+signedAppSQL+` AND `+nodeActiveClause("$4")+`
+			FOR SHARE OF n RETURNING assignment_id::text`,
+			hash, grant.NodeID, grant.MediaID, now, grant.ExpiresAt, grant.Generation, grant.CredentialEpoch).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return appaccess.ErrForbidden
 		}
@@ -52,10 +54,10 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 func (s *Store) AppGrant(ctx context.Context, hash []byte, now time.Time) (appaccess.Grant, error) {
 	var grant appaccess.Grant
 	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at, a.desired_generation
-		FROM app_tokens t JOIN nodes n ON n.id = t.node_id
+		SELECT t.node_id::text, n.name, t.media_id::text, t.expires_at, a.desired_generation, t.event_epoch::text
+		FROM app_tokens t JOIN nodes n ON n.id = t.node_id AND n.event_epoch=t.event_epoch
 		JOIN assignments a ON a.id=t.assignment_id AND a.node_id=n.id AND a.desired_generation=n.desired_generation
-		WHERE t.token_hash = $1 AND t.expires_at > $2 AND `+nodeActiveClause("$2"), hash, now).Scan(&grant.NodeID, &grant.NodeName, &grant.MediaID, &grant.ExpiresAt, &grant.Generation)
+		WHERE t.token_hash = $1 AND t.expires_at > $2 AND `+nodeActiveClause("$2"), hash, now).Scan(&grant.NodeID, &grant.NodeName, &grant.MediaID, &grant.ExpiresAt, &grant.Generation, &grant.CredentialEpoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return appaccess.Grant{}, appaccess.ErrUnauthorized
 	}
