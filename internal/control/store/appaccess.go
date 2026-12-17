@@ -12,6 +12,12 @@ import (
 
 var _ appaccess.Repository = (*Store)(nil)
 
+// Players choose the consumer from the signed release, not the media editor.
+// The live opt-in is a further permission check, never a change of consumer.
+const signedAppSQL = `COALESCE(r.payload#>>'{presentation,kind}'='web'
+ AND r.payload#>>'{presentation,web,appAccess}'='true'
+ AND r.payload#>>'{presentation,web,mediaId}'=a.media_id::text,false)`
+
 // nodeCredentialActiveSQL matches nodes (alias n) that are not revoked and
 // still hold an unexpired native or browser credential at $now.
 const nodeCredentialActiveSQL = `n.credential_state = 'active' AND (
@@ -32,7 +38,9 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 		var id string
 		err := tx.QueryRowContext(txCtx, `INSERT INTO app_tokens (token_hash,node_id,media_id,created_at,expires_at,assignment_id)
 			SELECT $1,n.id,a.media_id,$4,$5,a.id FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
-			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR n.desired_generation=$6) RETURNING assignment_id::text`,
+			JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
+			WHERE n.id=$2 AND a.media_id=$3 AND ($6::bigint=0 OR n.desired_generation=$6)
+			AND m.app_access AND `+signedAppSQL+` AND `+nodeActiveClause("$4")+` RETURNING assignment_id::text`,
 			hash, grant.NodeID, grant.MediaID, now, grant.ExpiresAt, grant.Generation).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return appaccess.ErrForbidden
@@ -61,10 +69,9 @@ func (s *Store) NodeAppMedia(ctx context.Context, nodeID string, now time.Time) 
 	var mediaID string
 	err := s.q(ctx).QueryRowContext(ctx, `
 		SELECT m.id::text
-		FROM (SELECT media_id FROM assignments WHERE node_id = $1 ORDER BY desired_generation DESC LIMIT 1) a
-		JOIN media m ON m.id = a.media_id
-		JOIN nodes n ON n.id = $1
-		WHERE m.kind = 'web' AND m.app_access AND `+nodeActiveClause("$2"), nodeID, now).Scan(&mediaID)
+		FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
+		JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
+		WHERE n.id=$1 AND m.app_access AND `+signedAppSQL+` AND `+nodeActiveClause("$2"), nodeID, now).Scan(&mediaID)
 	if errors.Is(err, sql.ErrNoRows) || postgresCode(err) == invalidTextRepresentation {
 		return "", nil
 	}

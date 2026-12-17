@@ -2,6 +2,7 @@ package mcpapi
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
@@ -437,11 +439,11 @@ func TestDelegatedWorkflows(t *testing.T) {
 		request := func(node string) args {
 			return args{"node": node, "ensureMediaId": g.ProgramMediaID, "requestId": randomID(), "type": "slides.next", "payload": args{"title": "private slide"}}
 		}
-		receive := func(node string, seq int64) {
+		receive := func(node string, generation, seq int64) {
 			t.Helper()
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {
-				cmd, err := st.ExchangeSignals(t.Context(), node, g.ProgramMediaID, signals.Exchange{Generation: 1})
+				cmd, err := st.ExchangeSignals(t.Context(), node, g.ProgramMediaID, signals.Exchange{Generation: generation}, nil)
 				if err != nil && err != signals.ErrStale {
 					t.Fatal(err)
 				}
@@ -452,9 +454,18 @@ func TestDelegatedWorkflows(t *testing.T) {
 				if cmd.Type != "slides.next" || !bytes.Contains(cmd.Payload, []byte("private slide")) {
 					t.Fatalf("wrong delivery: %v", cmd)
 				}
+				exec(`INSERT INTO node_credentials(node_id,serial,not_after) VALUES($1,'serial',now()+interval '1 day') ON CONFLICT DO NOTHING`, node)
+				apps := appaccess.Service{Repository: st}
+				token, err := apps.Mint(t.Context(), node, g.ProgramMediaID)
+				if err != nil {
+					t.Fatal(err)
+				}
 				_, err = st.ExchangeSignals(t.Context(), node, g.ProgramMediaID, signals.Exchange{
-					Generation: 1, Seq: seq, State: enc(args{"slide": seq}), CausedBy: cmd.ID,
+					Generation: generation, Seq: seq, State: enc(args{"slide": seq}), CausedBy: cmd.ID,
 					Ack: &client.SignalAck{ID: cmd.ID, Result: "accepted", Status: enc(args{"note": "private receipt"})},
+				}, func(ctx context.Context) bool {
+					_, err := apps.Authenticate(ctx, token.Token)
+					return err == nil
 				})
 				if err != nil {
 					t.Fatal(err)
@@ -463,6 +474,25 @@ func TestDelegatedWorkflows(t *testing.T) {
 			}
 			t.Fatal("signal did not arrive")
 		}
+		t.Run("pinned launch replaces an ordinary release of the same media", func(t *testing.T) {
+			plain := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Ordinary','active',$1)`, plain)
+			exec(`UPDATE media SET app_access=false WHERE id=$1`, g.ProgramMediaID)
+			call("one", "put_node_assignment", args{"nodeId": plain, "body": args{"mediaId": g.ProgramMediaID, "deliveryMode": "stream", "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
+			call("viewer-plain", "node_signal", request(plain), true)
+			exec(`UPDATE media SET app_access=true WHERE id=$1`, g.ProgramMediaID)
+			done := make(chan args, 1)
+			go func() { done <- call("viewer-plain", "node_signal", request(plain), false) }()
+			receive(plain, 2, 1)
+			select {
+			case out := <-done:
+				if out["generation"] != 2.0 || out["delivery"] != "accepted" {
+					t.Fatal(out)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing app receipt after republishing")
+			}
+		})
 		t.Run("concurrent requests can reference the same operator", func(t *testing.T) {
 			// A concurrent request's idempotency claim holds this actor FK lock
 			// until commit, even when the requests target different screens.
@@ -535,7 +565,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 				}
 				time.Sleep(10 * time.Millisecond)
 			}
-			receive(cold, 1)
+			receive(cold, 1, 1)
 			outcomes := map[string]int{}
 			for range 2 {
 				select {
@@ -566,7 +596,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 			input := request("bedroom")
 			done := make(chan args, 1)
 			go func() { done <- call("viewer", "node_signal", input, false) }()
-			receive(id, seq)
+			receive(id, 1, seq)
 			select {
 			case out := <-done:
 				if out["delivery"] != "accepted" || out["causedBy"] != input["requestId"] || objectValue(out["state"])["slide"] != float64(seq) {

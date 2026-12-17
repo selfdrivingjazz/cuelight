@@ -1,6 +1,8 @@
 package store
 
 import (
+	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -8,12 +10,147 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
+	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
+
+func signalBearer(apps *appaccess.Service, token string) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		_, err := apps.Authenticate(ctx, token)
+		return err == nil
+	}
+}
+
+func TestPostgresSignalCredentialChangesDuringUpload(t *testing.T) {
+	repo, db, node, app, put := remoteGuide(t)
+	ctx := t.Context()
+	assigned := put("app-signal-credential-check", `{"mediaId":"`+app.ID+`","expectedGeneration":0}`)
+	const id = "c96d2311-3ee0-40bf-b059-1d207a26c337"
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at)
+ VALUES($1,$1,$2,$3,'slides.next','{}',now()+interval '45 seconds')`, node, assigned.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	apps := &appaccess.Service{Repository: repo}
+	handler := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Signals: repo})
+	for _, change := range []string{"delete", "expire", "disable"} {
+		t.Run(change, func(t *testing.T) {
+			token, err := apps.Mint(ctx, node, app.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := &signalUpload{Reader: strings.NewReader(`{"seq":7,"state":{"slide":5},"ack":{"id":"` + id + `","result":"accepted"},"waitSeconds":0}`), start: func() {
+				query := map[string]string{
+					"delete":  `DELETE FROM app_tokens`,
+					"expire":  `UPDATE app_tokens SET created_at=now()-interval '1 day',expires_at=now()-interval '1 second'`,
+					"disable": `UPDATE media SET app_access=false`,
+				}[change]
+				if _, err := db.Exec(query); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			req := httptest.NewRequest("POST", "/app/signals:exchange", body)
+			req.Header.Set("Authorization", "Bearer "+token.Token)
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			out, err := repo.ProgramState(ctx, signals.Program{NodeID: node, Generation: 1}, id, 0, 0)
+			if w.Code != 401 || err != nil || out.Delivery != "pending" || out.State != nil {
+				t.Fatal("revoked credential committed a report", w.Code, out, err)
+			}
+		})
+	}
+	// Disabling the app must not transfer its mailbox to the host.
+	if _, err := repo.ExchangeSignals(ctx, node, "", signals.Exchange{Generation: 1}, nil); !errors.Is(err, signals.ErrStale) {
+		t.Fatal("host consumed a disabled app's signal", err)
+	}
+}
+
+type signalUpload struct {
+	*strings.Reader
+	start func()
+}
+
+func (r *signalUpload) Read(p []byte) (int, error) {
+	if r.start != nil {
+		r.start()
+		r.start = nil
+	}
+	return r.Reader.Read(p)
+}
+
+func TestPostgresSignalRecovery(t *testing.T) {
+	repo, db, node, app, put := remoteGuide(t)
+	ctx := t.Context()
+	assigned := put("signal-recovery-123456789", `{"mediaId":"`+app.ID+`","expectedGeneration":0}`)
+	apps := appaccess.Service{Repository: repo}
+	issue := func() func(context.Context) bool {
+		token, err := apps.Mint(ctx, node, app.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return signalBearer(&apps, token.Token)
+	}
+	old := issue()
+	x := signals.Exchange{Generation: 1, Seq: 100, State: json.RawMessage(`{"slide":8}`)}
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, x, old); err != nil {
+		t.Fatal(err)
+	}
+	const id = "c96d2311-3ee0-40bf-b059-1d207a26c337"
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at)
+ VALUES($1,$1,$2,$3,'slides.next','{}',now()+interval '45 seconds')`, node, assigned.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	// Native recovery changes credentials and event epoch but keeps generation.
+	err := repo.inTransaction(ctx, func(ctx context.Context, _ *sql.Tx) error {
+		n, err := repo.Node(ctx, node)
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if _, err = repo.RevokeNodeCredentials(ctx, node, now); err != nil {
+			return err
+		}
+		n.EventEpoch, err = repo.newUUID()
+		if err != nil {
+			return err
+		}
+		if err = repo.UpdateNode(ctx, n); err != nil {
+			return err
+		}
+		return repo.CreateCredential(ctx, pki.Credential{NodeID: node, Serial: "replacement", NotAfter: now.Add(time.Hour), CreatedAt: now})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := signals.Program{NodeID: node, Generation: 1}
+	if out, err := repo.ProgramState(ctx, program, id, 0, 0); err != nil || out.State != nil || out.Delivery != "superseded" {
+		t.Fatal("old holder's mailbox remained visible", out, err)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, x, old); !errors.Is(err, appaccess.ErrUnauthorized) {
+		t.Fatal("old grant published after recovery", err)
+	}
+	next := issue()
+	if cmd, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 1}, next); err != nil || cmd != nil {
+		t.Fatal("new holder received an old signal", cmd, err)
+	}
+	x.Seq, x.State = 1, json.RawMessage(`{"slide":1}`)
+	x.Ack = &client.SignalAck{ID: id, Result: "accepted"}
+	x.CausedBy = id
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, x, next); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := repo.ProgramState(ctx, program, id, 0, 0); err != nil || out.Seq != 1 || out.CausedBy != "" || out.Ack != nil {
+		t.Fatal("recovery inherited a sequence or receipt", out, err)
+	}
+	var acked bool
+	if err := db.QueryRow(`SELECT result IS NOT NULL FROM node_signals WHERE node_id=$1`, node).Scan(&acked); err != nil || acked {
+		t.Fatal("new holder acknowledged a previous signal", acked, err)
+	}
+}
 
 func TestPostgresSignalLifecycle(t *testing.T) {
 	repo, db, node, app, put := remoteGuide(t)
@@ -27,11 +164,17 @@ func TestPostgresSignalLifecycle(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	exec(`INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at) VALUES ($1,$2,$3,'slides.next','{"delta":1}',now()+interval '45 seconds')`, node, assignment.ID, id)
-	if _, err := repo.ExchangeSignals(ctx, node, "", signals.Exchange{Generation: 1}); !errors.Is(err, signals.ErrStale) {
+	apps := appaccess.Service{Repository: repo}
+	issued, err := apps.Mint(ctx, node, app.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := signalBearer(&apps, issued.Token)
+	exec(`INSERT INTO node_signals (node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES ($1,$1,$2,$3,'slides.next','{"delta":1}',now()+interval '45 seconds')`, node, assignment.ID, id)
+	if _, err := repo.ExchangeSignals(ctx, node, "", signals.Exchange{Generation: 1}, auth); !errors.Is(err, signals.ErrStale) {
 		t.Fatal("renderer could consume an app signal", err)
 	}
-	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 2}); !errors.Is(err, signals.ErrStale) {
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 2}, auth); !errors.Is(err, signals.ErrStale) {
 		t.Fatal("future generation accepted", err)
 	}
 	read := func() signals.Snapshot {
@@ -45,7 +188,7 @@ func TestPostgresSignalLifecycle(t *testing.T) {
 	exchange := func(x signals.Exchange) *client.Signal {
 		t.Helper()
 		x.Generation = 1
-		cmd, err := repo.ExchangeSignals(ctx, node, app.ID, x)
+		cmd, err := repo.ExchangeSignals(ctx, node, app.ID, x, auth)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -97,7 +240,7 @@ func TestPostgresSignalLifecycle(t *testing.T) {
 	if _, err := repo.ProgramState(ctx, program, id, 0, 0); !errors.Is(err, signals.ErrStale) {
 		t.Fatal("old generation read", err)
 	}
-	if _, err := repo.ExchangeSignals(ctx, node, app.ID, x); !errors.Is(err, signals.ErrStale) {
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, x, auth); !errors.Is(err, signals.ErrStale) {
 		t.Fatal("old generation write", err)
 	}
 	program.Generation = 2
@@ -109,14 +252,22 @@ func TestPostgresSignalLifecycle(t *testing.T) {
 func TestPostgresPlayerSignalProtocol(t *testing.T) {
 	repo, db, node, app, put := remoteGuide(t)
 	ctx := t.Context()
-	assigned := put("non-app-activation-123456789", `{"mediaId":"`+app.ID+`","expectedGeneration":0}`)
 	if _, err := db.Exec(`UPDATE media SET app_access=false WHERE id=$1`, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(`INSERT INTO node_signals(node_id,assignment_id,id,type,payload,expires_at) VALUES($1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '45 seconds')`, node, assigned.ID); err != nil {
+	assigned := put("non-app-activation-123456789", `{"mediaId":"`+app.ID+`","expectedGeneration":0}`)
+	// Enabling access does not change the page already running.
+	if _, err := db.Exec(`UPDATE media SET app_access=true WHERE id=$1`, app.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 1}); !errors.Is(err, signals.ErrStale) {
+	apps := appaccess.Service{Repository: repo}
+	if _, err := apps.Mint(ctx, node, app.ID); !errors.Is(err, appaccess.ErrForbidden) {
+		t.Fatal("minted an app credential for a plain website", err)
+	}
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '45 seconds')`, node, assigned.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 1}, nil); !errors.Is(err, signals.ErrStale) {
 		t.Fatal("wrong consumer", err)
 	}
 	for _, tc := range []struct {
@@ -172,7 +323,7 @@ func TestPostgresSignalRollbackKeepsTokenAndGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 1, Seq: 1, State: json.RawMessage(`{"slide":3}`)}); err != nil {
+	if _, err := repo.ExchangeSignals(ctx, node, app.ID, signals.Exchange{Generation: 1, Seq: 1, State: json.RawMessage(`{"slide":3}`)}, signalBearer(&apps, issued.Token)); err != nil {
 		t.Fatal(err)
 	}
 	fs := os.DirFS("../../../migrations")

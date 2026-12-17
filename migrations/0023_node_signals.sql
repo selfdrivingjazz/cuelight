@@ -3,6 +3,7 @@
 -- both through the current assignment, including on a same-media refresh.
 CREATE TABLE node_signals (
   node_id uuid PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  event_epoch uuid NOT NULL,
   assignment_id uuid NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
   id uuid NOT NULL,
   type text NOT NULL CHECK (octet_length(type) BETWEEN 1 AND 96),
@@ -13,6 +14,7 @@ CREATE TABLE node_signals (
 );
 CREATE TABLE node_program_state (
   node_id uuid PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  event_epoch uuid NOT NULL,
   assignment_id uuid NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
   seq bigint NOT NULL CHECK (seq > 0),
   state json NOT NULL CHECK (octet_length(state::text) <= 8192),

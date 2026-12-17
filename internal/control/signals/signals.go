@@ -46,6 +46,7 @@ func (x Exchange) Valid() bool {
 }
 
 type Program struct {
+	App        bool   `json:"-"`
 	Node       string `json:"node"`
 	NodeID     string `json:"nodeId"`
 	Generation int64  `json:"generation"`

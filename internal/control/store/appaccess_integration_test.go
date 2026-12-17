@@ -46,7 +46,8 @@ func TestPostgresAppTokensFollowAssignmentAndAppAccess(t *testing.T) {
 	}
 	releaseDigest := strings.Repeat("e", 64)
 	releaseID := "00000000-0000-4000-8000-000000000036"
-	if _, err := db.ExecContext(ctx, `INSERT INTO releases (id, digest, key_id, signature, payload, created_by) VALUES ($1, $2, 'k', '\x00', '{}', $3)`, releaseID, releaseDigest, actorID); err != nil {
+	if _, err := db.ExecContext(ctx, `INSERT INTO releases (id, digest, key_id, signature, payload, created_by) VALUES ($1, $2, 'k', '\x00',
+ jsonb_build_object('presentation',jsonb_build_object('kind','web','web',jsonb_build_object('mediaId',$4::text,'appAccess',true))), $3)`, releaseID, releaseDigest, actorID, app.ID); err != nil {
 		t.Fatal(err)
 	}
 	assign := func(node string, generation int, mediaID string) {

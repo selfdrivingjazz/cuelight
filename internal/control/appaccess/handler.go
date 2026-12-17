@@ -67,7 +67,7 @@ type RemoteSessions interface {
 }
 
 type SignalMailbox interface {
-	ExchangeSignals(context.Context, string, string, signals.Exchange) (*client.Signal, error)
+	ExchangeSignals(context.Context, string, string, signals.Exchange, func(context.Context) bool) (*client.Signal, error)
 }
 
 type AppDependencies struct {
@@ -254,9 +254,9 @@ func (h appHandler) setControls(w http.ResponseWriter, r *http.Request, grant Gr
 }
 
 func (h appHandler) signals(w http.ResponseWriter, r *http.Request, grant Grant) {
-	exchange(w, r, h.deps.Signals, grant, func() bool {
-		current, err := h.deps.Service.Authenticate(r.Context(), r.Header.Get("Authorization")[7:])
-		return err == nil && current.Generation == grant.Generation && current.MediaID == grant.MediaID
+	exchange(w, r, h.deps.Signals, grant, func(ctx context.Context) bool {
+		current, err := h.deps.Service.Authenticate(ctx, r.Header.Get("Authorization")[7:])
+		return err == nil && current.NodeID == grant.NodeID && current.Generation == grant.Generation && current.MediaID == grant.MediaID
 	})
 }
 
@@ -270,14 +270,14 @@ func PlayerSignals(mailbox SignalMailbox, identity Identity) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		exchange(w, r, mailbox, Grant{NodeID: node}, func() bool {
-			current, err := identity(r)
+		exchange(w, r, mailbox, Grant{NodeID: node}, func(ctx context.Context) bool {
+			current, err := identity(r.WithContext(ctx))
 			return err == nil && current == node
 		})
 	}
 }
 
-func exchange(w http.ResponseWriter, r *http.Request, mailbox SignalMailbox, grant Grant, authorized func() bool) {
+func exchange(w http.ResponseWriter, r *http.Request, mailbox SignalMailbox, grant Grant, authorized func(context.Context) bool) {
 	if mailbox == nil {
 		writeError(w, ErrNotFound)
 		return
@@ -297,13 +297,13 @@ func exchange(w http.ResponseWriter, r *http.Request, mailbox SignalMailbox, gra
 		writeProblem(w, http.StatusConflict, signals.ErrStale)
 		return
 	}
-	cmd, err := mailbox.ExchangeSignals(r.Context(), grant.NodeID, grant.MediaID, *x)
+	cmd, err := mailbox.ExchangeSignals(r.Context(), grant.NodeID, grant.MediaID, *x, authorized)
 	switch {
 	case errors.Is(err, signals.ErrStale):
 		writeProblem(w, http.StatusConflict, err)
 	case err != nil:
 		writeError(w, err)
-	case !authorized():
+	case !authorized(r.Context()):
 		writeError(w, ErrUnauthorized)
 	default:
 		writeJSON(w, http.StatusOK, client.SignalPage{Signal: cmd, Generation: x.Generation})

@@ -124,7 +124,7 @@ func TestPostgresLegacyAppUpgrade(t *testing.T) {
 		t.Fatal("lost placement", text, err)
 	}
 	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Signals: repo})
-	exec(`INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at) VALUES ($1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, node, a.ID)
+	exec(`INSERT INTO node_signals (node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES ($1,$1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, node, a.ID)
 	exchange := func(token string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, "/app/signals:exchange", strings.NewReader(`{"state":{"slide":1},"seq":1,"waitSeconds":0}`))
 		req.Header.Set("Authorization", "Bearer "+token)
@@ -175,7 +175,7 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	sessions := &remote.Service{Policies: repository, PublicURL: "https://phone.example:8486", TTL: 12 * time.Hour, Now: func() time.Time { return now }}
 	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions, Signals: repository})
 	t.Run("app signals need a screen token but no phone session", func(t *testing.T) {
-		if _, err := repository.db.Exec(`INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at) VALUES ($1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, nodeID, assigned.ID); err != nil {
+		if _, err := repository.db.Exec(`INSERT INTO node_signals (node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES ($1,$1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, nodeID, assigned.ID); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {

@@ -32,7 +32,7 @@ func allowsNode(p principal, node string) bool {
 
 // Resolve before authorizing, but never pick the first ambiguous name. At
 // READ COMMITTED the assignment needs its own snapshot AFTER the node lock.
-func resolveProgram(ctx context.Context, tx *sql.Tx, p principal, node string, target *signals.Program, e *event) error {
+func (s *service) resolveProgram(ctx context.Context, tx *sql.Tx, p principal, node string, target *signals.Program, e *event) error {
 	rows, err := tx.QueryContext(ctx, `SELECT id::text,name,desired_generation FROM nodes
  WHERE credential_state='active' AND (id::text=lower($1) OR lower(name)=lower($1)) ORDER BY id LIMIT 2 FOR UPDATE`, strings.TrimSpace(node))
 	if err != nil {
@@ -60,7 +60,8 @@ func resolveProgram(ctx context.Context, tx *sql.Tx, p principal, node string, t
 	if target.Generation == 0 {
 		return nil
 	}
-	return tx.QueryRowContext(ctx, `SELECT id::text,coalesce(media_id::text,'') FROM assignments WHERE node_id=$1 AND desired_generation=$2`, target.NodeID, target.Generation).Scan(&e.Assignment, &target.MediaID)
+	e.Assignment, target.MediaID, target.App, err = s.store.SignalAssignment(ctx, target.NodeID, target.Generation)
+	return err
 }
 
 func (s *service) program(ctx context.Context, p principal, args fields, e *event, send bool, raw json.RawMessage) (json.RawMessage, error) {
@@ -102,7 +103,7 @@ func (s *service) program(ctx context.Context, p principal, args fields, e *even
 		}
 		resp, replay, err := s.replay.Execute(auth.WithIdempotencyKey(ctx, id), "mcp.node_signal", raw, func(ctx context.Context) (auth.IdempotentResponse, error) {
 			err := s.store.MCPTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-				if err := resolveProgram(ctx, tx, p, text(args["node"]), &target, e); err != nil {
+				if err := s.resolveProgram(ctx, tx, p, text(args["node"]), &target, e); err != nil {
 					return err
 				}
 				if gen, ok := args["expectedGeneration"].(float64); ok && int64(gen) != target.Generation {
@@ -114,22 +115,18 @@ func (s *service) program(ctx context.Context, p principal, args fields, e *even
 				if err := signalQuota(ctx, tx, p.actor.ID, target.NodeID); err != nil {
 					return err
 				}
-				if ensure != "" && target.MediaID != ensure {
-					if err := s.launchProgram(ctx, tx, p, &target, ensure); err != nil {
-						return err
-					}
-					if err := tx.QueryRowContext(ctx, `SELECT id::text FROM assignments WHERE node_id=$1 AND desired_generation=$2 AND media_id=$3`, target.NodeID, target.Generation, ensure).Scan(&e.Assignment); err != nil {
+				if ensure != "" {
+					if err := s.ensureProgram(ctx, tx, p, &target, ensure, e); err != nil {
 						return err
 					}
 				}
 				e.Target = target.MediaID
-				_, err := tx.ExecContext(ctx, `INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at,result)
- VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '45 seconds',CASE WHEN EXISTS (
- SELECT FROM node_capability_reports WHERE node_id=$1 AND NOT coalesce((report->'features') ? 'signals-v1',false))
- AND NOT EXISTS (SELECT FROM assignments a JOIN media m ON m.id=a.media_id WHERE a.id=$2 AND m.app_access)
- THEN 'unsupported' END) ON CONFLICT(node_id) DO UPDATE SET
- assignment_id=excluded.assignment_id,id=excluded.id,type=excluded.type,payload=excluded.payload,
- expires_at=excluded.expires_at,result=excluded.result,status=NULL`, target.NodeID, e.Assignment, id, e.SignalType, input.Payload)
+				_, err := tx.ExecContext(ctx, `INSERT INTO node_signals (node_id,event_epoch,assignment_id,id,type,payload,expires_at,result)
+ SELECT n.id,n.event_epoch,$2,$3,$4,$5,clock_timestamp()+interval '45 seconds',CASE WHEN NOT $6 AND EXISTS (
+ SELECT FROM node_capability_reports WHERE node_id=n.id AND NOT coalesce((report->'features') ? 'signals-v1',false))
+ THEN 'unsupported' END FROM nodes n WHERE n.id=$1 ON CONFLICT(node_id) DO UPDATE SET
+ assignment_id=excluded.assignment_id,event_epoch=excluded.event_epoch,id=excluded.id,type=excluded.type,payload=excluded.payload,
+ expires_at=excluded.expires_at,result=excluded.result,status=NULL`, target.NodeID, e.Assignment, id, e.SignalType, input.Payload, target.App)
 				if err != nil {
 					return err
 				}
@@ -155,7 +152,7 @@ func (s *service) program(ctx context.Context, p principal, args fields, e *even
 		ms = 6000
 	} else {
 		err := s.store.MCPTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
-			return resolveProgram(ctx, tx, p, text(args["node"]), &target, e)
+			return s.resolveProgram(ctx, tx, p, text(args["node"]), &target, e)
 		})
 		if err != nil {
 			return nil, err
@@ -196,10 +193,13 @@ func signalQuota(ctx context.Context, tx *sql.Tx, actor, node string) error {
 
 // Only the grant's app can be launched. Preserve assignment audit, placement
 // ownership and optimistic concurrency checks; the caller supplies no options.
-func (s *service) launchProgram(ctx context.Context, tx *sql.Tx, p principal, target *signals.Program, media string) error {
+func (s *service) ensureProgram(ctx context.Context, tx *sql.Tx, p principal, target *signals.Program, media string, send *event) error {
 	var approved bool
 	if err := tx.QueryRowContext(ctx, `SELECT kind='web' AND app_access FROM media WHERE id=$1 FOR SHARE`, media).Scan(&approved); err != nil || !approved {
 		return denied
+	}
+	if target.MediaID == media && target.App {
+		return nil
 	}
 	op := s.ops["putNodeAssignment"]
 	a := p.actor
@@ -223,6 +223,13 @@ func (s *service) launchProgram(ctx context.Context, tx *sql.Tx, p principal, ta
 	if e.Version == nil || *e.Version <= target.Generation {
 		return conflict
 	}
-	target.Generation, target.MediaID = *e.Version, media
+	target.Generation = *e.Version
+	send.Assignment, target.MediaID, target.App, err = s.store.SignalAssignment(ctx, target.NodeID, target.Generation)
+	if err != nil {
+		return err
+	}
+	if !target.App || target.MediaID != media {
+		return conflict
+	}
 	return e.record(ctx, tx, "ok")
 }
