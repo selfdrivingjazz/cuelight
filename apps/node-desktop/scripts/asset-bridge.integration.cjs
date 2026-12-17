@@ -21,7 +21,7 @@ wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2,
 wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
 const id = randomUUID();
 const sha256 = createHash("sha256").update(wav).digest("hex");
-const token = randomBytes(32).toString("base64url");
+let token = randomBytes(32).toString("base64url");
 const path = `/content/${randomBytes(32).toString("base64url")}`;
 const requests = [];
 let revoked = false;
@@ -59,11 +59,14 @@ async function run() {
       ...(range && { "Content-Range": `bytes ${start}-${end}/${wav.length}` }),
     }).end(wav.subarray(start, end + 1));
   });
+  const redirected = await listen((_req, res) => res.writeHead(502, { "Content-Type": "text/html" }).end("<body>Unavailable</body>"));
+  let outage = false;
   const site = await listen((req, res) => {
     assert.equal(req.headers.authorization, undefined);
     if (req.url.startsWith("/disconnect")) return req.socket.destroy();
-    if (req.url.startsWith("/redirect")) return res.writeHead(302, { Location: "/other" }).end();
-    res.writeHead(req.url.startsWith("/error") ? 503 : 200, { "Content-Type": "text/html", "Cache-Control": "public, max-age=86400" });
+    if (req.url.startsWith("/redirect")) return res.writeHead(302, { Location: `${redirected}/other?private` }).end();
+    res.writeHead(outage || req.url.startsWith("/error") ? 503 : 200, { "Content-Type": "text/html", "Cache-Control": "public, max-age=86400" });
+    if (req.url.startsWith("/nested")) return res.end('<iframe name="nested" src="/error"></iframe>');
     res.end(`<!doctype html><body><script>window.boundAtStart=typeof window.cuelightAssets;history.replaceState(null,'',location.pathname)</script></body>`);
   });
   const display = screen.getPrimaryDisplay();
@@ -78,7 +81,7 @@ async function run() {
     method, headers: { Authorization: `Bearer ${renderer.token}` }, body: JSON.stringify(body),
   });
   const launch = (page, appAssets = { baseUrl: native + "/app-assets", token }) => call("/v1/windows", "POST", {
-    kind: "web", url: `${site}/${page}?cuelightScreenContext=%7B%7D#cuelight-token=app-grant`, ...(appAssets && { appAssets }),
+    kind: "web", url: `${site}/${page}?cuelightScreenContext=%7B%7D#cuelight-token=${randomUUID()}`, ...(appAssets && { appAssets }),
   });
   const contents = () => host.contentView.children.map(view => view.webContents).find(wc => wc.getURL().startsWith(site));
   const resolve = `cuelightAssets.resolveAsset('${id}','${sha256}')`;
@@ -119,9 +122,19 @@ async function run() {
   }
   assert.equal(await js(get(url + "?copy")), false);
   assert.equal(requests.length, 3);
-  for (const failure of ["/error?private", "/disconnect"]) {
-    assert.equal(await js(`new Promise(resolve=>{const off=cuelightAssets.onFrameFailure(origin=>{off();resolve(origin)});const f=document.createElement('iframe'); f.src='${failure}';document.body.replaceChildren(f)})`), site);
+  // A failed descendant of a healthy programme is not a programme failure.
+  await js(`window.failures=[];window.unsubscribe=cuelightAssets.onFrameFailure(failure=>failures.push(failure));void 0`);
+  await child("/nested", true);
+  await child("/error", true); // unnamed direct child
+  for (const [src, origin] of [["/error?private", site], ["/disconnect", site], ["/redirect", redirected]]) {
+    const frameName = randomBytes(16).toString("hex");
+    const failures = await js(`new Promise(resolve=>{
+      const off=cuelightAssets.onFrameFailure(()=>{off();resolve(failures.splice(0))});
+      const f=document.createElement('iframe');f.name='${frameName}';f.src='${src}';document.body.replaceChildren(f);
+    })`);
+    assert.deepEqual(failures, [{ frameName, origin }]);
   }
+  await js("unsubscribe()");
   assert.equal(await js(`new Promise((resolve,reject)=>{const audio=new Audio('${url}');document.body.replaceChildren(audio);audio.onerror=()=>reject(Error(audio.error.message));audio.onloadedmetadata=()=>{audio.currentTime=5};audio.onseeked=()=>resolve(audio.currentTime)})`), 5);
   assert(requests.some(([method, range]) => method === "GET" && range === "bytes=0-"));
   digest = "0".repeat(64);
@@ -153,8 +166,18 @@ async function run() {
   assert.equal((await launch("app")).status, 201);
   assert.equal(await contents().executeJavaScript(get(live)), false);
   assert.equal((await launch("redirect")).status, 502);
-  assert.equal((await launch("error")).status, 502);
+  outage = true;
+  assert.equal((await launch("app")).status, 502);
   assert(!renderer.hasOutput() && host.isVisible());
+  assert.equal(contents(), undefined);
+  // The native retry remints both grants without a new assignment notification.
+  outage = false;
+  token = randomBytes(32).toString("base64url");
+  const recovered = await launch("app");
+  assert.equal(recovered.status, 201);
+  assert.equal((await call(`/v1/windows/${(await recovered.json()).id}`, "GET")).status, 200);
+  assert.equal(await contents().executeJavaScript(get(live)), false);
+  assert.equal(await contents().executeJavaScript(`(${resolve}).then(url=>fetch(url)).then(r=>r.ok)`), true);
   assert.equal((await launch("app", null)).status, 201);
   assert.equal(await contents().executeJavaScript("boundAtStart"), "undefined");
   await renderer.close();

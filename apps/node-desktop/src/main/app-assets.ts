@@ -1,4 +1,4 @@
-import { protocol, session, type WebContents, type WebFrameMain } from "electron";
+import { protocol, session, webFrameMain, type WebContents, type WebFrameMain } from "electron";
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { webURL } from "./remote-input";
@@ -78,18 +78,18 @@ export class AppAssetDocument {
     contents.on("did-start-navigation", (event) => {
       if (event.isMainFrame && !event.isSameDocument && this.frame) this.close();
     });
-    contents.on("did-frame-navigate", (_event, url, status, _text, main) => {
+    contents.on("did-frame-navigate", (_event, url, status, _text, main, processId, routingId) => {
       if (!main) {
-        if (status >= 400) this.failedFrame(url);
+        if (status >= 400) this.failedFrame(url, processId, routingId);
       } else if (this.frame || url !== target.href || status < 200 || status >= 300) {
         this.close();
       } else {
         this.frame = contents.mainFrame;
       }
     });
-    contents.on("did-fail-load", (_event, code, _message, url, main) => {
+    contents.on("did-fail-load", (_event, code, _message, url, main, processId, routingId) => {
       if (main) this.close();
-      else if (code !== -3) this.failedFrame(url); // ERR_ABORTED: intentionally replaced frame
+      else if (code !== -3) this.failedFrame(url, processId, routingId); // ERR_ABORTED: intentionally replaced frame
     });
     contents.once("destroyed", () => this.close());
     contents.once("render-process-gone", () => this.close());
@@ -106,9 +106,14 @@ export class AppAssetDocument {
       && !this.contents.isDestroyed() && frame === this.contents.mainFrame && frame.origin === this.origin;
   }
 
-  private failedFrame(url: string): void {
+  private failedFrame(url: string, processId: number, routingId: number): void {
+    if (!this.active()) return;
+    // The app gives each iframe navigation its own name. A redirect can change
+    // origin, and a nested frame's failure says nothing about its parent.
+    const child = webFrameMain.fromId(processId, routingId);
+    if (!child || child.detached || child.parent !== this.frame || !child.name) return;
     const source = webURL(url);
-    if (source && this.active()) this.frame!.send("assets:frame-failure", source.origin);
+    if (source) this.frame!.send("assets:frame-failure", { frameName: child.name, origin: source.origin });
   }
 
   private async resolve(id: unknown, sha256: unknown): Promise<string | null> {
