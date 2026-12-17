@@ -4,6 +4,7 @@ import { createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { DesktopPreferences, NetworkPhase, ProvisionedNode } from "../shared/contracts";
+import { supportsAppAssets } from "./app-assets";
 import { kiosk } from "./kiosk";
 
 export interface SidecarLaunch {
@@ -55,7 +56,7 @@ export class Sidecar {
       CUELIGHT_PLAYER_DESKTOP_RENDERER_TOKEN: launch.rendererToken,
       CUELIGHT_PLAYER_CHROMIUM_RUNTIME_ROOT: path.join(stateDirectory, "runtime"),
       CUELIGHT_PLAYER_LOOPBACK_ADDR: "127.0.0.1:0",
-      CUELIGHT_PLAYER_FEATURES: "chromium,web,composition,web-placements",
+      CUELIGHT_PLAYER_FEATURES: "chromium,web,composition,web-placements" + (supportsAppAssets ? ",app-assets.v1" : ""),
       CUELIGHT_PLAYER_ACCEPTED_MEDIA_TYPES: "video/mp4,image/jpeg,image/png,image/webp",
       CUELIGHT_PLAYER_PRESENTATION_MODE: launch.presentationMode,
       CUELIGHT_PLAYER_PROBATION: "2s",

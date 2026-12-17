@@ -1,0 +1,165 @@
+// Run after tsc -p tsconfig.main.json: pnpm exec electron scripts/asset-bridge.integration.cjs
+// Use xvfb-run -a on headless Linux. No controller, network or display credentials needed.
+const assert = require("node:assert/strict");
+const { createHash, randomBytes, randomUUID } = require("node:crypto");
+const { once } = require("node:events");
+const { createServer } = require("node:http");
+const { app, screen } = require("electron");
+const { registerAssetScheme } = require("../dist-electron/main/app-assets");
+const { OutputWindows } = require("../dist-electron/main/output-windows");
+const { RendererServer } = require("../dist-electron/main/renderer-server");
+
+registerAssetScheme();
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
+const timeout = setTimeout(() => { console.error("Electron asset bridge timed out"); app.exit(1); }, 20_000);
+
+// Eight seconds of mono 16-bit PCM for real Chromium media decoding and seeking.
+const wav = Buffer.alloc(44 + 8 * 16_000);
+wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16_000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+wav.write("data", 36); wav.writeUInt32LE(wav.length - 44, 40);
+const id = randomUUID();
+const sha256 = createHash("sha256").update(wav).digest("hex");
+const token = randomBytes(32).toString("base64url");
+const path = `/content/${randomBytes(32).toString("base64url")}`;
+const requests = [];
+let revoked = false;
+let digest = sha256;
+
+async function listen(handler) {
+  const server = createServer(handler).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+async function run() {
+  const native = await listen(async (req, res) => {
+    assert.equal(req.headers.authorization, `Bearer ${token}`);
+    assert.equal(req.headers.cookie, undefined);
+    assert.equal(req.headers.referer, undefined);
+    assert.equal(req.headers["x-cuelight-document"], undefined);
+    if (req.url === "/app-assets/resolve") {
+      assert.equal(req.method, "POST");
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const asset = JSON.parse(body);
+      if (revoked || asset.id !== id || asset.sha256 !== sha256) return res.writeHead(404).end();
+      return res.end(JSON.stringify({ path }));
+    }
+    assert.equal(req.url, `/app-assets${path}`);
+    requests.push([req.method, req.headers.range]);
+    if (revoked) return res.writeHead(404).end();
+    const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
+    const start = Number(range?.[1] ?? 0);
+    const end = range?.[2] ? Number(range[2]) : wav.length - 1;
+    if (start > end) return res.writeHead(416, { "Content-Range": `bytes */${wav.length}` }).end();
+    res.writeHead(range ? 206 : 200, {
+      "Content-Length": end - start + 1, "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "X-Private": token, ETag: `"${digest}"`,
+      ...(range && { "Content-Range": `bytes ${start}-${end}/${wav.length}` }),
+    }).end(wav.subarray(start, end + 1));
+  });
+  const site = await listen((req, res) => {
+    assert.equal(req.headers.authorization, undefined);
+    if (req.url.startsWith("/disconnect")) return req.socket.destroy();
+    if (req.url.startsWith("/redirect")) return res.writeHead(302, { Location: "/other" }).end();
+    res.writeHead(req.url.startsWith("/error") ? 503 : 200, { "Content-Type": "text/html", "Cache-Control": "public, max-age=86400" });
+    res.end(`<!doctype html><body><script>window.boundAtStart=typeof window.cuelightAssets;history.replaceState(null,'',location.pathname)</script></body>`);
+  });
+  const display = screen.getPrimaryDisplay();
+  const windows = new OutputWindows(false);
+  const host = windows.ensure(display.id);
+  const apply = () => windows.apply([{ id: "test", displayId: display.id, renderer }], {
+    onAir: new Map(renderer.hasOutput() ? [[display.id, "test"]] : []), standby: new Set(),
+  });
+  const renderer = new RendererServer({ window: () => host, display: () => display, outputChanged: apply, assignmentChanged: apply }, randomUUID());
+  const service = await renderer.start();
+  const call = (route, method, body) => fetch(service + route, {
+    method, headers: { Authorization: `Bearer ${renderer.token}` }, body: JSON.stringify(body),
+  });
+  const launch = (page, appAssets = { baseUrl: native + "/app-assets", token }) => call("/v1/windows", "POST", {
+    kind: "web", url: `${site}/${page}?cuelightScreenContext=%7B%7D#cuelight-token=app-grant`, ...(appAssets && { appAssets }),
+  });
+  const contents = () => host.contentView.children.map(view => view.webContents).find(wc => wc.getURL().startsWith(site));
+  const resolve = `cuelightAssets.resolveAsset('${id}','${sha256}')`;
+  const get = url => `fetch('${url}').then(r=>r.ok,()=>false)`;
+  apply();
+  assert.equal(host.isVisible(), true);
+  assert.match(await host.webContents.executeJavaScript("document.body.innerText"), /Waiting for playback/);
+  assert.equal(renderer.hasOutput(), false);
+  const assign = (generation, releaseDigest) => call("/v1/assignment", "POST", { generation, releaseDigest, changedAt: new Date().toISOString() });
+  assert.equal((await assign("0", null)).status, 204);
+  assert.equal(host.isVisible(), false);
+  assert.equal((await assign("1", sha256)).status, 204);
+  assert.equal(host.isVisible(), true);
+  assert.equal((await launch("app", { baseUrl: site, token })).status, 400);
+  assert.equal((await launch("app")).status, 201);
+  const first = contents();
+  const js = code => first.executeJavaScript(code);
+  assert.equal(await js("boundAtStart"), "object");
+  assert.equal(await js("typeof require"), "undefined");
+  assert.equal(first.session.isPersistent(), false);
+  assert.equal(await js(`cuelightAssets.resolveAsset('${id}','${"0".repeat(64)}')`), null);
+  const url = await js(resolve);
+  assert.match(url, /^cuelight-asset:\/\/local\/[\w-]{43}$/);
+  assert(!url.includes(path.slice(9)));
+  assert.deepEqual(await js(`fetch('${url}',{method:'HEAD'}).then(r=>[r.status,r.headers.get('content-length'),r.headers.get('x-private')])`), [200, String(wav.length), null]);
+  assert.deepEqual(await js(`fetch('${url}',{headers:{Range:'bytes=8-11'}}).then(async r=>[r.status,r.headers.get('content-range'),await r.text()])`), [206, `bytes 8-11/${wav.length}`, "WAVE"]);
+  assert.equal(await js(`fetch('${url}',{headers:{Range:'bytes=${wav.length}-'}}).then(r=>r.status)`), 416);
+  assert.deepEqual(requests, [["HEAD", undefined], ["GET", "bytes=8-11"], ["GET", `bytes=${wav.length}-`]]);
+  const child = async (src, sandbox) => {
+    await js(`new Promise(resolve=>{const f=document.createElement('iframe');f.onload=()=>resolve();f.src='${src}';${sandbox ? "f.sandbox='allow-scripts';" : ""}document.body.replaceChildren(f)})`);
+    return first.mainFrame.frames[0];
+  };
+  for (const sandbox of [false, true]) {
+    const sub = await child("/child", sandbox);
+    assert.equal(await sub.executeJavaScript("typeof window.cuelightAssets"), "undefined");
+    assert.equal(await sub.executeJavaScript("try { typeof parent.cuelightAssets } catch (error) { error.name }"), "SecurityError");
+    assert.equal(await sub.executeJavaScript(get(url)), false);
+  }
+  assert.equal(await js(get(url + "?copy")), false);
+  assert.equal(requests.length, 3);
+  for (const failure of ["/error?private", "/disconnect"]) {
+    assert.equal(await js(`new Promise(resolve=>{const off=cuelightAssets.onFrameFailure(origin=>{off();resolve(origin)});const f=document.createElement('iframe'); f.src='${failure}';document.body.replaceChildren(f)})`), site);
+  }
+  assert.equal(await js(`new Promise((resolve,reject)=>{const audio=new Audio('${url}');document.body.replaceChildren(audio);audio.onerror=()=>reject(Error(audio.error.message));audio.onloadedmetadata=()=>{audio.currentTime=5};audio.onseeked=()=>resolve(audio.currentTime)})`), 5);
+  assert(requests.some(([method, range]) => method === "GET" && range === "bytes=0-"));
+  digest = "0".repeat(64);
+  assert.equal(await js(get(url)), false);
+  digest = sha256;
+  revoked = true;
+  assert.equal(await js(get(url)), false);
+  assert.equal(await js(resolve), null);
+  revoked = false;
+  await first.loadURL(site + "/other");
+  assert.equal(await js("boundAtStart"), "undefined");
+  assert.equal(await js(get(url)), false);
+  const next = await launch("app");
+  assert.equal(next.status, 201);
+  const second = contents();
+  assert.equal(await second.executeJavaScript(get(url)), false);
+  const newURL = await second.executeJavaScript(resolve);
+  assert.notEqual(newURL, url);
+  assert.equal(await second.executeJavaScript(get(newURL)), true);
+  assert.equal((await call(`/v1/windows/${(await next.json()).id}`, "DELETE")).status, 204);
+  assert.equal(await second.executeJavaScript(get(newURL)), false);
+  assert.equal(await second.executeJavaScript(resolve), null);
+  assert.equal((await launch("app")).status, 201);
+  const third = contents();
+  const live = await third.executeJavaScript(resolve);
+  assert.equal(await third.executeJavaScript(get(live)), true);
+  assert.equal((await assign("2", sha256)).status, 204);
+  assert.equal(renderer.hasOutput(), false);
+  assert.equal((await launch("app")).status, 201);
+  assert.equal(await contents().executeJavaScript(get(live)), false);
+  assert.equal((await launch("redirect")).status, 502);
+  assert.equal((await launch("error")).status, 502);
+  assert(!renderer.hasOutput() && host.isVisible());
+  assert.equal((await launch("app", null)).status, 201);
+  assert.equal(await contents().executeJavaScript("boundAtStart"), "undefined");
+  await renderer.close();
+  windows.closeAll();
+  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web");
+}
+
+app.whenReady().then(run).then(() => { clearTimeout(timeout); app.exit(); }, error => { console.error(error); app.exit(1); });

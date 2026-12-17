@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
 import { displayBindingSchema, joinInputSchema, manualJoinSchema, membershipIdSchema, preferencesSchema, type DesktopStatus } from "../shared/contracts";
+import { registerAssetScheme } from "./app-assets";
 import { kiosk } from "./kiosk";
 import { Layout } from "./layout";
 import { NetworkManager } from "./networks";
@@ -9,6 +10,7 @@ import { StatusTray } from "./tray";
 const protocolScheme = "cuelight";
 
 app.setName("Cuelight");
+registerAssetScheme();
 if (kiosk) {
   app.setPath("userData", path.join(app.getPath("home"), "profile"));
   app.commandLine.appendSwitch("noerrdialogs");
