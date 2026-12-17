@@ -69,6 +69,72 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app-assets/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listAppAssetGrants"];
+        put?: never;
+        /** @description Pin one app-access web media URL and deployment to an explicit collection of ready files. Revoke the previous grant before replacing it. */
+        post: operations["createAppAssetGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-assets/grants/{grantId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["revokeAppAssetGrant"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/app-assets/nominations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant, resolves current originals and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files. */
+        post: operations["nominateAppAssets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/player/app-assets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getPlayerAppAssets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin-tokens": {
         parameters: {
             query?: never;
@@ -2030,6 +2096,8 @@ export interface components {
              * @description Public API base of the control plane, e.g. https://control.example/api/v1.
              */
             apiUrl: string;
+            /** @description Native launch may expose app asset resolution. File access requires a current signed manifest. */
+            appAssets?: boolean;
         };
         AppContext: {
             nodeId: components["schemas"]["Id"];
@@ -2070,6 +2138,42 @@ export interface components {
             /** @description Up to 4096 JSON bytes. */
             status?: {
                 [key: string]: unknown;
+            };
+        };
+        AppAssetScope: {
+            appMediaId: components["schemas"]["Id"];
+            /** @description Canonical origin of the published app URL. */
+            appOrigin: string;
+            deploymentId: components["schemas"]["Id"];
+            mediaIds: components["schemas"]["Id"][];
+        };
+        AppAssetEnvelope: {
+            keyId: string;
+            /** Format: byte */
+            signature: string;
+            manifest: {
+                /** @constant */
+                v: 1;
+                node: components["schemas"]["Id"];
+                credentialEpoch: components["schemas"]["Id"];
+                /** Format: int64 */
+                generation: number;
+                releaseDigest: string;
+                appOrigin: string;
+                /** Format: int64 */
+                revision: number;
+                /** Format: date-time */
+                issuedAt: string;
+                /** Format: date-time */
+                expiresAt: string;
+                assets: {
+                    id: components["schemas"]["Id"];
+                    sha256: string;
+                    /** Format: int64 */
+                    bytes: number;
+                    mime: string;
+                    priority: number;
+                }[];
             };
         };
         /** @description Maximum 16 KiB. Send state and seq together. Only repeat a sequence for a heartbeat. */
@@ -2960,6 +3064,142 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["EnrollmentTokenCreated"];
                 };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listAppAssetGrants: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active scopes and grant IDs without bearer secrets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: components["schemas"]["Id"];
+                            appMediaId: components["schemas"]["Id"];
+                            appOrigin: string;
+                            deploymentId: components["schemas"]["Id"];
+                            mediaIds: components["schemas"]["Id"][];
+                        }[];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    createAppAssetGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AppAssetScope"];
+            };
+        };
+        responses: {
+            /** @description Backend bearer token. Only its hash is stored. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: components["schemas"]["Id"];
+                        token: string;
+                        deploymentId: components["schemas"]["Id"];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    revokeAppAssetGrant: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                grantId: components["schemas"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Grant and current manifests withdrawn. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    nominateAppAssets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    deploymentId: components["schemas"]["Id"];
+                    assets: {
+                        id: components["schemas"]["Id"];
+                        priority: number;
+                    }[];
+                };
+            };
+        };
+        responses: {
+            /** @description Nominations processed. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getPlayerAppAssets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed app-assets.v1 envelope (64 KiB maximum, valid for at most six hours). Use the player artifact endpoint for bytes. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AppAssetEnvelope"];
+                };
+            };
+            /** @description No current authority. Discard previous app assets. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Problem"];
         };
