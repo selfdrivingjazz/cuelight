@@ -1264,7 +1264,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/app/remote/tuning": {
+    "/app/signals:exchange": {
         parameters: {
             query?: never;
             header?: never;
@@ -1273,8 +1273,42 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Report the current Cable view, acknowledging a command by ID. Long-poll up to 10 seconds for the next command, independent of phone input. */
-        post: operations["exchangeAppTuning"];
+        /** @description Publish state or acknowledge a signal, then wait for the assigned app's next signal. The bearer fixes the assignment. */
+        post: operations["exchangeAppSignals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/player/signals:exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Exchange signals for the active renderer. App-access pages exchange directly instead. */
+        post: operations["exchangePlayerSignals"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/browser-node/player/signals:exchange": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Browser-node equivalent of POST /player/signals:exchange. */
+        post: operations["exchangeBrowserNodeSignals"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2001,6 +2035,8 @@ export interface components {
             nodeId: components["schemas"]["Id"];
             nodeName: string;
             mediaId: components["schemas"]["Id"];
+            /** @description Supports POST /app/signals:exchange. */
+            signals?: boolean;
         };
         /** @description The node's active phone-remote session; the page renders the QR for url when showQr is set. */
         AppRemote: {
@@ -2010,26 +2046,48 @@ export interface components {
             /** Format: date-time */
             expiresAt: string;
         };
-        TuningCommand: {
+        NodeSignal: {
+            /** Format: uuid */
             id: string;
+            generation: number;
+            type: string;
+            /** @description Up to 4096 JSON bytes. */
+            payload: {
+                [key: string]: unknown;
+            };
             /** Format: date-time */
             expiresAt: string;
-            key: string;
-            channelId?: string;
         };
-        TuningReport: {
+        SignalPage: {
+            generation: number;
+            signal: components["schemas"]["NodeSignal"] | null;
+        };
+        SignalAck: {
+            /** Format: uuid */
+            id: string;
             /** @enum {string} */
-            state: "guide" | "opening" | "playing" | "error";
-            ack?: string;
-            /** @description Channel resolved by this command before opening playback. */
-            ackChannelId?: string;
-            rejected?: boolean;
-            program?: string;
-            channel?: {
-                id: string;
-                name: string;
-                number: number;
+            result: "accepted" | "ignored" | "unsupported" | "failed";
+            /** @description Up to 4096 JSON bytes. */
+            status?: {
+                [key: string]: unknown;
             };
+        };
+        /** @description Maximum 16 KiB. Send state and seq together. Only repeat a sequence for a heartbeat. */
+        SignalExchange: {
+            generation?: number;
+            seq?: number;
+            /** @description Up to 8192 JSON bytes. */
+            state?: {
+                [key: string]: unknown;
+            };
+            /** Format: uuid */
+            causedBy?: string;
+            ack?: components["schemas"]["SignalAck"];
+            /** @default 10 */
+            waitSeconds: number;
+        };
+        PlayerSignalExchange: components["schemas"]["SignalExchange"] & {
+            generation: number;
         };
         AppRemoteEventPage: {
             events: components["schemas"]["RemoteEvent"][];
@@ -2766,6 +2824,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description Pending signal for this assignment, or null after the wait. */
+        SignalPage: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["SignalPage"];
+            };
+        };
         /** @description RFC 9457 problem details. */
         Problem: {
             headers: {
@@ -5438,7 +5505,7 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
-    exchangeAppTuning: {
+    exchangeAppSignals: {
         parameters: {
             query?: never;
             header?: never;
@@ -5447,29 +5514,51 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TuningReport"];
+                "application/json": components["schemas"]["SignalExchange"];
             };
         };
         responses: {
-            /** @description Pending command for this screen and assignment, or null. */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        command: components["schemas"]["TuningCommand"] | null;
-                    };
-                };
+            200: components["responses"]["SignalPage"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    exchangePlayerSignals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlayerSignalExchange"];
             };
+        };
+        responses: {
+            200: components["responses"]["SignalPage"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    exchangeBrowserNodeSignals: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlayerSignalExchange"];
+            };
+        };
+        responses: {
+            200: components["responses"]["SignalPage"];
             default: components["responses"]["Problem"];
         };
     };
     pollAppRemoteEvents: {
         parameters: {
             query?: {
-                /** @description The guide supports exchangeAppTuning. */
-                tuning?: "1";
                 after?: number;
                 waitSeconds?: number;
             };

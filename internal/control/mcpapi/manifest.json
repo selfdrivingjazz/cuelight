@@ -1724,7 +1724,7 @@
     "readOnlyHint": false,
     "role": "protocol"
   },
-  "exchangeAppTuning": {
+  "exchangeAppSignals": {
     "credentials": [
       "appToken"
     ],
@@ -1732,8 +1732,34 @@
     "effect": "edit",
     "idempotentHint": false,
     "method": "POST",
-    "name": "exchange_app_tuning",
-    "path": "/app/remote/tuning",
+    "name": "exchange_app_signals",
+    "path": "/app/signals:exchange",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "exchangeBrowserNodeSignals": {
+    "credentials": [
+      "browserNodeToken"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "exchange_browser_node_signals",
+    "path": "/browser-node/player/signals:exchange",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
+  "exchangePlayerSignals": {
+    "credentials": [
+      "nodeMTLS"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "exchange_player_signals",
+    "path": "/player/signals:exchange",
     "readOnlyHint": false,
     "role": "protocol"
   },
@@ -2058,7 +2084,7 @@
     "credentials": [
       "operatorToken"
     ],
-    "description": "Count matching signed content releases and the subset containing schedules. Excludes external Cable schedules.",
+    "description": "Count matching signed content releases and the subset containing schedules. Excludes external schedules.",
     "destructiveHint": false,
     "effect": "read",
     "idempotentHint": true,

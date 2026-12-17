@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	"time"
+
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 )
 
 func randomID() string {
@@ -25,7 +27,9 @@ type event struct {
 	Resource                      string `json:"resource,omitempty"`
 	Node                          string `json:"nodeId,omitempty"`
 	Target                        string `json:"target,omitempty"`
-	TuneKey                       string `json:"tuneKey,omitempty"`
+	SignalID                      string `json:"signalId,omitempty"`
+	SignalType                    string `json:"signalType,omitempty"`
+	Assignment                    string `json:"assignmentId,omitempty"`
 	Previous                      *int64 `json:"previousVersion,omitempty"`
 	Version                       *int64 `json:"version,omitempty"`
 	Destructive                   bool   `json:"destructive,omitempty"`
@@ -47,6 +51,13 @@ func newEvent(p principal, name string, args map[string]any) *event {
 	}
 	if e.correlation == "" {
 		e.correlation = randomID()
+	}
+	if name == "node_signal" {
+		e.SignalID = validID(args["requestId"])
+		e.Node = validID(args["node"])
+		if kind := text(args["type"]); signals.Type.MatchString(kind) {
+			e.SignalType = kind
+		}
 	}
 	if name == "create_screenshot" {
 		e.Node = validID(objectValue(args["body"])["nodeId"])
@@ -93,6 +104,9 @@ func (s *service) history(ctx context.Context, p principal, args map[string]any)
 	for _, op := range s.ops {
 		if op.allowed(p) {
 			actions = append(actions, "mcp."+op.Name)
+			if op.Name == "node_signal" {
+				actions = append(actions, "mcp.signal_ack")
+			}
 		}
 	}
 	var data []byte
@@ -260,7 +274,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 		return denied
 	}
 	if e.Destructive && p.grant != nil {
-		if _, err := tx.ExecContext(ctx, `SELECT id FROM actors WHERE id=$1 FOR UPDATE`, p.actor.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE`, p.actor.ID); err != nil {
 			return err
 		}
 		var n int

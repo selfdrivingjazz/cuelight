@@ -13,7 +13,7 @@ var adapterDescriptions = map[string]string{
 	"headMediaContent":     "Get the file size, media type and ETag before reading byte ranges.",
 	"getMediaContent":      "Read one byte range as base64. Pass the ETag as ifRange to pin the file revision.",
 	"getMediaThumbnail":    "Read a saved poster as base64 (up to 512 KiB). Screen captures are private.",
-	"getMediaUsage":        "Count matching signed content releases and the subset containing schedules. Excludes external Cable schedules.",
+	"getMediaUsage":        "Count matching signed content releases and the subset containing schedules. Excludes external schedules.",
 	"getNodeCapabilities":  "Check media types, renderer features and output readiness. Organizers also see platform and software versions.",
 	"getResourceUsage":     "Find direct references. Continue with nextCursor.",
 	"listProfiles":         "List saved screen profiles and screen counts.",
@@ -115,7 +115,7 @@ func coverage(data []byte) []byte {
 			panic("duplicate or unreviewed route: " + route)
 		}
 		switch id {
-		case "getPlayerAssignment", "getPlayerPlacements", "getBrowserNodePlacements", "pollAppRemoteEvents", "pollPlayerRemoteEvents", "exchangeAppTuning":
+		case "getPlayerAssignment", "getPlayerPlacements", "getBrowserNodePlacements", "pollAppRemoteEvents", "pollPlayerRemoteEvents", "exchangeAppSignals", "exchangePlayerSignals", "exchangeBrowserNodeSignals":
 			reason += "; long poll"
 		case "getPlayerArtifact", "getAppMediaContent", "getAppMediaThumbnail", "getPlayerSoftwareArtifact", "downloadSoftwareArtifact", "getMediaContent", "getMediaThumbnail", "appendUpload", "completeScreenshot":
 			reason += "; binary"
@@ -131,7 +131,7 @@ func coverage(data []byte) []byte {
 	fmt.Fprintln(&out, ` 
 Member and organizer rows require operator scopes or a signed delegation within those scopes. Organizer is a minimum role. On dual-auth routes only the operator path is bound; placement credentials never authenticate MCP. Native-only requires the original operator API. Protocol-only routes keep their own authentication, including digest-limited app and browser query tokens. GET implies HEAD unless separately shown. * denotes a transport or UI mount.
 
-Additional MCP workflows: import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), cable_tune and cable_now_playing (member; delegated tune scope bound to one Cable media ID), audit_events (organizer; scoped history, security_admin for direct operators).
+Additional MCP workflows: import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), node_signal (member; node_signal; optional pinned launch needs delegated launch_program), get_program_state (member; program_state), audit_events (organizer; scoped history, security_admin for direct operators).
 
 Route | Access | MCP tool | HTTP credentials and scopes | Review
 --- | --- | --- | --- | ---`)

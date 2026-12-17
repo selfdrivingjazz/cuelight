@@ -90,7 +90,7 @@ func TestRouteInventory(t *testing.T) {
 				add(method, route)
 				return true
 			}
-			if pkg == "webnode" && !strings.HasPrefix(route, "/browser-nodes") {
+			if pkg == "composition" && receiver.Name == "browserPlayer" || pkg == "webnode" && !strings.HasPrefix(route, "/browser-nodes") {
 				route = "/browser-node" + route
 			}
 			add(method, "/api/v1"+route)

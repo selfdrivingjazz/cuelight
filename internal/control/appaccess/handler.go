@@ -15,6 +15,8 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/page"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playlist"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
 // Identity resolves the requesting node (mTLS or browser-node bearer).
@@ -64,6 +66,10 @@ type RemoteSessions interface {
 	Poll(ctx context.Context, nodeID, id string, after int64, wait time.Duration) (remote.EventPage, error)
 }
 
+type SignalMailbox interface {
+	ExchangeSignals(context.Context, string, string, signals.Exchange) (*client.Signal, error)
+}
+
 type AppDependencies struct {
 	Service *Service
 	// Media serves read-only /media, /media/{id}, /media/{id}/content and
@@ -71,7 +77,7 @@ type AppDependencies struct {
 	Media     http.Handler
 	Playlists playlist.Repository
 	Remote    RemoteSessions
-	Tuning    *remote.Tuning
+	Signals   SignalMailbox
 }
 
 // AppContext tells a page which screen and media item it is running as.
@@ -79,6 +85,7 @@ type AppContext struct {
 	NodeID   string `json:"nodeId"`
 	NodeName string `json:"nodeName"`
 	MediaID  string `json:"mediaId"`
+	Signals  bool   `json:"signals"`
 }
 
 // AppRemote is the phone remote a page may show (for example as a QR code).
@@ -113,7 +120,7 @@ func NewAppHandler(deps AppDependencies) http.Handler {
 	mux.HandleFunc("GET /app/playlists/{playlistId}", h.authorized(false, h.playlist))
 	mux.HandleFunc("GET /app/remote/events", h.authorized(false, h.remoteEvents))
 	mux.HandleFunc("POST /app/remote/controls", h.authorized(false, h.setControls))
-	mux.HandleFunc("POST /app/remote/tuning", h.authorized(false, h.tuning))
+	mux.HandleFunc("POST /app/signals:exchange", h.authorized(false, h.signals))
 	mux.HandleFunc("POST /app/token:renew", h.authorized(false, h.renew))
 	return WithCORS(mux)
 }
@@ -160,7 +167,7 @@ func (h appHandler) authorized(allowQuery bool, next func(http.ResponseWriter, *
 }
 
 func (h appHandler) context(w http.ResponseWriter, _ *http.Request, grant Grant) {
-	writeJSON(w, http.StatusOK, AppContext{NodeID: grant.NodeID, NodeName: grant.NodeName, MediaID: grant.MediaID})
+	writeJSON(w, http.StatusOK, AppContext{NodeID: grant.NodeID, NodeName: grant.NodeName, MediaID: grant.MediaID, Signals: h.deps.Signals != nil})
 }
 
 // media delegates to the library's media handler under /media as a
@@ -246,44 +253,65 @@ func (h appHandler) setControls(w http.ResponseWriter, r *http.Request, grant Gr
 	}
 }
 
-func screen(grant Grant) remote.Screen {
-	return remote.Screen{NodeID: grant.NodeID, MediaID: grant.MediaID, Generation: grant.Generation}
+func (h appHandler) signals(w http.ResponseWriter, r *http.Request, grant Grant) {
+	exchange(w, r, h.deps.Signals, grant, func() bool {
+		current, err := h.deps.Service.Authenticate(r.Context(), r.Header.Get("Authorization")[7:])
+		return err == nil && current.Generation == grant.Generation && current.MediaID == grant.MediaID
+	})
 }
 
-func (h appHandler) tuning(w http.ResponseWriter, r *http.Request, grant Grant) {
-	if h.deps.Tuning == nil {
-		writeError(w, ErrNotFound)
-		return
-	}
-	var report remote.Report
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&report) != nil || decoder.Decode(new(any)) != io.EOF || !report.Valid() {
-		writeError(w, ErrInvalid)
-		return
-	}
-	cmd, err := h.deps.Tuning.Exchange(r.Context(), screen(grant), report)
-	if err != nil {
-		if errors.Is(err, remote.ErrStale) {
-			writeError(w, ErrUnauthorized)
-		}
-		return
-	}
-	if cmd != nil {
-		current, err := h.deps.Service.Authenticate(r.Context(), r.Header.Get("Authorization")[7:])
-		if err != nil || current.Generation != grant.Generation {
+// PlayerSignals serves both native and browser players. Unlike app bearers,
+// their credentials outlive an assignment, so generation is mandatory.
+func PlayerSignals(mailbox SignalMailbox, identity Identity) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		node, err := identity(r)
+		if err != nil || node == "" {
 			writeError(w, ErrUnauthorized)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		exchange(w, r, mailbox, Grant{NodeID: node}, func() bool {
+			current, err := identity(r)
+			return err == nil && current == node
+		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"command": cmd})
+}
+
+func exchange(w http.ResponseWriter, r *http.Request, mailbox SignalMailbox, grant Grant, authorized func() bool) {
+	if mailbox == nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	x := &signals.Exchange{WaitSeconds: 10, Generation: grant.Generation}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&x) != nil || x == nil || decoder.Decode(new(any)) != io.EOF || !x.Valid() {
+		writeError(w, ErrInvalid)
+		return
+	}
+	if x.Generation == 0 {
+		writeError(w, ErrInvalid)
+		return
+	}
+	if grant.Generation != 0 && grant.Generation != x.Generation {
+		writeProblem(w, http.StatusConflict, signals.ErrStale)
+		return
+	}
+	cmd, err := mailbox.ExchangeSignals(r.Context(), grant.NodeID, grant.MediaID, *x)
+	switch {
+	case errors.Is(err, signals.ErrStale):
+		writeProblem(w, http.StatusConflict, err)
+	case err != nil:
+		writeError(w, err)
+	case !authorized():
+		writeError(w, ErrUnauthorized)
+	default:
+		writeJSON(w, http.StatusOK, client.SignalPage{Signal: cmd, Generation: x.Generation})
+	}
 }
 
 func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant Grant) {
 	query := r.URL.Query()
-	if h.deps.Tuning != nil && query.Get("tuning") != "1" {
-		h.deps.Tuning.LegacyPoll(screen(grant))
-	}
 	after, err := strconv.ParseInt(defaultValue(query.Get("after"), "0"), 10, 64)
 	if err != nil || after < 0 {
 		writeError(w, ErrInvalid)

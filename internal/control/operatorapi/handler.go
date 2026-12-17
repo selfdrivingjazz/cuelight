@@ -206,7 +206,7 @@ func resourceType(r *http.Request) string {
 	}
 }
 func resourceID(r *http.Request) string {
-	for _, key := range []string{"nodeId", "uploadId", "assetId", "releaseId", "deploymentId", "channelId", "programId", "tokenId", "profileId", "compositionId"} {
+	for _, key := range []string{"nodeId", "uploadId", "assetId", "releaseId", "tokenId", "profileId", "compositionId"} {
 		if value := r.PathValue(key); value != "" {
 			return value
 		}

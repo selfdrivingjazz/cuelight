@@ -57,7 +57,7 @@ tags:
       returns a successor. Pages authenticate /app/* with `Authorization: Bearer <token>`
       (media content and thumbnails also accept the access_token query parameter). /app/*
       responses carry `Access-Control-Allow-Origin: *`, allow OPTIONS preflight, use no
-      cookies, and are read-only except token renewal and remote control and tuning reports. Nodes do not inject native remote input
+      cookies, and are read-only except token renewal, remote controls and signal exchanges. Nodes do not inject native remote input
       into app pages and do not show their own remote QR overlay for them; the page polls
       /app/remote/events and renders the phone-remote QR itself from the remote field.
 paths:
@@ -1862,30 +1862,47 @@ paths:
               schema: {$ref: "#/components/schemas/Playlist"}
         "401": {$ref: "#/components/responses/Problem"}
         default: {$ref: "#/components/responses/Problem"}
-  /app/remote/tuning:
+  /app/signals:exchange:
     post:
       tags: [app]
-      operationId: exchangeAppTuning
+      operationId: exchangeAppSignals
       security: [{appToken: []}]
-      description: Report the current Cable view, acknowledging a command by ID. Long-poll up to 10 seconds for the next command, independent of phone input.
+      description: Publish state or acknowledge a signal, then wait for the assigned app's next signal. The bearer fixes the assignment.
       requestBody:
         required: true
         content:
           application/json:
-            schema: {$ref: "#/components/schemas/TuningReport"}
+            schema: {$ref: "#/components/schemas/SignalExchange"}
       responses:
-        "200":
-          description: Pending command for this screen and assignment, or null.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [command]
-                properties:
-                  command:
-                    oneOf:
-                      - {$ref: "#/components/schemas/TuningCommand"}
-                      - {type: "null"}
+        "200": {$ref: "#/components/responses/SignalPage"}
+        default: {$ref: "#/components/responses/Problem"}
+  /player/signals:exchange:
+    post:
+      tags: [player]
+      operationId: exchangePlayerSignals
+      security: [{nodeMTLS: []}]
+      description: Exchange signals for the active renderer. App-access pages exchange directly instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PlayerSignalExchange"}
+      responses:
+        "200": {$ref: "#/components/responses/SignalPage"}
+        default: {$ref: "#/components/responses/Problem"}
+  /browser-node/player/signals:exchange:
+    post:
+      tags: [browser-node]
+      operationId: exchangeBrowserNodeSignals
+      security: [{browserNodeToken: []}]
+      description: Browser-node equivalent of POST /player/signals:exchange.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/PlayerSignalExchange"}
+      responses:
+        "200": {$ref: "#/components/responses/SignalPage"}
         default: {$ref: "#/components/responses/Problem"}
   /app/remote/events:
     get:
@@ -1893,7 +1910,6 @@ paths:
       operationId: pollAppRemoteEvents
       security: [{appToken: []}]
       parameters:
-        - {name: tuning, in: query, schema: {type: string, enum: ["1"]}, description: The guide supports exchangeAppTuning.}
         - name: after
           in: query
           schema: {type: integer, format: int64, minimum: 0, default: 0}
@@ -2481,6 +2497,11 @@ components:
   headers:
     ETag: {schema: {type: string}}
   responses:
+    SignalPage:
+      description: Pending signal for this assignment, or null after the wait.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/SignalPage"}
     Problem:
       description: RFC 9457 problem details.
       content:
@@ -2904,6 +2925,7 @@ components:
         nodeId: {$ref: "#/components/schemas/Id"}
         nodeName: {type: string}
         mediaId: {$ref: "#/components/schemas/Id"}
+        signals: {type: boolean, description: Supports POST /app/signals:exchange.}
     AppRemote:
       type: object
       additionalProperties: false
@@ -2913,33 +2935,56 @@ components:
         url: {type: string, format: uri}
         showQr: {type: boolean}
         expiresAt: {type: string, format: date-time}
-    TuningCommand:
+    NodeSignal:
       type: object
       additionalProperties: false
-      required: [id, key, expiresAt]
+      required: [id, generation, type, payload, expiresAt]
       properties:
-        id: {type: string}
+        id: {type: string, format: uuid}
+        generation: {type: integer, minimum: 1}
+        type: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$'}
+        payload: {type: object, additionalProperties: true, description: Up to 4096 JSON bytes.}
         expiresAt: {type: string, format: date-time}
-        key: {type: string, pattern: '^(Guide|ChannelUp|ChannelDown|ChannelNumber:[1-9][0-9]{0,3})$'}
-        channelId: {type: string}
-    TuningReport:
+    SignalPage:
       type: object
       additionalProperties: false
-      required: [state]
+      required: [generation, signal]
       properties:
-        state: {type: string, enum: [guide, opening, playing, error]}
-        ack: {type: string, maxLength: 64}
-        ackChannelId: {type: string, maxLength: 80, description: Channel resolved by this command before opening playback.}
-        rejected: {type: boolean}
-        program: {type: string, maxLength: 2048}
-        channel:
-          type: object
-          additionalProperties: false
-          required: [id, name, number]
+        generation: {type: integer, minimum: 1}
+        signal:
+          oneOf:
+            - {$ref: "#/components/schemas/NodeSignal"}
+            - {type: "null"}
+    SignalAck:
+      type: object
+      additionalProperties: false
+      required: [id, result]
+      properties:
+        id: {type: string, format: uuid}
+        result: {type: string, enum: [accepted, ignored, unsupported, failed]}
+        status: {type: object, additionalProperties: true, description: Up to 4096 JSON bytes.}
+    SignalExchange:
+      type: object
+      description: Maximum 16 KiB. Send state and seq together. Only repeat a sequence for a heartbeat.
+      additionalProperties: false
+      dependentRequired:
+        state: [seq]
+        seq: [state]
+        causedBy: [state]
+      properties:
+        generation: {type: integer, minimum: 1}
+        seq: {type: integer, minimum: 1, maximum: 9007199254740991}
+        state: {type: object, additionalProperties: true, description: Up to 8192 JSON bytes.}
+        causedBy: {type: string, format: uuid}
+        ack: {$ref: "#/components/schemas/SignalAck"}
+        waitSeconds: {type: integer, minimum: 0, maximum: 10, default: 10}
+    PlayerSignalExchange:
+      allOf:
+        - {$ref: "#/components/schemas/SignalExchange"}
+        - type: object
+          required: [generation]
           properties:
-            id: {type: string, minLength: 1, maxLength: 80}
-            name: {type: string, minLength: 1, maxLength: 512}
-            number: {type: integer, minimum: 1, maximum: 9999}
+            generation: {type: integer, minimum: 1}
     AppRemoteEventPage:
       type: object
       additionalProperties: false

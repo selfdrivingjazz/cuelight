@@ -22,11 +22,12 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
-	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 	"github.com/selfdrivingjazz/cuelight/internal/control/software"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
 	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
 type args = map[string]any
@@ -48,10 +49,14 @@ func TestCatalog(t *testing.T) {
 			t.Fatal(key)
 		}
 	}
-	tuner := principal{grant: &grant{CableMediaID: randomID()}, actor: auth.Actor{Scopes: []string{"tune"}}, role: "member"}
-	for key, op := range ops {
-		if op.allowed(tuner) != (key == "cableTune" || key == "cableNowPlaying") {
-			t.Fatal(key)
+	for _, scope := range []string{"node_signal", "program_state"} {
+		for _, delegated := range []*grant{nil, {ProgramMediaID: randomID()}} {
+			sender := principal{grant: delegated, actor: auth.Actor{Scopes: []string{scope}}, role: "member"}
+			for key, op := range ops {
+				if op.allowed(sender) != (key == "nodeSignal" && scope == "node_signal" || key == "getProgramState" && scope == "program_state") {
+					t.Fatal(key, scope)
+				}
+			}
 		}
 	}
 	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "body": args{"expectedGeneration": 0.0, "mediaId": randomID()}}) == nil {
@@ -128,8 +133,22 @@ func TestDelegatedWorkflows(t *testing.T) {
 	b64 := base64.RawURLEncoding.EncodeToString
 	bearer := randomID() + randomID()
 	g := grant{TokenSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(bearer))), PublicKey: b64(der), Issuer: "https://mount.example", Audience: "https://control.example/mcp", Role: "organizer", Scopes: scopes}
-	g.CableMediaID = randomID()
-	tuning := &remote.Tuning{}
+	g.ProgramMediaID = randomID()
+	g.SignalTypes = []string{"slides.next"}
+	g.NodeIDs = []string{"*"}
+	for _, mutate := range []func(*grant){
+		func(bad *grant) { bad.ProgramMediaID = "" },
+		func(bad *grant) { bad.NodeIDs = nil },
+		func(bad *grant) { bad.NodeIDs = []string{"*", node} },
+		func(bad *grant) { bad.SignalTypes = []string{"*"} },
+		func(bad *grant) { bad.Scopes, bad.SignalTypes = []string{"program_state", "launch_program"}, nil },
+	} {
+		bad := g
+		mutate(&bad)
+		if _, err := parseGrants(string(enc([]grant{bad}))); err == nil {
+			t.Fatal("accepted an unrestricted program grant")
+		}
+	}
 	adapter := store.NewOperatorAdapter(st)
 	lib, err := media.NewAuthoredService(adapter, randomID)
 	if err != nil {
@@ -146,7 +165,6 @@ func TestDelegatedWorkflows(t *testing.T) {
 	operator.ReleasePages = st
 	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
 	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
-		Tuning:   tuning,
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
 		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
@@ -412,11 +430,63 @@ func TestDelegatedWorkflows(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(*) FILTER(WHERE action='mcp.create_playlist' AND result->>'outcome'='ok'),count(*) FILTER(WHERE result->>'outcome'='denied' AND result->>'resource'=$1),bool_or(result::text LIKE '%private revision%' OR result::text LIKE '%sensitive%') FROM audit_events`, placement["id"]).Scan(&successes, &refusals, &leaked); err != nil || successes != 1 || refusals == 0 || leaked {
 		t.Fatalf("audit: %d %d %t %v", successes, refusals, leaked, err)
 	}
-	t.Run("tuning is pinned, attributed, and rate limited independently by actor and node", func(t *testing.T) {
+	t.Run("signals are pinned, attributed, and rate limited independently by actor and node", func(t *testing.T) {
 		id, second := randomID(), randomID()
 		exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Bedroom','active',$1),($2,'Living','active',$2)`, id, second)
-		exec(`INSERT INTO media(id,kind,url,title,app_access,created_by,updated_by) VALUES($1,'web','https://example.com/guide','Cable',true,$2,$2)`, g.CableMediaID, actor)
-		t.Run("simultaneous cold tunes create one assignment", func(t *testing.T) {
+		exec(`INSERT INTO media(id,kind,url,title,app_access,created_by,updated_by) VALUES($1,'web','https://example.com/slides','Slides',true,$2,$2)`, g.ProgramMediaID, actor)
+		request := func(node string) args {
+			return args{"node": node, "ensureMediaId": g.ProgramMediaID, "requestId": randomID(), "type": "slides.next", "payload": args{"title": "private slide"}}
+		}
+		receive := func(node string, seq int64) {
+			t.Helper()
+			deadline := time.Now().Add(3 * time.Second)
+			for time.Now().Before(deadline) {
+				cmd, err := st.ExchangeSignals(t.Context(), node, g.ProgramMediaID, signals.Exchange{Generation: 1})
+				if err != nil && err != signals.ErrStale {
+					t.Fatal(err)
+				}
+				if cmd == nil {
+					time.Sleep(10 * time.Millisecond)
+					continue
+				}
+				if cmd.Type != "slides.next" || !bytes.Contains(cmd.Payload, []byte("private slide")) {
+					t.Fatalf("wrong delivery: %v", cmd)
+				}
+				_, err = st.ExchangeSignals(t.Context(), node, g.ProgramMediaID, signals.Exchange{
+					Generation: 1, Seq: seq, State: enc(args{"slide": seq}), CausedBy: cmd.ID,
+					Ack: &client.SignalAck{ID: cmd.ID, Result: "accepted", Status: enc(args{"note": "private receipt"})},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			t.Fatal("signal did not arrive")
+		}
+		t.Run("concurrent requests can reference the same operator", func(t *testing.T) {
+			// A concurrent request's idempotency claim holds this actor FK lock
+			// until commit, even when the requests target different screens.
+			claim, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer claim.Rollback()
+			if _, err := claim.Exec(`SELECT FROM actors WHERE id=$1 FOR KEY SHARE`, adminID); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.Exec(`SET LOCAL lock_timeout='500ms'`); err != nil {
+				t.Fatal(err)
+			}
+			if err := signalQuota(t.Context(), tx, adminID, id); err != nil {
+				t.Fatal("concurrent operator send blocked", err)
+			}
+		})
+		t.Run("simultaneous cold signals create one assignment", func(t *testing.T) {
 			cold := randomID()
 			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Cold','active',$1)`, cold)
 			// Both statements must start before either can create its assignment.
@@ -428,11 +498,10 @@ func TestDelegatedWorkflows(t *testing.T) {
 			if _, err = lock.Exec(`SELECT FROM nodes WHERE id=$1 FOR UPDATE`, cold); err != nil {
 				t.Fatal(err)
 			}
-			tuning.LegacyPoll(remote.Screen{NodeID: cold, MediaID: g.CableMediaID, Generation: 1})
 			done := make(chan args, 2)
 			for _, viewer := range []string{"first", "second"} {
 				go func() {
-					done <- call(viewer, "cable_tune", args{"node": cold, "mediaId": g.CableMediaID, "key": "Guide"}, false)
+					done <- call(viewer, "node_signal", request(cold), false)
 				}()
 			}
 			deadline := time.Now().Add(3 * time.Second)
@@ -445,57 +514,82 @@ func TestDelegatedWorkflows(t *testing.T) {
 					break
 				}
 				if time.Now().After(deadline) {
-					t.Fatal("both tunes did not reach node lock")
+					t.Fatal("both sends did not reach node lock")
 				}
 				time.Sleep(time.Millisecond)
 			}
 			if err := lock.Commit(); err != nil {
 				t.Fatal(err)
 			}
+			deadline = time.Now().Add(3 * time.Second)
+			for {
+				var sent int
+				if err := db.QueryRow(`SELECT count(*) FROM audit_events WHERE action='mcp.node_signal' AND result->>'nodeId'=$1 AND result->>'outcome'='ok'`, cold).Scan(&sent); err != nil {
+					t.Fatal(err)
+				}
+				if sent == 2 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("concurrent sends did not commit")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			receive(cold, 1)
+			outcomes := map[string]int{}
 			for range 2 {
 				select {
 				case out := <-done:
-					if out["state"] != "unsupported" {
-						t.Fatal(out)
-					}
+					outcomes[text(out["delivery"])]++
 				case <-time.After(3 * time.Second):
-					t.Fatal("tune failed to use first generation")
+					t.Fatal("sender failed to see receipt")
 				}
+			}
+			if outcomes["accepted"] != 1 || outcomes["superseded"] != 1 {
+				t.Fatal(outcomes)
 			}
 			var n int
 			if err := db.QueryRow(`SELECT count(*) FROM assignments WHERE node_id=$1`, cold).Scan(&n); err != nil || n != 1 {
 				t.Fatal(n, err)
 			}
 		})
-		request := args{"node": "bedroom", "mediaId": mediaID, "key": "ChannelNumber:66", "channelId": randomID()}
-		call("viewer", "cable_tune", request, true)
-		request["mediaId"] = g.CableMediaID
-		status := args{"node": id, "mediaId": g.CableMediaID}
-		if out := call("viewer", "cable_now_playing", status, false); out["state"] != "not_assigned" {
+		for key, value := range (args{"ensureMediaId": mediaID, "type": "other.next", "expectedGeneration": 1, "payload": args{"oversize": string(bytes.Repeat([]byte("x"), 4096))}}) {
+			input := request(id)
+			input[key] = value
+			call("viewer", "node_signal", input, true)
+		}
+		status := args{"node": id, "expectedMediaId": g.ProgramMediaID}
+		if out := call("viewer", "get_program_state", status, false); out["delivery"] != "not_assigned" {
 			t.Fatal(out)
 		}
-		for range 4 {
-			target := remote.Screen{NodeID: id, MediaID: g.CableMediaID, Generation: 1}
-			go func() {
-				cmd, err := tuning.Exchange(t.Context(), target, remote.Report{State: "guide"})
-				if err != nil || cmd == nil {
-					return
+		for seq := int64(1); seq <= 4; seq++ {
+			input := request("bedroom")
+			done := make(chan args, 1)
+			go func() { done <- call("viewer", "node_signal", input, false) }()
+			receive(id, seq)
+			select {
+			case out := <-done:
+				if out["delivery"] != "accepted" || out["causedBy"] != input["requestId"] || objectValue(out["state"])["slide"] != float64(seq) {
+					t.Fatal(out)
 				}
-				tuning.Exchange(t.Context(), target, remote.Report{State: "playing", Ack: cmd.ID, AckChannelID: cmd.ChannelID, Channel: &remote.Channel{ID: cmd.ChannelID, Number: 66, Name: "TV"}})
-			}()
-			if out := call("viewer", "cable_tune", request, false); out["state"] != "playing" || out["confirmed"] != true {
-				t.Fatal(out)
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing receipt")
 			}
+			if out := call("viewer", "node_signal", input, false); out["delivery"] != "accepted" {
+				t.Fatal("replayed send lost receipt", out)
+			}
+			input["payload"] = args{"different": true}
+			call("viewer", "node_signal", input, true)
 		}
-		call("other-viewer", "cable_tune", request, true)
-		request["node"] = second
-		call("viewer", "cable_tune", request, true)
-		if out := call("viewer", "cable_now_playing", status, false); out["confirmed"] != true {
+		call("other-viewer", "node_signal", request(id), true)
+		call("viewer", "node_signal", request(second), true)
+		if out := call("viewer", "get_program_state", status, false); objectValue(out["state"])["slide"] != 4.0 || out["ack"] != nil {
 			t.Fatal(out)
 		}
-		var count int
-		if err := db.QueryRow(`SELECT count(*) FROM audit_events e JOIN actors a ON e.actor_id=a.id JOIN assignments s ON s.node_id=$1 AND s.desired_generation=1 AND s.media_id=$2 WHERE a.mcp_subject='viewer' AND action='mcp.cable_tune' AND result->>'nodeId'=$1::text AND result->>'tuneKey'='ChannelNumber:66' AND result->>'outcome'='ok'`, id, g.CableMediaID).Scan(&count); err != nil || count != 4 {
-			t.Fatal(count, err)
+		var count, acks int
+		var leaked bool
+		if err := db.QueryRow(`SELECT count(*) FILTER(WHERE action='mcp.node_signal' AND result->>'outcome'='ok'),count(*) FILTER(WHERE action='mcp.signal_ack' AND result->>'outcome'='accepted'),bool_or(result::text LIKE '%private%') FROM audit_events e JOIN actors a ON e.actor_id=a.id WHERE a.mcp_subject='viewer' AND result->>'nodeId'=$1 AND result->>'signalType'='slides.next'`, id).Scan(&count, &acks, &leaked); err != nil || count != 4 || acks != 4 || leaked {
+			t.Fatal(count, acks, leaked, err)
 		}
 	})
 	exec(`ALTER TABLE audit_events ADD CONSTRAINT reject_edit CHECK (action <> 'mcp.update_playlist' OR result->>'outcome'<>'ok') NOT VALID`)

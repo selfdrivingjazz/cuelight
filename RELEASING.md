@@ -9,6 +9,8 @@ that verify against the keys compiled into `internal/updates`.
 
 **Upgrading control to 0.5.2:** back up the PostgreSQL database and controller state together before starting the new binary. Running Cuelight apps briefly reload the same content so their players can obtain assignment-bound credentials.
 
+**Upgrading to program signals:** deploy a Cable version supporting both protocols first. Back up the database, controller state and grants. In the Cable bridge grant replace `tune` with `node_signal`, `program_state` and `launch_program`, rename `cableMediaId` to `programMediaId`, and set `nodeIds` to the permitted screen IDs (or `["*"]` for all) and `signalTypes` to `["cable.tune.v1"]`. Restart control with the new binary and grants together. Already-open guides use Cable's translator; no assignment refresh is required. Check the guide's state before retrying an in-flight tune. For rollback restore the old grants with the matching binary and database before reverting Cable.
+
 **Rollback:** stop control and record each node’s highest desired and observed generations and placement revision. Restore the matching pre-upgrade database, state and binary. Copy acknowledged events since the backup into the restored database for matching node IDs and event epochs. Before restarting, republish every restored assignment above both the saved and restored generations, carrying the release, delivery mode, remote settings and placements forward. Advance placement revisions above both values as well. Players ignore previously accepted generations and do not resend acknowledged events. Check fresh event acknowledgements, observed generations and original content digests after restart.
 
 ## Cut a release

@@ -20,18 +20,21 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 )
 
 var denied = errors.New("Permission denied.")
 var invalid = errors.New("Invalid tool arguments.")
 var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-var via = regexp.MustCompile(`^(oauth|eval|member-agent|cable|service:[a-zA-Z0-9_-]{1,64})$`)
-var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import", "tune"}
+var via = regexp.MustCompile(`^(oauth|eval|member-agent|service:[a-zA-Z0-9_-]{1,64})$`)
+var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import", "node_signal", "program_state", "launch_program"}
 
 type grant struct {
 	TokenSHA256, PublicKey, Issuer, Audience, Role string
 	Scopes                                         []string
-	CableMediaID                                   string `json:"cableMediaId,omitempty"`
+	ProgramMediaID                                 string   `json:"programMediaId,omitempty"`
+	NodeIDs                                        []string `json:"nodeIds,omitempty"`
+	SignalTypes                                    []string `json:"signalTypes,omitempty"`
 	key                                            ed25519.PublicKey
 }
 
@@ -69,8 +72,24 @@ func parseGrants(raw string) ([]grant, error) {
 			return nil, bad
 		}
 		g.key = pub
-		if slices.Contains(g.Scopes, "tune") != (g.CableMediaID != "") || g.CableMediaID != "" && !uuid.MatchString(g.CableMediaID) {
+		send := slices.Contains(g.Scopes, "node_signal")
+		program := send || slices.Contains(g.Scopes, "program_state")
+		if program != (g.ProgramMediaID != "") || program != (len(g.NodeIDs) != 0) ||
+			program && !uuid.MatchString(g.ProgramMediaID) || send != (len(g.SignalTypes) != 0) ||
+			!send && slices.Contains(g.Scopes, "launch_program") {
 			return nil, bad
+		}
+		g.ProgramMediaID = strings.ToLower(g.ProgramMediaID)
+		for j, node := range g.NodeIDs {
+			if !uuid.MatchString(node) && !(node == "*" && len(g.NodeIDs) == 1) {
+				return nil, bad
+			}
+			g.NodeIDs[j] = strings.ToLower(node)
+		}
+		for _, kind := range g.SignalTypes {
+			if !signals.Type.MatchString(kind) {
+				return nil, bad
+			}
 		}
 		for _, other := range grants[:i] {
 			if other.TokenSHA256 == g.TokenSHA256 {

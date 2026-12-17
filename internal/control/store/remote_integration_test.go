@@ -102,12 +102,10 @@ func TestPostgresLegacyAppUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	const name = "0022_app_token_assignment.sql"
-	for _, m := range migrations {
-		if m.Name == name {
-			exec(m.Down)
-		}
+	for i := len(migrations) - 1; i >= 0 && migrations[i].Name >= name; i-- {
+		exec(migrations[i].Down)
 	}
-	exec(`DELETE FROM cuelight_schema_migrations WHERE name=$1`, name)
+	exec(`DELETE FROM cuelight_schema_migrations WHERE name>=$1`, name)
 	for range 2 {
 		if err := persistence.ApplyMigrations(ctx, db, fs); err != nil {
 			t.Fatal(err)
@@ -125,21 +123,17 @@ func TestPostgresLegacyAppUpgrade(t *testing.T) {
 	if err := db.QueryRow(`SELECT content->>'text' FROM node_placements WHERE node_id=$1 AND assignment_id=$2`, node, a.ID).Scan(&text); err != nil || text != "live" {
 		t.Fatal("lost placement", text, err)
 	}
-	tuner := &remote.Tuning{}
-	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Tuning: tuner})
-	target := remote.Screen{NodeID: node, MediaID: guide.ID, Generation: a.DesiredGeneration}
-	queued, cancel := context.WithCancel(ctx)
-	cancel()
-	tuner.Tune(queued, target, remote.Command{ID: "first", Key: "ChannelUp"})
+	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Signals: repo})
+	exec(`INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at) VALUES ($1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, node, a.ID)
 	exchange := func(token string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodPost, "/app/remote/tuning", strings.NewReader(`{"state":"guide"}`))
+		req := httptest.NewRequest(http.MethodPost, "/app/signals:exchange", strings.NewReader(`{"state":{"slide":1},"seq":1,"waitSeconds":0}`))
 		req.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
 		app.ServeHTTP(w, req)
 		return w
 	}
 	for _, legacy := range []string{old.Token, renewal.Token} {
-		if w := exchange(legacy); w.Code != 401 || tuner.Current(target).State != "unknown" {
+		if w := exchange(legacy); w.Code != 401 {
 			t.Fatal("legacy token accepted", w.Code)
 		}
 	}
@@ -151,7 +145,7 @@ func TestPostgresLegacyAppUpgrade(t *testing.T) {
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &fresh) != nil {
 		t.Fatal("player mint failed", w.Code)
 	}
-	if w := exchange(fresh.Token); w.Code != 200 || !strings.Contains(w.Body.String(), "ChannelUp") {
+	if w := exchange(fresh.Token); w.Code != 200 || !strings.Contains(w.Body.String(), "slides.next") {
 		t.Fatal("new token failed", w.Code)
 	}
 }
@@ -179,22 +173,20 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	// The restarted control plane starts without sessions.
 	now := time.Now()
 	sessions := &remote.Service{Policies: repository, PublicURL: "https://phone.example:8486", TTL: 12 * time.Hour, Now: func() time.Time { return now }}
-	tuning := &remote.Tuning{}
-	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions, Tuning: tuning})
-	t.Run("app tuning needs the screen token and no phone session", func(t *testing.T) {
-		target := remote.Screen{NodeID: nodeID, MediaID: guide.ID, Generation: assigned.DesiredGeneration}
-		cancelled, cancel := context.WithCancel(ctx)
-		cancel()
-		tuning.Tune(cancelled, target, remote.Command{ID: "command", Key: "ChannelDown"})
+	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Remote: sessions, Signals: repository})
+	t.Run("app signals need a screen token but no phone session", func(t *testing.T) {
+		if _, err := repository.db.Exec(`INSERT INTO node_signals (node_id,assignment_id,id,type,payload,expires_at) VALUES ($1,$2,gen_random_uuid(),'slides.next','{}',now()+interval '1 minute')`, nodeID, assigned.ID); err != nil {
+			t.Fatal(err)
+		}
 		for _, tc := range []struct {
 			token, body string
 			status      int
-		}{{"bad", `{"state":"guide"}`, 401}, {appToken.Token, `{"state":"playing"}`, 400}, {appToken.Token, `{"state":"guide"}`, 200}} {
-			req := httptest.NewRequest(http.MethodPost, "/app/remote/tuning", strings.NewReader(tc.body))
+		}{{"bad", `{}`, 401}, {appToken.Token, `{"state":{}}`, 400}, {appToken.Token, `{"generation":2}`, 409}, {appToken.Token, `{"waitSeconds":0}`, 200}} {
+			req := httptest.NewRequest(http.MethodPost, "/app/signals:exchange", strings.NewReader(tc.body))
 			req.Header.Set("Authorization", "Bearer "+tc.token)
 			w := httptest.NewRecorder()
 			app.ServeHTTP(w, req)
-			if w.Code != tc.status || strings.Contains(w.Body.String(), "ChannelDown") != (w.Code == 200) {
+			if w.Code != tc.status || strings.Contains(w.Body.String(), "slides.next") != (w.Code == 200) {
 				t.Fatal(w.Code, w.Body.String())
 			}
 		}

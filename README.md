@@ -296,22 +296,52 @@ Each entry needs `tokenSha256` (hex digest of an independent random bearer),
 `issuer`, `audience` (the HTTPS `/mcp` URL), `publicKey` (base64url Ed25519
 SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
 (selected from `node_read`, `node_write`, `assignment_read`,
-`assignment_write`, `media_read`, `media_write`, `release_read`, `import`, `tune`). An `import`-only
+`assignment_write`, `media_read`, `media_write`, `release_read`, `import`,
+`node_signal`, `program_state`, `launch_program`). An `import`-only
 grant cannot list the library or control screens. These bearers do not work
 on REST. Restart control after rotating or removing a grant.
 
-Give Cable's delegated `tune` grant a `cableMediaId` pin for the published
-app. `cable_tune` can switch a single screen to that app without general
-assignment permissions. `cable_now_playing` reports the guide's view, not
-the schedule. Use Cable's `tune` and `now_playing` tools to resolve channels
-by name or number. Each screen and requester can make four changes in ten
-seconds. Reload guides opened before the upgrade.
+`node_signal` sends a message to one assigned program by screen name or ID.
+Use the `node_signal` scope and a fresh UUID for `requestId`. For example:
+`{"node":"left 1","type":"slides.next","payload":{"count":1},"requestId":"724f9394-a443-4398-bff1-b4b9c2917d63"}`.
+Reuse the same arguments on retry. `expectedGeneration` rejects a changed
+assignment. Each screen and requester can send four signals in ten seconds.
+A new signal supersedes the previous one. The call waits up to six seconds
+for an acknowledgement; `pending` can still be delivered for up to 45 seconds
+from dispatch. `accepted` means the program accepted the request, not that
+playback started.
+
+`get_program_state` requires `program_state`. Give `node` and optionally
+`signalId` to include the receipt. `afterSeq` and `waitMs` (up to 6000) wait
+for a newer report. `expectedMediaId` filters to one assigned media item.
+Reports older than 25 seconds are omitted. Only the program can say what
+its `state` and `ack.status` mean. Check `causedBy` before attributing the
+current state to a signal.
+
+Operator tokens can send and read on any assigned screen with the respective
+scopes. Delegated grants must also specify `programMediaId`, `nodeIds` (UUIDs
+or `["*"]` for all screens) and, for sending, `signalTypes` (exact names).
+Only a delegated sender with `launch_program` may request `ensureMediaId`.
+This replaces other content with the pinned app-access web item in stream
+mode and sends to the resulting assignment. Without this option a signal
+never switches programs.
+
+Programs exchange signals separately from phone input. An app-access page
+uses its launch bearer at `POST /api/v1/app/signals:exchange`; otherwise
+the player uses `/api/v1/player/signals:exchange` (mTLS) or
+`/api/v1/browser-node/player/signals:exchange` (browser bearer) and supplies
+its current generation. Publish `state` with increasing `seq`, repeating
+both unchanged for heartbeats. Return `ack` with the signal ID and `accepted`,
+`ignored`, `unsupported` or `failed`. Stop polling on reassignment. Discard
+expired signals and deduplicate by ID before applying them. The exchange
+body is limited to 16 KiB, state to 8 KiB and payload and status to 4 KiB
+each, measured as UTF-8 JSON.
 
 Send the grant bearer on every request. Each tool call also needs
 `X-MCP-Delegation`: base64url JSON, a dot, then the base64url Ed25519
 signature over the encoded JSON. Include `type: mcp-delegation-v1`, `iss`,
 `aud`, `sub` (stable subject), `name`, `role`, `via` (`oauth`, `member-agent`,
-`service:NAME`, `cable` or `eval`), `op` (tool name), `hash` (hex SHA-256 of
+`service:NAME` or `eval`), `op` (tool name), `hash` (hex SHA-256 of
 the exact JSON arguments), `iat` and `exp` (Unix seconds, up to 60 seconds
 apart) and `jti` (fresh UUID). Identity is the issuer and subject together.
 
@@ -334,7 +364,7 @@ and capture metadata. Members get media types, features and output state from
 `list_node_events` uses `page.nextCursor` because sequences restart on recovery.
 `get_media_usage` counts distinct signed control releases by direct assignment,
 asset, file digest or URL. `scheduleCount` is the subset of schedule releases,
-not individual plays or external Cable schedules. `get_media_thumbnail`
+not individual plays or schedules stored outside Cuelight. `get_media_thumbnail`
 excludes posters adopted from screens. `create_screenshot` needs organizer access and
 `node_write`; use `get_screenshot` for status. Images stay in the operator
 API because they may include phone links. Profile changes and activation,

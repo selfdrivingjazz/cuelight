@@ -236,7 +236,19 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	if config.PublicURL != "" {
 		appService.APIURL = strings.TrimRight(config.PublicURL, "/") + "/api/v1"
 	}
-	api.Handle("/player/app-tokens", appaccess.NewPlayerHandler(appService, func(r *http.Request) (string, error) { return protocol.NodeIdentity(r, nil) }))
+	nativeIdentity := func(r *http.Request) (string, error) {
+		node, err := protocol.NodeIdentity(r, nil)
+		if err != nil {
+			return "", err
+		}
+		credential, err := repository.Credential(r.Context(), node, r.TLS.PeerCertificates[0].SerialNumber.String())
+		if err != nil || credential.RevokedAt != nil || !credential.NotAfter.After(time.Now()) {
+			return "", appaccess.ErrUnauthorized
+		}
+		return node, nil
+	}
+	api.Handle("/player/app-tokens", appaccess.NewPlayerHandler(appService, nativeIdentity))
+	api.Handle("POST /player/signals:exchange", appaccess.PlayerSignals(repository, nativeIdentity))
 	api.Handle("/media", operatorDependencies.Middleware(authoredMediaHandler))
 	playerScreenshotHandler := preview.NewPlayerHandler(previewService, func(r *http.Request) (string, error) { return protocol.NodeIdentity(r, nil) })
 	api.Handle("/player/screenshots/", playerScreenshotHandler)
@@ -265,6 +277,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	browserPlayer.Handle("/player/remote-sessions", browserPlayerRemote)
 	browserPlayer.Handle("/player/remote-sessions/", browserPlayerRemote)
 	browserPlayer.Handle("/player/app-tokens", appaccess.NewPlayerHandler(appService, browserNodes.Identity))
+	browserPlayer.Handle("POST /player/signals:exchange", appaccess.PlayerSignals(repository, browserNodes.Identity))
 	browserPlayer.Handle("/player/", playerapi.NewHandler(&browserPlayerService))
 	api.Handle("/browser-node/", http.StripPrefix("/browser-node", webnode.NewBrowserHandler(browserNodes, browserPlayer)))
 	appMediaHandler := media.NewOperatorHandler(media.OperatorDependencies{
@@ -279,13 +292,12 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		},
 		MaxJSONBytes: config.MaxBodyBytes,
 	})
-	tuning := &remote.Tuning{}
 	api.Handle("/app/", appaccess.NewAppHandler(appaccess.AppDependencies{
 		Service:   appService,
 		Media:     appMediaHandler,
 		Playlists: repository,
 		Remote:    remoteService,
-		Tuning:    tuning,
+		Signals:   repository,
 	}))
 	api.Handle("GET /openapi.yaml", appaccess.WithCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/yaml")
@@ -299,7 +311,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	root := http.NewServeMux()
 	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, mcpapi.Services{
 		Operator: operatorDependencies, Media: mediaDependencies, Usage: usageService,
-		Screenshots: previewService, Software: softwareService, Tuning: tuning,
+		Screenshots: previewService, Software: softwareService,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("configure MCP: %w", err)

@@ -15,7 +15,6 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/playerapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/control/profile"
-	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
 	"github.com/selfdrivingjazz/cuelight/internal/control/software"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
@@ -32,7 +31,6 @@ type Services struct {
 	Screenshots *preview.Service
 	store       *store.Store
 	Software    *software.Service
-	Tuning      *remote.Tuning
 }
 
 type fields = map[string]any

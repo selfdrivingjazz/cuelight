@@ -301,7 +301,7 @@ func (h *operatorHandler) content(w http.ResponseWriter, r *http.Request) {
 		writeMediaError(w, ErrArtifactUnavailable)
 		return
 	}
-	// Never serve new bytes under an old Cable occurrence's revision.
+	// Never serve new bytes under a stale revision.
 	w.Header().Set("Cache-Control", "private, no-cache")
 	if revision := r.URL.Query().Get("v"); revision != "" && revision != value.Artifact.Digest {
 		writeMediaError(w, ErrNotFound)

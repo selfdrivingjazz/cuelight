@@ -103,7 +103,7 @@ func TestPostgresAppTokensFollowAssignmentAndAppAccess(t *testing.T) {
 	}
 	assign(nodeID, 3, app.ID)
 	if _, err := service.Authenticate(ctx, token.Token); !errors.Is(err, appaccess.ErrUnauthorized) {
-		t.Fatalf("old app could tune after reassignment: %v", err)
+		t.Fatalf("old app retained access after reassignment: %v", err)
 	}
 	if _, err := service.Renew(ctx, grant); !errors.Is(err, appaccess.ErrUnauthorized) {
 		t.Fatalf("renewal followed reassignment: %v", err)
