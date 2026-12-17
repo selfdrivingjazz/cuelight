@@ -1,7 +1,15 @@
 import { BrowserWindow, screen } from "electron";
 import type { Arbitration } from "./arbiter";
+import { supportsAppAssets } from "./app-assets";
 import { kiosk } from "./kiosk";
 import type { RendererServer } from "./renderer-server";
+
+// The window behind the output views has no script, credentials or network
+// dependencies. It is not a player output and can never win arbitration.
+const slate = `data:text/html;charset=utf-8,${encodeURIComponent(`<!doctype html>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<style>body{margin:0;background:#07131f;color:#dcedfa;display:grid;place-items:center;height:100vh;font:500 4vmin system-ui}</style>
+Waiting for playback`)}`;
 
 export interface PlacedRenderer {
   id: string;
@@ -14,6 +22,7 @@ interface DisplayWindow {
   /** Escape / close hid it; the next on-air change shows it again. */
   userHidden: boolean;
   shownKey?: string;
+  showingSlate: boolean;
   /** Geometry last applied, so display events that don't move it are ignored. */
   placedBounds: Electron.Rectangle;
 }
@@ -40,8 +49,7 @@ export class OutputWindows {
       autoHideMenuBar: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
-    // A committed (blank) document keeps DevTools/automation from waiting on a never-navigated page.
-    void window.loadURL("about:blank");
+    void window.loadURL(supportsAppAssets ? slate : "about:blank");
     const relayout = () => { for (const placed of this.placed) if (placed.displayId === displayId) placed.renderer.layout(); };
     window.on("resize", relayout);
     window.on("enter-full-screen", relayout);
@@ -52,7 +60,7 @@ export class OutputWindows {
       event.preventDefault();
       if (!kiosk) this.hide(displayId);
     });
-    this.windows.set(displayId, { window, userHidden: false, placedBounds: bounds });
+    this.windows.set(displayId, { window, userHidden: false, placedBounds: bounds, showingSlate: supportsAppAssets });
     return window;
   }
 
@@ -69,9 +77,16 @@ export class OutputWindows {
         this.destroy(displayId);
         continue;
       }
-      const winner = placed.find((entry) => entry.id === arbitration.onAir.get(displayId));
-      const visible = Boolean(winner?.renderer.hasOutput());
-      const key = winner && visible ? `${winner.id}:${winner.renderer.outputSeq ?? ""}` : undefined;
+      const winner = placed.find((entry) => entry.id === arbitration.onAir.get(displayId))
+        ?? placed.find((entry) => entry.displayId === displayId && entry.renderer.waitingForLaunch);
+      const waiting = !!winner?.renderer.waitingForLaunch && !winner.renderer.hasOutput();
+      if (waiting !== state.showingSlate) {
+        // Transparent composition layers should still have a black backdrop.
+        state.showingSlate = waiting;
+        void state.window.loadURL(waiting ? slate : "about:blank");
+      }
+      const visible = winner && (winner.renderer.hasOutput() || waiting);
+      const key = visible ? `${winner.id}:${winner.renderer.outputSeq ?? ""}` : undefined;
       // A different network or a new output going on air brings a hidden output back.
       if (key !== state.shownKey) state.userHidden = false;
       state.shownKey = key;
