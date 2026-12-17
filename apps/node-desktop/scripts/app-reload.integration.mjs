@@ -73,12 +73,15 @@ test("desktop reloads a Cable guide twice and collects a tune on the latest assi
     await expectGuide(generation);
   }
 
-  const result = await tune({ channel });
-  assert.ok(result.confirmed, `Channel ${channel}: ${result.state}`);
-  const playing = await current();
-  assert.ok(playing.confirmed && playing.state === "playing");
-  assert.equal(playing.channel.number, channel);
-  t.diagnostic(`Channel ${channel}: tune acknowledged, now_playing=${playing.state}`);
-  const restored = await tune({ direction: "guide" });
-  assert.ok(restored.confirmed && restored.state === "guide");
+  try {
+    const result = await tune({ channel });
+    assert.ok(result.confirmed, `Channel ${channel}: ${result.state}`);
+    const playing = await current();
+    assert.ok(playing.confirmed && playing.state === "playing");
+    assert.equal(playing.channel.number, channel);
+    t.diagnostic(`Channel ${channel}: tune acknowledged, now_playing=${playing.state}`);
+  } finally {
+    const restored = await tune({ direction: "guide" });
+    assert.ok(restored.confirmed && restored.state === "guide");
+  }
 });
