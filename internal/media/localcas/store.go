@@ -19,6 +19,10 @@ const DigestLength = 64
 type Store struct {
 	root   string
 	writes sync.RWMutex
+
+	cacheMu sync.Mutex
+	readers map[string]int
+	usedAt  map[string]time.Time
 }
 
 type Object struct {
@@ -70,6 +74,11 @@ func (s *Store) Put(reader io.Reader, expectedDigest string) (Object, error) {
 		temporary.Close()
 		return Object{}, copyErr
 	}
+	return s.commit(temporary, size, hex.EncodeToString(hash.Sum(nil)), expectedDigest)
+}
+
+func (s *Store) commit(temporary *os.File, size int64, digest, expectedDigest string) (Object, error) {
+	temporaryName := temporary.Name()
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
 		return Object{}, err
@@ -77,7 +86,6 @@ func (s *Store) Put(reader io.Reader, expectedDigest string) (Object, error) {
 	if err := temporary.Close(); err != nil {
 		return Object{}, err
 	}
-	digest := hex.EncodeToString(hash.Sum(nil))
 	if expectedDigest != "" && expectedDigest != digest {
 		return Object{}, fmt.Errorf("digest mismatch: expected %s, observed %s", expectedDigest, digest)
 	}

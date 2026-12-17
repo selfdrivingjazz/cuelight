@@ -50,6 +50,7 @@ type Reconciler struct {
 	placements           *placementFeed
 	placementMedia       map[string]time.Time
 	placementDiagnostics placementDiagnostics
+	assets               assetBridge
 }
 
 type systemClock struct{}
@@ -158,6 +159,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	}
 	defer r.stopPlacements()
 	defer r.stopSignals()
+	defer r.stopAssets()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
 	for {
@@ -220,14 +222,17 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		if result.ETag != "" {
 			r.etag = result.ETag
 		}
+		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
+			r.stopAssets()
+			r.stopSignals()
+		} else if !result.NotModified && result.Assignment.DesiredGeneration > int64(r.snapshot.DesiredGenerationSeen) {
+			r.stopAssets()
+		}
 		if r.deps.Hooks != nil {
 			r.deps.Hooks.ControllerReachable(ctx)
-		}
-		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
-			r.stopSignals()
-		}
-		if !result.NotModified && r.deps.Hooks != nil {
-			r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
+			if !result.NotModified || (unassigned && r.config.AppAssetsURL != "") {
+				r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
+			}
 		}
 		if !result.NotModified && result.Assignment.ReleaseID != "" {
 			reconcileErr := r.Reconcile(ctx, result.Assignment)
@@ -284,6 +289,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	}
 	if generation > r.snapshot.DesiredGenerationSeen {
 		r.stopSignals()
+		r.stopAssets()
 		r.snapshot.DesiredGenerationSeen = generation
 	}
 	if screen, ok := r.deps.Renderer.(renderer.ScreenRenderer); ok && assignment.ScreenPreferences != nil {
@@ -318,6 +324,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	}
 
 	r.stopSignals()
+	r.stopAssets()
 	// The placement feed belongs to the committed candidate; a new attempt
 	// replaces it, and rollback or commit restarts it for the result.
 	r.stopPlacements()
@@ -366,6 +373,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 	r.snapshot.PresentationKind = candidate.Kind
 	if err := r.transition(generation, StatePrepared, "prepare renderer", ""); err != nil {
 		return r.fail(ctx, generation, "persist prepared", err)
+	}
+	if candidate.AppAccess && r.config.AppAssetsURL != "" {
+		candidate.LaunchAssets = func() *renderer.AppAssetBridge {
+			return r.startAssets(ctx, assignment, candidate)
+		}
 	}
 	if err := r.deps.Renderer.Prepare(ctx, candidate); err != nil {
 		return r.fail(ctx, generation, "prepare renderer", err)
@@ -703,6 +715,7 @@ func (r *Reconciler) transition(generation uint64, state, intent, outcome string
 }
 
 func (r *Reconciler) fail(ctx context.Context, generation uint64, operation string, cause error) error {
+	r.stopAssets()
 	failure := &RuntimeError{Kind: ErrActivationFailed, Generation: generation, Operation: operation, Err: cause}
 	r.condition("PlaybackHealthy", false, "CandidateFailed", fmt.Sprintf("%s: %v", operation, cause))
 	r.event("release_failed", generation, map[string]any{"operation": operation})
@@ -758,6 +771,9 @@ func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candid
 	r.snapshot.LastKnownGoodDigest = candidate.ReleaseDigest
 	r.snapshot.Safe = false
 	r.condition("SafeMode", false, "HealthyReleaseActive", "")
+	// Rollback must never remint an obsolete assignment's bridge, including
+	// when the committed candidate came from the renderer on recovery.
+	candidate.LaunchAssets = nil
 	r.lkg = candidate
 	r.lkgAssignment = assignmentID
 	r.syncPlacements(assignmentID, candidate)
@@ -784,6 +800,7 @@ func (r *Reconciler) renewActive(ctx context.Context) error {
 }
 
 func (r *Reconciler) stopActive(ctx context.Context) {
+	r.stopAssets()
 	r.stopSignals()
 	r.stopPlacements()
 	_ = r.deps.Renderer.Stop(ctx)
@@ -826,6 +843,9 @@ func (r *Reconciler) inspectActive(ctx context.Context) {
 }
 
 func (r *Reconciler) controllerLost(err error) {
+	if accessDenied(err) {
+		r.stopAssets()
+	}
 	if r.snapshot.ControllerAvailable || r.conditions["ControllerAvailable"].Reason == "" {
 		r.event("controller_lost", 0, nil)
 	}
@@ -870,6 +890,7 @@ func (r *Reconciler) event(kind string, generation uint64, data map[string]any) 
 }
 
 func (r *Reconciler) flush(ctx context.Context) error {
+	r.reportAssets()
 	r.reportSeq++
 	if err := r.deps.Journal.SetEventProgress(r.epoch, r.reportSeq, r.watermark); err != nil {
 		return err
@@ -931,7 +952,9 @@ func (r *Reconciler) flush(ctx context.Context) error {
 	if err := r.deps.Journal.SetEventProgress(r.epoch, r.reportSeq, r.watermark); err != nil {
 		return err
 	}
-	if listener, ok := r.deps.Hooks.(interface{ EventsAcknowledged([]playerclient.NodeEvent) }); ok && remove > 0 {
+	if listener, ok := r.deps.Hooks.(interface {
+		EventsAcknowledged([]playerclient.NodeEvent)
+	}); ok && remove > 0 {
 		listener.EventsAcknowledged(batch[:remove])
 	}
 	return nil

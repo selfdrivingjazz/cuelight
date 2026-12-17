@@ -17,6 +17,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -122,7 +123,9 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 		return fmt.Errorf("listen for loopback stream proxy: %w", err)
 	}
 	streamer := &loopbackStreamer{proxy: proxy, base: (&url.URL{Scheme: "http", Host: listener.Addr().String()}).String()}
-	proxyServer := &http.Server{Handler: reporter.Middleware(errorreport.ComponentStreamProxy, proxy), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
+	mux := http.NewServeMux()
+	mux.Handle("/", proxy)
+	proxyServer := &http.Server{Handler: reporter.Middleware(errorreport.ComponentStreamProxy, mux), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10}
 
 	if err := os.MkdirAll(filepath.Dir(config.StatePath), 0o700); err != nil {
 		listener.Close()
@@ -191,7 +194,7 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 		updateConfig := update.Config{
 			Method: config.UpdateMethod, RunningVersion: buildinfo.Version, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
 			Kiosk: kiosk,
-			Dir: config.updatesDir(), HTTP: controller.HTTPClient(), ControlURL: config.ControlURL, Trusted: updates.TrustedKeys(), Logf: log.Printf,
+			Dir:   config.updatesDir(), HTTP: controller.HTTPClient(), ControlURL: config.ControlURL, Trusted: updates.TrustedKeys(), Logf: log.Printf,
 			FreeBytes: func(path string) (int64, error) { return filesystemCapacity{path: path}.AvailableBytes(ctx) },
 		}
 		if desktop != nil {
@@ -202,7 +205,11 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 			return fmt.Errorf("create software update manager: %w", err)
 		}
 	}
-	reconciler, err := playerruntime.New(config.runtimeConfig(publisherKey), playerruntime.Dependencies{
+	runtimeConfig := config.runtimeConfig(publisherKey)
+	if desktop != nil && (goruntime.GOOS == "linux" || goruntime.GOOS == "darwin") && slices.Contains(config.Features, "app-assets.v1") && listener.Addr().(*net.TCPAddr).IP.String() == "127.0.0.1" {
+		runtimeConfig.AppAssetsURL = streamer.base + "/app-assets"
+	}
+	reconciler, err := playerruntime.New(runtimeConfig, playerruntime.Dependencies{
 		Controller: nodeController, Journal: journal, CAS: cache, Capacity: filesystemCapacity{path: config.CASPath}, Streamer: streamer, Renderer: rendererAdapter,
 		Hooks: hooks,
 	})
@@ -211,6 +218,9 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 		return err
 	}
 
+	if runtimeConfig.AppAssetsURL != "" {
+		mux.Handle("/app-assets/", http.StripPrefix("/app-assets", reconciler.AppAssetsHandler()))
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	serveErrors := make(chan error, 1)

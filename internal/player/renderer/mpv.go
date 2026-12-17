@@ -72,9 +72,10 @@ type Candidate struct {
 	// WebURL is the live website shown by the Chromium adapter for web
 	// presentations. AppAccess pages (MediaID names their media item) are
 	// opened with an app token and consume remote input themselves.
-	WebURL    string
-	AppAccess bool
-	Remote    *RemoteDescriptor
+	WebURL       string
+	AppAccess    bool
+	LaunchAssets func() *AppAssetBridge `json:"-"`
+	Remote       *RemoteDescriptor
 	// Composition is the verified signed composition; CompositionMedia maps
 	// each layer-default media artifact digest to its committed cache path.
 	Composition      *release.CompositionPresentation

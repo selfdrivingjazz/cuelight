@@ -33,8 +33,15 @@ type BrowserSession interface {
 // WebLaunch describes a live website window. Unlike bridge launches, the URL
 // is an arbitrary http(s) site and the window accepts injected remote input.
 type WebLaunch struct {
-	URL    string
-	Remote *RemoteDescriptor
+	URL       string
+	Remote    *RemoteDescriptor
+	AppAssets *AppAssetBridge
+}
+
+// AppAssetBridge is passed only to the desktop main process, never in the URL.
+type AppAssetBridge struct {
+	BaseURL string `json:"baseUrl"`
+	Token   string `json:"token"`
 }
 
 // WebBrowserLauncher is optional: only launchers that can present arbitrary
@@ -160,10 +167,11 @@ func (l *HTTPBrowserLauncher) LaunchWeb(ctx context.Context, launch WebLaunch) (
 		ShowQR bool   `json:"showQr"`
 	}
 	body := struct {
-		URL    string  `json:"url"`
-		Kind   string  `json:"kind"`
-		Remote *remote `json:"remote,omitempty"`
-	}{URL: launch.URL, Kind: "web"}
+		URL       string          `json:"url"`
+		Kind      string          `json:"kind"`
+		Remote    *remote         `json:"remote,omitempty"`
+		AppAssets *AppAssetBridge `json:"appAssets,omitempty"`
+	}{URL: launch.URL, Kind: "web", AppAssets: launch.AppAssets}
 	if launch.Remote != nil && launch.Remote.URL != "" {
 		body.Remote = &remote{URL: launch.Remote.URL, ShowQR: launch.Remote.ShowQR}
 	}

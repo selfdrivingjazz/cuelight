@@ -646,6 +646,9 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 			return fmt.Errorf("mint app token: %w", err)
 		}
 		launch.URL = WithAppToken(launch.URL, token.Token, token.APIURL)
+		if token.AppAssets && state.candidate.LaunchAssets != nil {
+			launch.AppAssets = state.candidate.LaunchAssets()
+		}
 		c.mu.Lock()
 		prefs := c.preferences
 		c.mu.Unlock()

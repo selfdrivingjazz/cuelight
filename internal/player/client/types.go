@@ -228,4 +228,5 @@ type AppToken struct {
 	Token     string    `json:"token"`
 	ExpiresAt time.Time `json:"expiresAt"`
 	APIURL    string    `json:"apiUrl"`
+	AppAssets bool      `json:"appAssets,omitempty"`
 }
