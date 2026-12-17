@@ -525,8 +525,9 @@ and the current screen's app token in `X-Cuelight-App-Token`. Send
 `{deploymentId, assets: [{id, priority}]}` with priority 0 first. Only files
 covered by both the grant and the active assignment are eligible. Control
 signs a short-lived list for that screen. Revoke and replace the grant to
-change its allowlist. Disconnected screens cannot learn of revocation until
-they reconnect, but the list expires within six hours.
+change its allowlist. Reassign the published app after granting access so
+the desktop player opens a new session. Disconnected screens cannot learn
+of revocation until they reconnect, but the list expires within six hours.
 
 In the assigned desktop app's top frame, await
 `window.cuelightAssets?.resolveAsset(mediaId, sha256)` for each file. Use
@@ -535,11 +536,22 @@ forward it to another page. If absent or expired, use normal authenticated
 streaming. A hit requires the exact digest; a replacement cannot reuse old
 bytes. Browsers, Android and older players still use streaming.
 
+The bridge belongs to the top document only. Same-origin HTTP frames in an
+opted-in desktop app are sandboxed with opaque origins. Host interactive
+frames on a separate origin, or check that they work without same-origin
+storage, imports or parent access before opting in.
+
 The player can prefetch up to 128 files, each at most 512 MiB, using at most
 1 GiB or a quarter of its cache budget, whichever is smaller. Downloads are
 optional and yield to assigned content. Only passive media is cached, not
 web pages or scripts. For offline startup use a direct **Cache then play**
 file assignment instead.
+
+Use `cuelight --json events "$NODE_ID"` and look for `app_assets_cache`.
+`hits` and `misses` count lookups; `bytesFetched` counts downloads and
+`bytesServed` counts local reads. These totals reset when the player
+restarts. To check reuse, play a file twice and compare the two byte
+counts: only `bytesServed` should increase on the second play.
 
 ### Custom phone controls
 

@@ -92,8 +92,8 @@ func TestManifestBudgetDeduplicatesBytesNotAuthority(t *testing.T) {
 func TestAppOriginMatchesBrowser(t *testing.T) {
 	for raw, want := range map[string]string{
 		"https://A.Example:443/guide?deployment=one": "https://a.example",
-		"http://127.0.0.1:04200/":                  "http://127.0.0.1:4200",
-		"http://[::1]:80/":                         "http://[::1]",
+		"http://127.0.0.1:04200/":                    "http://127.0.0.1:4200",
+		"http://[::1]:80/":                           "http://[::1]",
 	} {
 		if got, err := Origin(raw); got != want || err != nil {
 			t.Errorf("%s: %s, %v", raw, got, err)
