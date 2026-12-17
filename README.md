@@ -504,6 +504,43 @@ operator token with `media_read` (plus `media_write` to create its web media ite
 Cuelight Cable, the cable-TV guide, now lives in `projects/cuelight-cable` as an
 example app built on this contract.
 
+### Cache files for an app
+
+A desktop screen normally streams media inside a web app. To authorize local
+playback, a `security_admin` grants the app's backend access to a fixed list of
+ready file media. This is separate from enabling **app access**. Use the
+published web item's ID and origin, the deployment ID and file **media** IDs,
+not asset IDs. For example, with the operator CLI configured:
+
+```sh
+cuelight --json app-assets grant --app-media-id "$APP" --app-origin "$ORIGIN" \
+  --deployment-id "$DEPLOYMENT" --media-ids "$VIDEO,$AUDIO"
+cuelight app-assets list
+cuelight app-assets revoke "$GRANT_ID"
+```
+
+Store the one-time grant token only on the app server. The backend nominates
+files with `POST /api/v1/app-assets/nominations` using the grant as a bearer
+and the current screen's app token in `X-Cuelight-App-Token`. Send
+`{deploymentId, assets: [{id, priority}]}` with priority 0 first. Only files
+covered by both the grant and the active assignment are eligible. Control
+signs a short-lived list for that screen. Revoke and replace the grant to
+change its allowlist. Disconnected screens cannot learn of revocation until
+they reconnect, but the list expires within six hours.
+
+In the assigned desktop app's top frame, await
+`window.cuelightAssets?.resolveAsset(mediaId, sha256)` for each file. Use
+the returned URL directly in the media element. Never store it, log it or
+forward it to another page. If absent or expired, use normal authenticated
+streaming. A hit requires the exact digest; a replacement cannot reuse old
+bytes. Browsers, Android and older players still use streaming.
+
+The player can prefetch up to 128 files, each at most 512 MiB, using at most
+1 GiB or a quarter of its cache budget, whichever is smaller. Downloads are
+optional and yield to assigned content. Only passive media is cached, not
+web pages or scripts. For offline startup use a direct **Cache then play**
+file assignment instead.
+
 ### Custom phone controls
 
 Serve `games/dungeon/` as a static HTTPS site on **its own origin**. Add its URL as web
