@@ -4,6 +4,7 @@ import { createWriteStream, existsSync, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { DesktopPreferences, NetworkPhase, ProvisionedNode } from "../shared/contracts";
+import { kiosk } from "./kiosk";
 
 export interface SidecarLaunch {
   node: ProvisionedNode;
@@ -20,6 +21,7 @@ export class Sidecar {
   lastError?: string;
   private child?: ChildProcess;
   private sleepBlocker?: number;
+  private stopping = false;
 
   constructor(private readonly onExit: () => void, private readonly onChange: () => void) {}
 
@@ -29,6 +31,7 @@ export class Sidecar {
   async start(launch: SidecarLaunch): Promise<void> {
     if (this.child) return;
     this.phase = "starting";
+    this.stopping = false;
     this.lastError = undefined;
     this.onChange();
     const { node, stateDirectory } = launch;
@@ -78,6 +81,7 @@ export class Sidecar {
   async stop(): Promise<void> {
     const child = this.child;
     if (!child) return;
+    this.stopping = true;
     await new Promise<void>((resolve) => {
       const timeout = setTimeout(() => { child.kill("SIGKILL"); resolve(); }, 5_000);
       child.once("exit", () => { clearTimeout(timeout); resolve(); });
@@ -95,6 +99,7 @@ export class Sidecar {
     this.phase = error ? "error" : "stopped";
     this.onExit();
     this.onChange();
+    if (kiosk && !this.stopping) app.exit(1);
   }
 }
 

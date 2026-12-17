@@ -28,6 +28,8 @@ type capabilityController struct {
 	last    *playerclient.CapabilityReport
 	key     string
 	standby bool
+
+	trialHealth string
 }
 
 func (c *capabilityController) PutCapabilities(ctx context.Context, report playerclient.CapabilityReport, key string) error {
@@ -36,6 +38,38 @@ func (c *capabilityController) PutCapabilities(ctx context.Context, report playe
 	c.last, c.key = &report, key
 	report.OutputStandby = c.standby
 	return c.Client.PutCapabilities(ctx, report, key)
+}
+
+// Report confirms a kiosk trial only after control accepts a fresh report
+// for the assigned release (or the screen is ready but still unassigned).
+func (c *capabilityController) Report(ctx context.Context, report playerclient.NodeReport, key string) (bool, error) {
+	accepted, err := c.Client.Report(ctx, report, key)
+	if accepted && c.trialHealth != "" && kioskReady(report) {
+		if err := update.WriteHealth(c.trialHealth, buildinfo.Version, time.Now()); err != nil {
+			log.Printf("write kiosk health marker: %v", err)
+		} else {
+			c.trialHealth = ""
+		}
+	}
+	return accepted, err
+}
+
+func kioskReady(report playerclient.NodeReport) bool {
+	if report.DesiredGenerationSeen != report.ObservedGeneration {
+		return false
+	}
+	for _, condition := range report.Conditions {
+		if condition.Type == "SafeMode" && condition.Status || condition.Type == "PlaybackHealthy" && !condition.Status {
+			return false
+		}
+	}
+	if report.DesiredGenerationSeen == 0 && report.RenderingReleaseDigest == nil {
+		return true
+	}
+	current := report.CurrentContent
+	return current != nil && current.State == playerclient.ContentStatePlaying &&
+		report.HealthyReleaseDigest != nil && current.ReleaseDigest == *report.HealthyReleaseDigest &&
+		report.RenderingReleaseDigest != nil && current.ReleaseDigest == *report.RenderingReleaseDigest
 }
 
 // setStandby records the output state and re-sends the last report on change.

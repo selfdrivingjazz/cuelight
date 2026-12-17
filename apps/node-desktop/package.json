@@ -112,6 +112,9 @@
       "category": "Utility",
       "executableName": "cuelight",
       "syncDesktopName": true,
+      "extraResources": [
+        { "from": "scripts/kiosk.py", "to": "kiosk.py" }
+      ],
       "maintainer": "jmill <jon@jmill.dev>",
       "target": [
         "AppImage",

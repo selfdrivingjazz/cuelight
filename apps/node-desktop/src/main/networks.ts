@@ -7,6 +7,7 @@ import type { DesktopPreferences, DesktopStatus, DisplayBinding, DisplayInfo, Jo
 import { preferencesSchema } from "../shared/contracts";
 import { JoinLinkError, normalizeSHA256, parseJoinLink, type JoinLink } from "../shared/join-link";
 import { arbitrate, resolveDisplay, type Arbitration } from "./arbiter";
+import { kiosk } from "./kiosk";
 import { readJSON, type Layout } from "./layout";
 import { OutputWindows } from "./output-windows";
 import { nextSequence, RendererServer } from "./renderer-server";
@@ -327,9 +328,16 @@ export class NetworkManager {
         softwareUpdate: (version, feedDir) => {
           const resolved = path.resolve(feedDir);
           if (resolved !== path.join(this.layout.state(id), "updates", version)) return "feedDir must be this network's staged version";
+          if (kiosk) {
+            // The sidecar wrote a verified AppImage request. Let the user
+            // service start the trial after this response has gone out.
+            setImmediate(() => app.quit());
+            return undefined;
+          }
           return this.updater.request(version, resolved);
         },
         returnToControls: () => {
+          if (kiosk) return;
           this.windows.hide(runtime.displayId);
           this.showControls();
         },

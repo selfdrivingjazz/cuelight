@@ -36,12 +36,11 @@ version.
 
 1. **prepare** — the tag (or `version` input) must equal `VERSION` and every
    package.json (`check-version.mjs --expect`). `scripts/client-builds.sh` then decides
-   which client jobs (3–6) run: a client is rebuilt only when something it is built from
+   which macOS, Windows and Android jobs run: a client is rebuilt only when something it is built from
    (the desktop app, the Go packages in its bundled player, `go.mod`/`go.sum`, the
    lockfile; or `apps/node-android`) changed since the newest release that shipped it.
-   Version-only `package.json` bumps don't count. A server-only release therefore
-   finishes in ~4 minutes and contains no client builds; screens keep the build from
-   the release that last shipped one, and control still reports them as current.
+   Version-only `package.json` bumps don't count. Linux desktops ship on every release;
+   other screens keep the last compatible build, which control reports as current.
    `-f rebuild_clients=true` forces every client build.
 2. **go** — `scripts/build-release.sh`: web apps embedded into `cuelight-control`,
    GoReleaser archives and `.deb`s for control, CLI, and the player appliance bundle.
@@ -52,7 +51,10 @@ version.
 4. **desktop-windows** — NSIS x64 installer + `latest.yml` (unsigned: SmartScreen warns on
    first install).
 5. **desktop-linux** — AppImage + deb on `ubuntu-24.04` (x64, `latest-linux.yml`) and
-   `ubuntu-24.04-arm` (arm64, `latest-linux-arm64.yml`).
+   `ubuntu-24.04-arm` (arm64, `latest-linux-arm64.yml`). The shared Linux workflow
+   extracts both AppImages on native runners and checks the feed, kiosk installer
+   and stamped player before publishing. All six files are signed as `desktop`
+   artifacts; no separate kiosk feed or signing key is needed.
 6. **android** — `assembleRelease` signed with the release keystore →
    `Cuelight-<v>-android.apk`.
 7. **publish** — collects every artifact into one flat `dist/`, removes electron-builder

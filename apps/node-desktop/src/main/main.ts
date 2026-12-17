@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, shell } from "electron";
 import path from "node:path";
 import { displayBindingSchema, joinInputSchema, manualJoinSchema, membershipIdSchema, preferencesSchema, type DesktopStatus } from "../shared/contracts";
+import { kiosk } from "./kiosk";
 import { Layout } from "./layout";
 import { NetworkManager } from "./networks";
 import { StatusTray } from "./tray";
@@ -8,6 +9,18 @@ import { StatusTray } from "./tray";
 const protocolScheme = "cuelight";
 
 app.setName("Cuelight");
+if (kiosk) {
+  app.setPath("userData", path.join(app.getPath("home"), "profile"));
+  app.commandLine.appendSwitch("noerrdialogs");
+  app.commandLine.appendSwitch("password-store", "basic");
+  app.on("render-process-gone", (_event, _contents, details) => {
+    if (details.reason !== "clean-exit") app.exit(1);
+  });
+  process.on("uncaughtException", (error) => {
+    console.error(error);
+    app.exit(1);
+  });
+}
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("disable-features", "HardwareMediaKeyHandling");
 
@@ -32,14 +45,16 @@ function run(): void {
 
   function broadcastStatus(status: DesktopStatus): void {
     if (setupWindow && !setupWindow.isDestroyed()) setupWindow.webContents.send("node:status-changed", status);
-    if (app.isReady()) tray.update(status);
+    if (!kiosk && app.isReady()) tray.update(status);
   }
 
   function reportError(title: string, error: unknown): void {
-    dialog.showErrorBox(title, error instanceof Error ? error.message : String(error));
+    if (kiosk) console.error(title, error);
+    else dialog.showErrorBox(title, error instanceof Error ? error.message : String(error));
   }
 
   async function createSetupWindow(): Promise<void> {
+    if (kiosk) return;
     if (setupWindow && !setupWindow.isDestroyed()) {
       setupWindow.show();
       setupWindow.focus();
@@ -71,6 +86,7 @@ function run(): void {
 
   /** Routes a cuelight:// link to the setup UI for confirmation. */
   function openLink(link: string): void {
+    if (kiosk) return;
     if (!app.isReady()) {
       pendingLinks.push(link);
       return;
@@ -97,8 +113,10 @@ function run(): void {
   if (launchLink) pendingLinks.push(launchLink);
 
   // In development the protocol client is Electron itself, launched with this app's path.
-  if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient(protocolScheme, process.execPath, [path.resolve(process.argv[1])]);
-  else app.setAsDefaultProtocolClient(protocolScheme);
+  if (!kiosk) {
+    if (process.defaultApp && process.argv[1]) app.setAsDefaultProtocolClient(protocolScheme, process.execPath, [path.resolve(process.argv[1])]);
+    else app.setAsDefaultProtocolClient(protocolScheme);
+  }
 
   function registerIPC(): void {
     const id = (value: unknown) => membershipIdSchema.parse(value);
@@ -119,13 +137,18 @@ function run(): void {
   }
 
   app.whenReady().then(async () => {
-    registerIPC();
+    if (!kiosk) registerIPC();
     await manager.initialize();
-    await createSetupWindow();
-    tray.update(manager.status());
+    if (!kiosk) {
+      await createSetupWindow();
+      tray.update(manager.status());
+    }
     // Enabled networks resume on every launch, including the restart after an update.
     const failures = await manager.startEnabled();
-    if (failures.length) dialog.showErrorBox("Some networks could not start", failures.join("\n"));
+    if (failures.length) {
+      if (kiosk) throw new Error(failures.join("\n"));
+      dialog.showErrorBox("Some networks could not start", failures.join("\n"));
+    }
     for (const link of pendingLinks.splice(0)) openLink(link);
   }).catch((error: unknown) => {
     reportError("Cuelight could not start", error);

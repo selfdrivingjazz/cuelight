@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Decides which client builds a release needs. A client is rebuilt only when
+# Linux ships every release. Other clients are rebuilt only when
 # something it is built from changed since the newest published release that
 # contains that client's artifacts; otherwise screens keep that earlier build,
 # which control still reports as current for them.
 #
-# Prints GitHub Actions outputs: mac=, windows=, linux=, android= (true|false).
+# Prints GitHub Actions outputs: mac=, windows=, android= (true|false).
 # Needs full history with tags and `gh` (GH_TOKEN). FORCE=true rebuilds all.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -64,5 +64,4 @@ decide() {
 
 decide mac '^latest-mac\.yml$' "${desktop_paths[@]}"
 decide windows '^latest\.yml$' "${desktop_paths[@]}"
-decide linux '^latest-linux\.yml$' "${desktop_paths[@]}"
 decide android '-android\.apk$' "${android_paths[@]}"

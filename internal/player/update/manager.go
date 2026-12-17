@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -52,6 +53,8 @@ type Config struct {
 	Method         string
 	RunningVersion string
 	OS, Arch       string
+	// Kiosk stages only the native AppImage for the Linux user service.
+	Kiosk bool
 	// Dir is the staging root; each version stages into Dir/<version>.
 	Dir string
 	// HTTP fetches control URLs (mTLS for players).
@@ -262,7 +265,7 @@ func (m *Manager) process(ctx context.Context, target playerclient.SoftwareTarge
 		}
 		return nil
 	}
-	if m.config.Method == MethodAppliance {
+	if m.config.Method == MethodAppliance || m.config.Kiosk {
 		if _, err := os.Stat(failedRecordPath(m.config.Dir, target.Version)); err == nil {
 			return errAlreadyFailed
 		}
@@ -318,8 +321,27 @@ func (m *Manager) stageDesktop(ctx context.Context, target playerclient.Software
 	if err != nil {
 		return &permanentError{err: err}
 	}
+	if m.config.Kiosk {
+		image, ok := manifest.Find(updates.ComponentDesktop, "linux", m.config.Arch, "appimage")
+		if !ok || !slices.Contains(files, image) {
+			return permanent("feed lacks a signed linux/%s AppImage", m.config.Arch)
+		}
+		files = []updates.Artifact{image}
+	}
 	if err := m.fetchAll(ctx, target.ArtifactsBaseURL, dir, files); err != nil {
 		return err
+	}
+	if m.config.Kiosk {
+		request, err := json.Marshal(struct {
+			Version string           `json:"version"`
+			Image   updates.Artifact `json:"image"`
+		}{target.Version, files[0]})
+		if err != nil {
+			return err
+		}
+		if err := atomicWrite(filepath.Join(m.config.Dir, RequestFileName), request, 0o600); err != nil {
+			return err
+		}
 	}
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
@@ -415,7 +437,7 @@ func (m *Manager) pruneStaging(keep string) {
 }
 
 // collectApplyResult reports the appliance or desktop installer's result once.
-// An appliance also remembers a failed version to avoid a rollback loop.
+// Supervised installs remember failed versions across service restarts.
 func (m *Manager) collectApplyResult() string {
 	path := filepath.Join(m.config.Dir, ResultFileName)
 	document, err := os.ReadFile(path)
@@ -439,7 +461,7 @@ func (m *Manager) collectApplyResult() string {
 		_ = os.Remove(path)
 		return ""
 	}
-	if m.config.Method == MethodDesktop || strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
+	if (m.config.Method == MethodDesktop && !m.config.Kiosk) || strings.ContainsAny(result.Version, `/\`) || os.Rename(path, failedRecordPath(m.config.Dir, result.Version)) != nil {
 		_ = os.Remove(path)
 	}
 	m.config.Logf("software update %s failed to apply: %s", result.Version, result.Error)

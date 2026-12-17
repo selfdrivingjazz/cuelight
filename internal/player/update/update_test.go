@@ -229,6 +229,52 @@ func TestDesktopUpdateStagesVerifiedFeedAndHandsItOff(t *testing.T) {
 	}
 }
 
+func TestKioskStagesOnlyNativeImageAndRemembersRollback(t *testing.T) {
+	key, trusted := testKeys(t)
+	r := newRelease(t, "1.2.0", key, map[string][]byte{
+		"latest-linux-arm64.yml": []byte("files:\n  - url: arm.AppImage\n  - url: arm.deb\n"),
+		"arm.AppImage":           []byte("image"),
+		"arm.deb":                []byte("package"),
+	}, func(name string) updates.Artifact {
+		return updates.Artifact{Component: updates.ComponentDesktop, OS: "linux", Arch: "arm64", Format: strings.ToLower(filepath.Ext(name)[1:])}
+	})
+	control := newFakeControl(t, r)
+	dir := t.TempDir()
+	config := Config{
+		Method: MethodDesktop, Kiosk: true, RunningVersion: "1.1.0", OS: "linux", Arch: "arm64",
+		Dir: dir, HTTP: control.server.Client(), ControlURL: control.server.URL, Trusted: trusted,
+		Handoff: func(context.Context, string, string) error { return nil },
+	}
+	target := control.target("1.2.0")
+	runManager(t, config, target, hasEvent(EventStaged))
+	if _, err := os.Stat(filepath.Join(dir, target.Version, "arm.deb")); !os.IsNotExist(err) {
+		t.Fatal("kiosk staged the interactive package")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, RequestFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var request struct {
+		Version string
+		Image   updates.Artifact
+	}
+	image, _ := r.manifest.Find(updates.ComponentDesktop, "linux", "arm64", "appimage")
+	if json.Unmarshal(data, &request) != nil || request.Version != target.Version || request.Image != image {
+		t.Fatalf("wrong trial image: %s", data)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ResultFileName), []byte(`{"version":"1.2.0","status":"failed","error":"trial exited"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runManager(t, config, target, hasEvent(EventFailed))
+	restarted, err := NewManager(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restarted.process(context.Background(), *target); err != errAlreadyFailed {
+		t.Fatalf("retried failed kiosk update after restart: %v", err)
+	}
+}
+
 func TestDesktopInstallerFailureAfterHandoff(t *testing.T) {
 	key, trusted := testKeys(t)
 	control := newFakeControl(t, desktopRelease(t, key, "1.2.0"))

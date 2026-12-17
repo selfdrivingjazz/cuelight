@@ -105,6 +105,10 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 	}
 	defer controller.CloseIdleConnections()
 	nodeController := &capabilityController{Client: controller}
+	kiosk := goruntime.GOOS == "linux" && config.UpdateMethod == update.MethodDesktop && os.Getenv("CUELIGHT_LINUX_KIOSK") == "1"
+	if kiosk {
+		nodeController.trialHealth = os.Getenv("CUELIGHT_KIOSK_HEALTH")
+	}
 	proxyHTTPClient, err := authenticatedHTTPClient(serverCA, nodeCertificate)
 	if err != nil {
 		return err
@@ -186,6 +190,7 @@ func runNode(ctx context.Context, config playerConfig, reporter *errorreport.Rep
 	if config.UpdateMethod != update.MethodNone {
 		updateConfig := update.Config{
 			Method: config.UpdateMethod, RunningVersion: buildinfo.Version, OS: goruntime.GOOS, Arch: goruntime.GOARCH,
+			Kiosk: kiosk,
 			Dir: config.updatesDir(), HTTP: controller.HTTPClient(), ControlURL: config.ControlURL, Trusted: updates.TrustedKeys(), Logf: log.Printf,
 			FreeBytes: func(path string) (int64, error) { return filesystemCapacity{path: path}.AvailableBytes(ctx) },
 		}

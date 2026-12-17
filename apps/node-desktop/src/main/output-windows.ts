@@ -1,5 +1,6 @@
 import { BrowserWindow, screen } from "electron";
 import type { Arbitration } from "./arbiter";
+import { kiosk } from "./kiosk";
 import type { RendererServer } from "./renderer-server";
 
 export interface PlacedRenderer {
@@ -35,6 +36,7 @@ export class OutputWindows {
       show: false,
       backgroundColor: "#000000",
       title: "Cuelight output",
+      kiosk,
       autoHideMenuBar: true,
       webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
@@ -48,7 +50,7 @@ export class OutputWindows {
       if (this.closing) return;
       // Closing an output hides it; the window stays so standby switching is instant.
       event.preventDefault();
-      this.hide(displayId);
+      if (!kiosk) this.hide(displayId);
     });
     this.windows.set(displayId, { window, userHidden: false, placedBounds: bounds });
     return window;
