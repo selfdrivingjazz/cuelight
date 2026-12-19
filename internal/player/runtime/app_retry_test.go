@@ -92,10 +92,10 @@ func TestAppAssetCommittedCrashOnNotModified(t *testing.T) {
 						t.Fatal("dead app retained its grant or healthy status")
 					}
 					if tc.unassign {
+						// Keep the removed assignment absent through the final poll.
 						c.assignmentErr = &client.StatusError{StatusCode: http.StatusNotFound}
 					}
 				case 4:
-					c.assignmentErr = nil
 					if r.assets.live.Load() != nil {
 						t.Fatal("failed launch retained a grant")
 					}

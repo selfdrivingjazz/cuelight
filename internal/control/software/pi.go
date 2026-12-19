@@ -66,20 +66,17 @@ func (p *PiRollout) offer(node string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now().In(p.zone)
-	if now.Hour()*60+now.Minute() < p.start {
-		return false
-	}
-	deadline := time.Date(now.Year(), now.Month(), now.Day(), p.end/60, p.end%60, 0, 0, p.zone).Add(-piTrialReserve)
-	if !now.Before(deadline) {
-		return false
-	}
-	if p.active || (now.Before(p.expires) && now.Before(p.cutoff)) {
-		if p.owner == node {
-			return true
-		}
-	} else {
+	// The cutoff stops downloads, not the two-minute reservation following
+	// the last transfer. Even a timed-out transfer needs the full stagger.
+	if !p.active && !now.Before(p.expires) {
 		p.owner = ""
 	}
+	if p.owner == node && now.Before(p.cutoff) {
+		return true
+	}
+	// Players keep polling for assignments outside maintenance hours. Use
+	// those heartbeats to retain queue order across windows, not to grant
+	// a new turn to whichever screen happens to poll first at opening.
 	p.waiting = slices.DeleteFunc(p.waiting, func(w piWaiter) bool { return now.Sub(w.seen) >= piIdle })
 	i := slices.IndexFunc(p.waiting, func(w piWaiter) bool { return w.node == node })
 	if i < 0 {
@@ -87,7 +84,11 @@ func (p *PiRollout) offer(node string) bool {
 		p.waiting = append(p.waiting, piWaiter{node: node})
 	}
 	p.waiting[i].seen = now
-	if p.owner != "" || i != 0 {
+	if p.owner != "" || i != 0 || now.Hour()*60+now.Minute() < p.start {
+		return false
+	}
+	deadline := time.Date(now.Year(), now.Month(), now.Day(), p.end/60, p.end%60, 0, 0, p.zone).Add(-piTrialReserve)
+	if !now.Before(deadline) {
 		return false
 	}
 	p.waiting = p.waiting[1:]

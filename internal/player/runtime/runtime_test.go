@@ -390,6 +390,59 @@ func TestControllerReconnectReportsActivePlaybackWithoutRestart(t *testing.T) {
 	}
 }
 
+type softwareSlotController struct {
+	*fakeController
+	offers []string
+}
+
+func (c *softwareSlotController) GetAssignment(_ context.Context, etag string, _ time.Duration) (playerclient.AssignmentResult, error) {
+	if len(c.reports) == 2 {
+		return playerclient.AssignmentResult{}, &playerclient.StatusError{StatusCode: 404}
+	}
+	const tag = `"assignment-0-sw-1"`
+	if etag == tag {
+		return playerclient.AssignmentResult{NotModified: true, ETag: tag}, nil
+	}
+	return playerclient.AssignmentResult{ETag: tag, Assignment: playerclient.Assignment{
+		NodeID: "pi", Software: &playerclient.SoftwareTarget{Version: "1.2.0"},
+	}}, nil
+}
+
+func (c *softwareSlotController) ControllerReachable(context.Context) {}
+func (c *softwareSlotController) DrainEvents() []ExternalEvent       { return nil }
+func (c *softwareSlotController) AssignmentReceived(_ context.Context, a playerclient.Assignment) {
+	if a.Software == nil {
+		c.offers = append(c.offers, "withdrawn")
+	} else {
+		c.offers = append(c.offers, a.Software.Version)
+	}
+}
+
+func TestSoftwareOnlySlotReopensWithSameETag(t *testing.T) {
+	for _, assets := range []string{"", "http://127.0.0.1:9876/assets"} {
+		h := newHarness(t, []byte("unassigned"), DeliveryStream)
+		h.runtime.config.AppAssetsURL = assets
+		controller := &softwareSlotController{fakeController: h.controller}
+		h.runtime.deps.Controller, h.runtime.deps.Hooks = controller, controller
+		ctx, cancel := context.WithCancel(t.Context())
+		controller.afterReport = func() {
+			if len(controller.reports) == 5 {
+				cancel()
+			}
+		}
+		err := h.runtime.Run(ctx)
+		cancel()
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		// Both open windows include an unchanged poll. Only the 404
+		// should cancel the transfer; reopening must restart it once.
+		if !slices.Equal(controller.offers, []string{"1.2.0", "withdrawn", "1.2.0"}) {
+			t.Errorf("app assets %q: updater saw %v", assets, controller.offers)
+		}
+	}
+}
+
 func TestUnassignedNodeStaysConnectedWithoutFlapping(t *testing.T) {
 	h := newHarness(t, []byte("unassigned"), DeliveryStream)
 	h.controller.assignmentErr = &playerclient.ProblemError{StatusError: playerclient.StatusError{Method: "GET", Path: "/player/assignment", StatusCode: 404}}

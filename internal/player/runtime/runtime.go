@@ -214,7 +214,9 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		var statusErr *playerclient.StatusError
 		unassigned := errors.As(err, &statusErr) && statusErr.StatusCode == http.StatusNotFound
 		if unassigned {
-			result, err = playerclient.AssignmentResult{NotModified: true}, nil
+			// A closed software-only slot withdraws the assignment. Forget
+			// its validator so reopening the same version yields 200, not 304.
+			result, err = playerclient.AssignmentResult{}, nil
 		}
 		if err != nil {
 			r.controllerLost(err)
@@ -227,7 +229,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		}
 		r.controllerRestored()
 		backoff = r.config.ReconnectMinimum
-		if result.ETag != "" {
+		if unassigned || result.ETag != "" {
 			r.etag = result.ETag
 		}
 		if !unassigned {
@@ -237,22 +239,22 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				capabilitiesSent = false
 			}
 		}
-		if unassigned || !result.NotModified {
+		if !result.NotModified {
 			activeApp = nil
-		}
-		if unassigned || (!result.NotModified && result.Assignment.ReleaseID == "") {
-			r.stopAssets()
-			r.stopSignals()
-		} else if !result.NotModified && result.Assignment.DesiredGeneration > int64(r.snapshot.DesiredGenerationSeen) {
-			r.stopAssets()
+			if result.Assignment.ReleaseID == "" {
+				r.stopAssets()
+				r.stopSignals()
+			} else if result.Assignment.DesiredGeneration > int64(r.snapshot.DesiredGenerationSeen) {
+				r.stopAssets()
+			}
 		}
 		if r.deps.Hooks != nil {
 			r.deps.Hooks.ControllerReachable(ctx)
-			if !result.NotModified || (unassigned && r.config.AppAssetsURL != "") {
+			if !result.NotModified {
 				r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
 			}
 		}
-		if retry != nil && result.NotModified && !unassigned {
+		if retry != nil && result.NotModified {
 			result.Assignment = *retry
 			result.NotModified = false
 		} else {
