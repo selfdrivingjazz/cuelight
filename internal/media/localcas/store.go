@@ -214,6 +214,16 @@ func (s *Store) scanPartials(grace time.Duration, now time.Time, staged map[stri
 			return 0, 0, err
 		}
 		if staged != nil {
+			if digest, ok := strings.CutPrefix(entry.Name(), seekPrefix); ok && ValidateDigest(digest) == nil {
+				// Holes are tracked in memory. Never resume an interrupted
+				// sparse file as a prefix or count its length as freed blocks.
+				if s.pending[digest] == 0 {
+					if err := expired(filepath.Join(root, entry.Name())); err != nil {
+						return 0, 0, err
+					}
+				}
+				continue
+			}
 			if digest, ok := strings.CutPrefix(entry.Name(), prefetchPrefix); ok && ValidateDigest(digest) == nil {
 				staged[digest] = info
 				continue

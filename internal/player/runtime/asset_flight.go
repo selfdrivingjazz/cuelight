@@ -10,9 +10,8 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
 )
 
-// A progressive response is a stream, not a cache hit. All consumers of one
-// digest share a single writer; no per-reader byte buffers or second GETs.
-// The feed mutex protects the flight table and the growing readable prefix.
+// All consumers of one digest share one writer and one upstream request at
+// a time. The feed mutex protects the flight table and readable extents.
 type assetFlight struct {
 	feed      *assetFeed
 	asset     appassets.Asset
@@ -22,8 +21,11 @@ type assetFlight struct {
 	done      chan struct{}
 	err       error
 	changed   chan struct{}
-	available int64
 	readers   int
+	ranges    []byteSpan
+	next      int64
+	request   byteSpan
+	interrupt context.CancelFunc
 }
 
 func (f *assetFeed) startFlightLocked(a appassets.Asset, priorities map[string]int) *assetFlight {
@@ -36,13 +38,14 @@ func (f *assetFeed) startFlightLocked(a appassets.Asset, priorities map[string]i
 	ctx, cancel := context.WithTimeout(f.ctx, remaining)
 	flight := &assetFlight{feed: f, asset: a, ctx: ctx, cancel: cancel, done: make(chan struct{}), admitted: make(chan struct{})}
 	f.flights[a.SHA256] = flight
+	origin := f.current
 	go func() {
 		err := f.download(ctx, flight, priorities)
-		if accessDenied(err) {
-			f.withdraw()
-		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		if accessDenied(err) && f.current == origin {
+			f.withdrawLocked()
+		}
 		flight.err = err
 		delete(f.flights, a.SHA256)
 		close(flight.done)
@@ -62,16 +65,7 @@ func (f *assetFeed) stopFlights() {
 	}
 }
 
-func (flight *assetFlight) progress(n int64) {
-	f := flight.feed
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if n == 0 {
-		close(flight.admitted)
-		return
-	}
-	// Even the last byte of a full-body response waits for verification.
-	flight.available = min(n, flight.asset.Bytes-1)
+func (flight *assetFlight) signalLocked() {
 	if flight.changed != nil {
 		close(flight.changed)
 		flight.changed = nil
@@ -125,12 +119,15 @@ func (f *assetFeed) joinPlayback(ctx context.Context, a appassets.Asset) *assetF
 
 type progressiveReader struct {
 	ctx     context.Context
+	asset   appassets.Asset
+	started bool
 	flight  *assetFlight
 	file    *os.File
 	release func()
 }
 
 func (r *progressiveReader) open(f *assetFeed, a appassets.Asset) bool {
+	r.asset = a
 	r.flight = f.joinPlayback(r.ctx, a)
 	if r.flight == nil {
 		return false
@@ -180,7 +177,7 @@ func (r *progressiveReader) ReadAt(p []byte, off int64) (int, error) {
 	f := flight.feed
 	for r.ctx.Err() == nil {
 		f.mu.Lock()
-		if !f.allowedLocked(flight.asset) {
+		if !f.allowedLocked(r.asset) {
 			f.mu.Unlock()
 			return 0, io.ErrClosedPipe
 		}
@@ -191,7 +188,7 @@ func (r *progressiveReader) ReadAt(p []byte, off int64) (int, error) {
 				return 0, flight.err
 			}
 			if r.file == nil {
-				r.file, r.release, _ = f.openLocked(flight.asset)
+				r.file, r.release, _ = f.openLocked(r.asset)
 			}
 			f.mu.Unlock()
 			if r.file == nil {
@@ -200,7 +197,14 @@ func (r *progressiveReader) ReadAt(p []byte, off int64) (int, error) {
 			return r.file.ReadAt(p, off)
 		default:
 		}
-		if n := flight.available - off; n > 0 {
+		n := flight.readableLocked(off)
+		if !r.started {
+			r.started = true
+			if n == 0 {
+				flight.prioritizeLocked(off)
+			}
+		}
+		if n > 0 {
 			if r.file == nil {
 				var err error
 				r.file, r.release, err = f.cache.OpenPartialPinned(flight.asset.SHA256)

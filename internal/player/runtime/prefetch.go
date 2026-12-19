@@ -76,12 +76,8 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight, prioritie
 	if a.Bytes > limit {
 		return localcas.ErrCacheFull
 	}
-	free, err := f.capacity.AvailableBytes(ctx)
-	if err != nil || free < prefetchReserve+a.Bytes {
-		return localcas.ErrCacheFull
-	}
 	f.mu.Lock()
-	if ctx.Err() != nil || !f.allowedLocked(a) {
+	if ctx.Err() != nil || !f.allowedContentLocked(a) {
 		f.mu.Unlock()
 		return context.Canceled
 	}
@@ -99,13 +95,15 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight, prioritie
 	}
 	f.mu.Unlock()
 	plan := localcas.CachePlan{
-		MaxBytes: f.config.CacheMaxBytes, Available: free - prefetchReserve, Required: a.Bytes,
+		MaxBytes: f.config.CacheMaxBytes, Required: a.Bytes,
+		AvailableNow: func() (int64, error) {
+			free, err := f.capacity.AvailableBytes(ctx)
+			return free - prefetchReserve, err
+		},
 		PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
 		Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
 	}
-	obj, err := f.cache.ResumePut(ctx, plan, func(offset int64) (io.ReadCloser, error) {
-		return f.fetch(ctx, a, offset)
-	}, flight.progress)
+	obj, err := f.cache.ResumePut(ctx, plan, flight.admitted, flight.fill)
 	if err != nil {
 		return err
 	}
@@ -206,24 +204,21 @@ func (r cancellableReader) Read(p []byte) (int, error) {
 	return r.r.Read(p)
 }
 
-func (f *assetFeed) fetch(ctx context.Context, a appassets.Asset, offset int64) (io.ReadCloser, error) {
-	meta, err := f.source.HeadArtifact(ctx, a.SHA256)
-	if err != nil {
-		return nil, err
-	}
-	if meta.Size != a.Bytes || meta.ETag == "" {
-		return nil, ErrReleaseBinding
-	}
+func (f *assetFeed) fetch(ctx context.Context, a appassets.Asset, span byteSpan, etag string) (io.ReadCloser, error) {
 	var requested *client.ByteRange
-	if offset != 0 {
-		requested = &client.ByteRange{Start: offset}
+	if span.start != 0 || span.end != a.Bytes {
+		requested = &client.ByteRange{Start: span.start}
+		if span.end != a.Bytes {
+			last := span.end - 1
+			requested.End = &last
+		}
 	}
-	body, err := f.source.GetArtifact(ctx, a.SHA256, requested, meta.ETag)
+	body, err := f.source.GetArtifact(ctx, a.SHA256, requested, etag)
 	if err != nil {
 		return nil, err
 	}
-	if body.Partial != (offset != 0) || body.Size != a.Bytes-offset || body.ETag != meta.ETag ||
-		offset != 0 && body.ContentRange != fmt.Sprintf("bytes %d-%d/%d", offset, a.Bytes-1, a.Bytes) {
+	if body.Partial != (requested != nil) || body.Size != span.end-span.start || body.ETag != etag ||
+		requested != nil && body.ContentRange != fmt.Sprintf("bytes %d-%d/%d", span.start, span.end-1, a.Bytes) {
 		_ = body.Body.Close()
 		return nil, ErrReleaseBinding
 	}

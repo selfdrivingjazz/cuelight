@@ -24,9 +24,10 @@ func specPlan(data string) CachePlan {
 
 func writeSpec(t *testing.T, s *Store, data string) Object {
 	t.Helper()
-	obj, err := s.ResumePut(t.Context(), specPlan(data), func(offset int64) (io.ReadCloser, error) {
-		return io.NopCloser(strings.NewReader(data[offset:])), nil
-	}, nil)
+	obj, err := s.ResumePut(t.Context(), specPlan(data), nil, func(w io.WriterAt, offset int64) error {
+		_, err := w.WriteAt([]byte(data[offset:]), offset)
+		return err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,9 +65,10 @@ func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			digest := contentDigest("abcd")
-			_, err = s.ResumePut(t.Context(), specPlan("abcd"), func(offset int64) (io.ReadCloser, error) {
-				return io.NopCloser(strings.NewReader(prefix)), nil
-			}, nil)
+			_, err = s.ResumePut(t.Context(), specPlan("abcd"), nil, func(w io.WriterAt, offset int64) error {
+				_, err := w.WriteAt([]byte(prefix), offset)
+				return err
+			})
 			if err == nil {
 				t.Fatal("accepted truncated object")
 			}
@@ -78,12 +80,13 @@ func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan := CachePlan{Required: 4, MaxBytes: 4, Available: 2, Prefetch: digest, PrefetchLimit: 4, Priorities: map[string]int{digest: 0}, PartialGrace: time.Hour, Now: time.Now()}
-			_, err = s.ResumePut(t.Context(), plan, func(offset int64) (io.ReadCloser, error) {
+			_, err = s.ResumePut(t.Context(), plan, nil, func(w io.WriterAt, offset int64) error {
 				if offset != 2 {
 					t.Fatalf("resume offset %d", offset)
 				}
-				return io.NopCloser(strings.NewReader("cd")), nil
-			}, nil)
+				_, err := w.WriteAt([]byte("cd"), offset)
+				return err
+			})
 			if prefix == "XX" {
 				if err == nil {
 					t.Fatal("corrupt prefix accepted")
@@ -107,6 +110,79 @@ func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 	}
 }
 
+func TestPrefetchAdmissionChargesProgressAfterFreeSpaceSample(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.ResumePut(t.Context(), specPlan("abcd"), nil, func(w io.WriterAt, _ int64) error {
+		other := specPlan("next")
+		other.AvailableNow = func() (int64, error) {
+			// The first writer advances after free space is observed but
+			// before the size of the growing file is measured.
+			_, err := w.WriteAt([]byte("abc"), 0)
+			return 7, err
+		}
+		if err := s.PrepareCache(other); !errors.Is(err, ErrCacheFull) {
+			t.Fatalf("overcommitted concurrent writer: %v", err)
+		}
+		_, err := w.WriteAt([]byte("d"), 3)
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestResumePutDropsHolesAfterInterruptedSeek(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		t.Run(map[bool]string{false: "cancel", true: "restart"}[crash], func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan := specPlan("abcdefgh")
+			if crash {
+				// A killed writer left a sparse file with a plausible size.
+				file, err := os.Create(s.seekPath(plan.Prefetch))
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = file.WriteAt([]byte("gh"), 6)
+				file.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				_, err = s.ResumePut(t.Context(), plan, nil, func(w io.WriterAt, _ int64) error {
+					if _, err := w.WriteAt([]byte("ab"), 0); err != nil {
+						return err
+					}
+					if _, err := w.WriteAt([]byte("gh"), 6); err != nil {
+						return err
+					}
+					return io.ErrUnexpectedEOF
+				})
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatal(err)
+				}
+			}
+			_, err = s.ResumePut(t.Context(), plan, nil, func(w io.WriterAt, prefix int64) error {
+				if (crash && prefix != 0) || (!crash && prefix != 2) {
+					t.Fatalf("resumed from %d", prefix)
+				}
+				_, err := w.WriteAt([]byte("abcdefgh"[prefix:]), prefix)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(s.seekPath(plan.Prefetch)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("stale seek data: %v", err)
+			}
+		})
+	}
+}
 func TestPrefetchEvictsStaleThenLowestPriorityLRU(t *testing.T) {
 	root := t.TempDir()
 	s, err := New(root)
