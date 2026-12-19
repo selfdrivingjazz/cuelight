@@ -27,11 +27,13 @@ var denied = errors.New("Permission denied.")
 var invalid = errors.New("Invalid tool arguments.")
 var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var via = regexp.MustCompile(`^(oauth|eval|member-agent|service:[a-zA-Z0-9_-]{1,64})$`)
+var kioskSubject = regexp.MustCompile(`^kiosk:[a-z0-9][a-z0-9-]{0,63}$`)
 var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import", "node_signal", "program_state", "launch_program"}
 
 type grant struct {
 	TokenSHA256, PublicKey, Issuer, Audience, Role string
 	Scopes                                         []string
+	KioskSubject                                   string   `json:"kioskSubject,omitempty"`
 	ProgramMediaID                                 string   `json:"programMediaId,omitempty"`
 	NodeIDs                                        []string `json:"nodeIds,omitempty"`
 	SignalTypes                                    []string `json:"signalTypes,omitempty"`
@@ -74,6 +76,11 @@ func parseGrants(raw string) ([]grant, error) {
 		g.key = pub
 		send := slices.Contains(g.Scopes, "node_signal")
 		program := send || slices.Contains(g.Scopes, "program_state")
+		if g.KioskSubject != "" && (!kioskSubject.MatchString(g.KioskSubject) ||
+			!program && !slices.Contains(g.Scopes, "node_read") ||
+			program && slices.Contains(g.Scopes, "node_read")) {
+			return nil, bad
+		}
 		if program != (g.ProgramMediaID != "") || program != (len(g.NodeIDs) != 0) ||
 			program && !uuid.MatchString(g.ProgramMediaID) || send != (len(g.SignalTypes) != 0) ||
 			!send && slices.Contains(g.Scopes, "launch_program") {
@@ -178,7 +185,15 @@ func (s *service) requester(ctx context.Context, p principal, op string, args js
 	now := time.Now().Unix()
 	if json.Unmarshal(data, &c) != nil || c.Type != "mcp-delegation-v1" || c.Iss != g.Issuer || c.Aud != g.Audience || c.Op != op || c.Hash != fmt.Sprintf("%x", sha256.Sum256(args)) ||
 		c.Iat < now-60 || c.Iat > now+5 || c.Exp <= now || c.Exp <= c.Iat || c.Exp > c.Iat+60 || !uuid.MatchString(c.JTI) ||
-		strings.TrimSpace(c.Sub) == "" || len(c.Sub) > 1024 || strings.TrimSpace(c.Name) == "" || len(c.Name) > 512 || !via.MatchString(c.Via) || c.Role != "member" && c.Role != "organizer" {
+		strings.TrimSpace(c.Sub) == "" || len(c.Sub) > 1024 || strings.TrimSpace(c.Name) == "" || len(c.Name) > 512 || !via.MatchString(c.Via) {
+		return principal{}, denied
+	}
+	if c.Role == "kiosk" {
+		if c.Sub != g.KioskSubject || !strings.HasPrefix(c.Via, "service:") {
+			return principal{}, denied
+		}
+		p.role = "kiosk"
+	} else if strings.HasPrefix(c.Sub, "kiosk:") || c.Role != "member" && c.Role != "organizer" {
 		return principal{}, denied
 	}
 	id, err := s.store.DelegateMCP(ctx, c.Iss, c.Sub, c.Name, c.JTI, time.Unix(c.Exp, 0))

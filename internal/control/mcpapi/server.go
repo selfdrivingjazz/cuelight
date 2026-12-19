@@ -32,6 +32,7 @@ type operation struct {
 	Name, Role, Effect, Path, Method, Description string
 	Scopes, ContentTypes                          []string
 	ReadOnlyHint, DestructiveHint, IdempotentHint bool
+	Kiosk                                         bool
 	Parameters                                    map[string]struct{ In, Name string }
 	InputSchema                                   json.RawMessage
 	validate                                      *jsonschema.Resolved
@@ -39,6 +40,19 @@ type operation struct {
 }
 
 func (o *operation) allowed(p principal) bool {
+	if p.role == "kiosk" {
+		if p.grant == nil || p.grant.KioskSubject == "" {
+			return false
+		}
+		// Only a separate, program-pinned delegate can act on the kiosk's behalf.
+		if p.grant.ProgramMediaID != "" {
+			if o.Name != "import_media" && o.Name != "node_signal" && o.Name != "get_program_state" {
+				return false
+			}
+		} else if !o.Kiosk {
+			return false
+		}
+	}
 	if o.Role == "organizer" && p.role != "organizer" {
 		return false
 	}
@@ -192,6 +206,9 @@ func (s *service) catalog(r *http.Request) *mcp.Server {
 			continue
 		}
 		t := &mcp.Tool{Name: op.Name, Description: op.Description, Meta: mcp.Meta{"mcp/role": op.Role}, InputSchema: op.InputSchema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: op.ReadOnlyHint, DestructiveHint: &op.DestructiveHint, IdempotentHint: op.IdempotentHint}}
+		if op.Kiosk {
+			t.Meta["mcp/kiosk"] = true
+		}
 		srv.AddTool(t, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			principal := ctx.Value(principalKey{}).(principal)
 			ctx, cancel := context.WithTimeout(principal.request, 245*time.Second)
@@ -221,7 +238,7 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	// failures have a separate receipt, even if the request was cancelled.
 	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "nodeSignal"
 	defer func() {
-		if err != nil || !ownReceipt && !op.ReadOnlyHint {
+		if err != nil || !ownReceipt && (!op.ReadOnlyHint || p.role == "kiosk") {
 			if failure := s.receipt(ctx, e, err); failure != nil {
 				err = failure
 			}

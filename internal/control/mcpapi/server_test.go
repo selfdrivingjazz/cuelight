@@ -61,6 +61,18 @@ func TestCatalog(t *testing.T) {
 			}
 		}
 	}
+	kiosk := principal{grant: &grant{KioskSubject: "kiosk:lobby"}, actor: auth.Actor{Scopes: scopes}, role: "kiosk"}
+	for id, op := range ops {
+		if op.allowed(kiosk) != (id == "listNodes") {
+			t.Fatal("unexpected kiosk access", id)
+		}
+	}
+	kiosk.grant.ProgramMediaID = randomID()
+	for id, op := range ops {
+		if op.allowed(kiosk) != (id == "importMedia" || id == "nodeSignal" || id == "getProgramState") {
+			t.Fatal("unexpected program access", id)
+		}
+	}
 	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "body": args{"expectedGeneration": 0.0, "mediaId": randomID()}}) == nil {
 		t.Fatal("accepted missing precondition")
 	}
@@ -166,7 +178,12 @@ func TestDelegatedWorkflows(t *testing.T) {
 	operator.Assets = st
 	operator.ReleasePages = st
 	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
-	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
+	list := g
+	list.ProgramMediaID, list.NodeIDs, list.SignalTypes = "", nil, nil
+	list.Scopes = []string{"node_read", "assignment_write", "import", "media_write", "media_read"}
+	list.KioskSubject = "kiosk:lobby"
+	list.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("list-only")))
+	handler, err := New("test", string(enc([]grant{g, list})), st, authn, Services{
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
 		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
@@ -234,6 +251,32 @@ func TestDelegatedWorkflows(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("signed kiosk identity requires a pinned grant and records reads", func(t *testing.T) {
+		for _, tc := range []struct{ token, sub, role, op string }{
+			{bearer, "kiosk:lobby", "kiosk", "list_nodes"},
+			{"list-only", "kiosk:other", "kiosk", "list_nodes"},
+			{"list-only", "kiosk:lobby", "member", "list_nodes"},
+			{"list-only", "kiosk:lobby", "kiosk", "get_node"},
+			{"list-only", "kiosk:lobby", "kiosk", "play"},
+			{"list-only", "kiosk:lobby", "kiosk", "list_nodes"},
+		} {
+			now := time.Now().Unix()
+			body := args{}
+			if tc.op == "get_node" {
+				body["nodeId"] = node
+			}
+			data := b64(enc(args{"type": "mcp-delegation-v1", "iss": g.Issuer, "aud": g.Audience, "sub": tc.sub, "name": tc.sub, "role": tc.role, "via": "service:bridge", "jti": randomID(), "op": tc.op, "iat": now, "exp": now + 45, "hash": fmt.Sprintf("%x", sha256.Sum256(enc(body)))}))
+			result := rpc(tc.token, data+"."+b64(ed25519.Sign(key, []byte(data))), "tools/call", args{"name": tc.op, "arguments": body})
+			want := tc.token == "list-only" && tc.sub == list.KioskSubject && tc.role == "kiosk" && tc.op == "list_nodes"
+			if (result["isError"] == true) == want {
+				t.Fatalf("wrong permission: %+v", tc)
+			}
+		}
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM audit_events e JOIN actors a ON e.actor_id=a.id WHERE a.mcp_subject='kiosk:lobby' AND action='mcp.list_nodes' AND result->>'outcome'='ok'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("kiosk read receipts: %d %v", n, err)
+		}
+	})
 	t.Run("capabilities use signed role, not grant ceiling", func(t *testing.T) {
 		for _, sub := range []string{"organizer", "one", "organizer"} {
 			out := call(sub, "get_node_capabilities", args{"nodeId": node}, false)

@@ -126,6 +126,9 @@ func manifest() []byte {
 			names[name] = true
 			inventory[id] = entry
 			entry["name"] = name
+			if id == "listNodes" {
+				entry["kiosk"] = true
+			}
 			entry["path"] = path
 			entry["method"] = strings.ToUpper(method)
 			read := entry["effect"] == "read"
