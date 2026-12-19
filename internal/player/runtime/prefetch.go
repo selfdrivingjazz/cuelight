@@ -20,7 +20,6 @@ import (
 const prefetchReserve = 64 << 20
 
 func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
-	limit := min(int64(appassets.MaxPrefetchBytes), f.config.CacheMaxBytes/4)
 	assets := slices.Clone(m.Assets)
 	slices.SortStableFunc(assets, func(a, b appassets.Asset) int { return cmp.Compare(a.Priority, b.Priority) })
 	priorities := make(map[string]int, len(assets))
@@ -35,39 +34,89 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := f.checkCached(ctx, a); !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if a.Bytes > limit {
-			continue
-		}
-		free, err := f.capacity.AvailableBytes(ctx)
-		if err != nil || free < prefetchReserve+a.Bytes {
-			continue
-		}
 		f.mu.Lock()
-		pins := f.pins
+		if !f.allowedLocked(a) {
+			f.mu.Unlock()
+			return context.Canceled
+		}
+		flight := f.flights[a.SHA256]
+		if flight == nil {
+			// The next poll resumes the speculative queue. Do not contend
+			// with a different in-flight picture or audio stream.
+			if len(f.flights) > 0 {
+				f.mu.Unlock()
+				return nil
+			}
+			flight = f.startFlightLocked(a, priorities)
+		}
 		f.mu.Unlock()
-		plan := localcas.CachePlan{
-			MaxBytes: f.config.CacheMaxBytes, Available: free - prefetchReserve, Required: a.Bytes,
-			PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
-			Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
-		}
-		if err := f.cache.PrepareCache(plan); err != nil {
-			continue
-		}
-		obj, err := f.cache.ResumePut(ctx, a.SHA256, a.Bytes, func(offset int64) (io.ReadCloser, error) {
-			return f.fetch(ctx, a, offset)
-		})
-		if accessDenied(err) {
-			return err
-		}
-		if err == nil {
-			if info, err := os.Stat(obj.Path); err == nil && info.Size() == a.Bytes {
-				f.remember(ctx, a.SHA256, info)
+		select {
+		case <-ctx.Done():
+			f.mu.Lock()
+			if flight.readers == 0 {
+				flight.cancel()
+			}
+			f.mu.Unlock()
+			return ctx.Err()
+		case <-flight.done:
+			if accessDenied(flight.err) || errors.Is(flight.err, context.Canceled) {
+				return flight.err
 			}
 		}
 	}
+	return nil
+}
+
+func (f *assetFeed) download(ctx context.Context, flight *assetFlight, priorities map[string]int) error {
+	a := flight.asset
+	if err := f.checkCached(ctx, a); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	limit := min(int64(appassets.MaxPrefetchBytes), f.config.CacheMaxBytes/4)
+	if a.Bytes > limit {
+		return localcas.ErrCacheFull
+	}
+	free, err := f.capacity.AvailableBytes(ctx)
+	if err != nil || free < prefetchReserve+a.Bytes {
+		return localcas.ErrCacheFull
+	}
+	f.mu.Lock()
+	if ctx.Err() != nil || !f.allowedLocked(a) {
+		f.mu.Unlock()
+		return context.Canceled
+	}
+	pins := f.pins
+	if priorities == nil {
+		priorities = make(map[string]int, len(f.current.Manifest.Assets))
+		for _, other := range f.current.Manifest.Assets {
+			if rank, ok := priorities[other.SHA256]; !ok || other.Priority < rank {
+				priorities[other.SHA256] = other.Priority
+			}
+		}
+		// Playback outranks every speculative file, never normal playback
+		// objects, pins or other active transfers.
+		priorities[a.SHA256] = -1
+	}
+	f.mu.Unlock()
+	plan := localcas.CachePlan{
+		MaxBytes: f.config.CacheMaxBytes, Available: free - prefetchReserve, Required: a.Bytes,
+		PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
+		Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
+	}
+	obj, err := f.cache.ResumePut(ctx, plan, func(offset int64) (io.ReadCloser, error) {
+		return f.fetch(ctx, a, offset)
+	}, flight.progress)
+	if err != nil {
+		return err
+	}
+	info, err := os.Stat(obj.Path)
+	if err != nil {
+		return err
+	}
+	if info.Size() != a.Bytes {
+		return ErrReleaseBinding
+	}
+	f.remember(ctx, a.SHA256, info)
 	return nil
 }
 
@@ -166,6 +215,7 @@ func (f *assetFeed) fetch(ctx context.Context, a appassets.Asset, offset int64) 
 		_ = body.Body.Close()
 		return nil, ErrReleaseBinding
 	}
+	f.bridge.fetches.Add(1)
 	return &downloadCounter{body.Body, f.bridge}, nil
 }
 

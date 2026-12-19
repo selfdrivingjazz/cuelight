@@ -32,26 +32,58 @@ func (s *Store) markPrefetch(digest string) error {
 	return marker.Close()
 }
 
+// reserve atomically admits and protects the growing prefix. Other media
+// (e.g. a simultaneous audio bed) can start without waiting for this download.
+func (s *Store) reserve(plan CachePlan) (*os.File, error) {
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	digest := plan.Prefetch
+	if plan.Required <= 0 || ValidateDigest(digest) != nil || s.pending[digest] != 0 {
+		return nil, errors.New("invalid or duplicate prefetch")
+	}
+	if _, err := s.Stat(digest); err == nil {
+		return nil, os.ErrExist
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := s.prepareLocked(plan); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(s.prefetchPath(digest), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]int64)
+	}
+	s.pending[digest] = plan.Required
+	return file, nil
+}
+
 // ResumePut rehashes the saved prefix before requesting the missing range.
+// Progress reports the readable prefix, never proof of a valid digest.
 // A short response is resumable, but a corrupt complete object is not.
-func (s *Store) ResumePut(ctx context.Context, digest string, size int64, fetch func(offset int64) (io.ReadCloser, error)) (Object, error) {
-	if err := ValidateDigest(digest); err != nil {
-		return Object{}, err
-	}
-	if size <= 0 {
-		return Object{}, errors.New("invalid prefetch size")
-	}
-	s.writes.RLock()
-	defer s.writes.RUnlock()
-	if obj, err := s.Stat(digest); !errors.Is(err, os.ErrNotExist) {
-		return obj, err
-	}
-	path := s.prefetchPath(digest)
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+func (s *Store) ResumePut(ctx context.Context, plan CachePlan, fetch func(offset int64) (io.ReadCloser, error), progress func(int64)) (Object, error) {
+	digest, size := plan.Prefetch, plan.Required
+	file, err := s.reserve(plan)
 	if err != nil {
 		return Object{}, err
 	}
-	defer file.Close()
+	committing := false
+	defer func() {
+		file.Close()
+		if !committing {
+			s.cacheMu.Lock()
+		}
+		delete(s.pending, digest)
+		s.cacheMu.Unlock()
+	}()
+	path := file.Name()
+	if progress != nil {
+		progress(0)
+	}
 	// A large saved prefix can take seconds to rehash on an SD card.
 	// Assignment changes must not wait for it before required downloads.
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
@@ -66,21 +98,50 @@ func (s *Store) ResumePut(ctx context.Context, digest string, size int64, fetch 
 		return Object{}, errors.New("prefetch partial exceeds declared size")
 	}
 	if offset < size {
+		if progress != nil && offset > 0 {
+			progress(offset)
+		}
 		body, err := fetch(offset)
 		if err != nil {
 			return Object{}, err
 		}
 		defer body.Close()
-		if _, err := io.CopyN(io.MultiWriter(file, hash), body, size-offset); err != nil {
+		writer := io.MultiWriter(file, hash)
+		if progress != nil {
+			writer = &prefixWriter{writer, offset, progress}
+		}
+		if _, err := io.CopyN(writer, body, size-offset); err != nil {
 			return Object{}, err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return Object{}, err
+	}
+	// Publish the canonical name, replace the prefix with its marker and
+	// remove the reservation under the same lock as OpenPartialPinned.
+	s.cacheMu.Lock()
+	committing = true
 	obj, err := s.commit(file, size, hex.EncodeToString(hash.Sum(nil)), digest)
 	if err != nil {
 		_ = os.Remove(path)
 		return Object{}, err
 	}
 	return obj, s.markPrefetch(digest)
+}
+
+type prefixWriter struct {
+	dst      io.Writer
+	offset   int64
+	progress func(int64)
+}
+
+func (w *prefixWriter) Write(p []byte) (int, error) {
+	n, err := w.dst.Write(p)
+	if n > 0 {
+		w.offset += int64(n)
+		w.progress(w.offset)
+	}
+	return n, err
 }
 
 // DiscardCorrupt unlinks only the exact object that failed verification.
@@ -126,13 +187,32 @@ func (s *Store) OpenPinned(digest string) (*os.File, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return f, s.pinLocked(digest, f), nil
+}
+
+// OpenPartialPinned is only for progressive playback. Never return a marker,
+// abandoned prefix or committed object through this interface.
+func (s *Store) OpenPartialPinned(digest string) (*os.File, func(), error) {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	if s.pending[digest] == 0 {
+		return nil, nil, os.ErrNotExist
+	}
+	f, err := os.Open(s.prefetchPath(digest))
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, s.pinLocked(digest, f), nil
+}
+
+func (s *Store) pinLocked(digest string, f *os.File) func() {
 	if s.readers == nil {
 		s.readers = make(map[string]int)
 		s.usedAt = make(map[string]time.Time)
 	}
 	s.readers[digest]++
 	s.usedAt[digest] = time.Now()
-	return f, func() {
+	return func() {
 		_ = f.Close()
 		s.cacheMu.Lock()
 		defer s.cacheMu.Unlock()
@@ -140,5 +220,5 @@ func (s *Store) OpenPinned(digest string) (*os.File, func(), error) {
 		if s.readers[digest] == 0 {
 			delete(s.readers, digest)
 		}
-	}, nil
+	}
 }

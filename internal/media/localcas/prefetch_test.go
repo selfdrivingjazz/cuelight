@@ -16,11 +16,17 @@ func contentDigest(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func specPlan(data string) CachePlan {
+	digest := contentDigest(data)
+	return CachePlan{MaxBytes: 1024, Available: 1024, PrefetchLimit: 1024, Required: int64(len(data)), Prefetch: digest,
+		Priorities: map[string]int{digest: 0}, PartialGrace: time.Hour, Now: time.Now()}
+}
+
 func writeSpec(t *testing.T, s *Store, data string) Object {
 	t.Helper()
-	obj, err := s.ResumePut(t.Context(), contentDigest(data), int64(len(data)), func(offset int64) (io.ReadCloser, error) {
+	obj, err := s.ResumePut(t.Context(), specPlan(data), func(offset int64) (io.ReadCloser, error) {
 		return io.NopCloser(strings.NewReader(data[offset:])), nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,9 +64,9 @@ func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			digest := contentDigest("abcd")
-			_, err = s.ResumePut(t.Context(), digest, 4, func(offset int64) (io.ReadCloser, error) {
+			_, err = s.ResumePut(t.Context(), specPlan("abcd"), func(offset int64) (io.ReadCloser, error) {
 				return io.NopCloser(strings.NewReader(prefix)), nil
-			})
+			}, nil)
 			if err == nil {
 				t.Fatal("accepted truncated object")
 			}
@@ -72,15 +78,12 @@ func TestResumePutSurvivesRestartAndRehashesPrefix(t *testing.T) {
 				t.Fatal(err)
 			}
 			plan := CachePlan{Required: 4, MaxBytes: 4, Available: 2, Prefetch: digest, PrefetchLimit: 4, Priorities: map[string]int{digest: 0}, PartialGrace: time.Hour, Now: time.Now()}
-			if err := s.PrepareCache(plan); err != nil {
-				t.Fatal(err)
-			}
-			_, err = s.ResumePut(t.Context(), digest, 4, func(offset int64) (io.ReadCloser, error) {
+			_, err = s.ResumePut(t.Context(), plan, func(offset int64) (io.ReadCloser, error) {
 				if offset != 2 {
 					t.Fatalf("resume offset %d", offset)
 				}
 				return io.NopCloser(strings.NewReader("cd")), nil
-			})
+			}, nil)
 			if prefix == "XX" {
 				if err == nil {
 					t.Fatal("corrupt prefix accepted")

@@ -42,6 +42,7 @@ type WebLaunch struct {
 type AppAssetBridge struct {
 	BaseURL string `json:"baseUrl"`
 	Token   string `json:"token"`
+	Join    bool   `json:"join,omitempty"`
 }
 
 // WebBrowserLauncher is optional: only launchers that can present arbitrary

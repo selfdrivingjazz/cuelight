@@ -399,7 +399,7 @@ func TestAppAssetLaunchOfflineRefreshAndReassignment(t *testing.T) {
 		m.IssuedAt, m.ExpiresAt, m.Generation = c.server, c.server.Add(time.Minute), 2
 		c.envelope = signAssets(t, h, m)
 		descriptor := launch(2)
-		if descriptor == nil || descriptor.BaseURL != r.config.AppAssetsURL {
+		if descriptor == nil || descriptor.BaseURL != r.config.AppAssetsURL || !descriptor.Join {
 			t.Fatal("no bridge for opted-in launch")
 		}
 		f := r.assets.live.Load()
