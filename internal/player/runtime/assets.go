@@ -259,11 +259,12 @@ func (f *assetFeed) run() {
 			if done == nil || signature != e.Signature {
 				stop()
 				signature = e.Signature
-				var ctx context.Context
-				ctx, cancel = context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
+				ctx, cancelPrefetch := context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
+				cancel = cancelPrefetch
 				done = make(chan struct{})
 				go func() {
 					defer close(done)
+					defer cancelPrefetch()
 					_ = f.prefetch(ctx, e.Manifest)
 				}()
 			}
@@ -277,7 +278,6 @@ func (f *assetFeed) run() {
 			case <-f.ctx.Done():
 				return
 			case <-done:
-				cancel()
 				done = nil
 			case <-ticker.C:
 				break wait
