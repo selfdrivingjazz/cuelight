@@ -23,6 +23,7 @@ type Store struct {
 	cacheMu sync.Mutex
 	readers map[string]int
 	usedAt  map[string]time.Time
+	pending map[string]int64 // reserved final sizes of growing prefetch files
 }
 
 type Object struct {

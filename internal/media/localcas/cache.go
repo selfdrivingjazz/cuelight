@@ -41,7 +41,7 @@ type victim struct {
 	spec     bool
 }
 
-// PrepareCache runs before the serialized player writer. Prune speculative
+// PrepareCache runs before required player writes. Prune speculative
 // objects (including resumable partials) before ordinary unpinned objects.
 // A prefetch can never evict ordinary objects or higher/equal priority data.
 func (s *Store) PrepareCache(plan CachePlan) error {
@@ -51,6 +51,10 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 	defer s.writes.Unlock()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
+	return s.prepareLocked(plan)
+}
+
+func (s *Store) prepareLocked(plan CachePlan) error {
 	if plan.MaxBytes <= 0 || plan.Required < 0 || plan.Available < 0 || plan.PartialGrace < 0 {
 		return errors.New("invalid cache plan")
 	}
@@ -136,6 +140,18 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 		return err
 	}
 	for digest, info := range staged {
+		if reserved, writing := s.pending[digest]; writing {
+			// Charge the whole object against both budgets, but only its
+			// remaining bytes against current filesystem free space.
+			used += reserved
+			speculative += reserved
+			plan.Available -= max(0, reserved-info.Size())
+			continue
+		}
+		if s.readers[digest] > 0 {
+			account(digest, info, true, true)
+			continue
+		}
 		// A required miss for this digest supersedes the speculative
 		// prefix. Do not charge the next batch for both copies.
 		if plan.Now.Sub(info.ModTime()) >= plan.PartialGrace || info.Size() == 0 || (!prefetch && plan.Pinned[digest] && plan.Required > 0) {

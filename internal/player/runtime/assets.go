@@ -29,9 +29,9 @@ type assetJournal interface {
 }
 
 type assetBridge struct {
-	live                          atomic.Pointer[assetFeed]
-	hits, misses, served, fetched atomic.Int64
-	last                          [4]int64
+	live                                   atomic.Pointer[assetFeed]
+	hits, misses, served, fetched, fetches atomic.Int64
+	last                                   [5]int64
 }
 
 // A feed is created only for an authenticated app launch. Its CAS writer
@@ -56,6 +56,9 @@ type assetFeed struct {
 	server, received time.Time
 	verified         map[string]os.FileInfo
 	grants           map[string]assetGrant
+	flights          map[string]*assetFlight
+	wake             chan struct{}
+	refresh          chan struct{}
 }
 
 func opaqueToken() string {
@@ -77,7 +80,7 @@ func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignme
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	f := &assetFeed{
-		ctx: ctx, cancel: cancel, done: make(chan struct{}), source: source, journal: journal,
+		ctx: ctx, cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1), source: source, journal: journal,
 		cache: cache, capacity: r.deps.Capacity, clock: r.deps.Clock, config: r.config, bridge: &r.assets,
 		generation: assignment.DesiredGeneration, digest: c.ReleaseDigest, origin: origin, token: opaqueToken(),
 		pins: make(map[string]bool), verified: make(map[string]os.FileInfo), grants: make(map[string]assetGrant),
@@ -92,7 +95,7 @@ func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignme
 	}
 	r.assets.live.Store(f)
 	go f.run()
-	return &renderer.AppAssetBridge{BaseURL: r.config.AppAssetsURL, Token: f.token}
+	return &renderer.AppAssetBridge{BaseURL: r.config.AppAssetsURL, Token: f.token, Join: true}
 }
 
 func (r *Reconciler) stopAssets() {
@@ -142,6 +145,11 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 		return false
 	}
 	f.current, f.server, f.received = e, server, now
+	for _, flight := range f.flights {
+		if !f.allowedLocked(flight.asset) {
+			flight.cancel()
+		}
+	}
 	for path, g := range f.grants {
 		if !f.allowedLocked(g.asset) {
 			delete(f.grants, path)
@@ -168,19 +176,43 @@ func (f *assetFeed) withdraw() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.current = nil
+	for _, flight := range f.flights {
+		flight.cancel()
+	}
 	clear(f.grants)
 	clear(f.verified)
 	_ = f.journal.WithdrawAppAssets()
 }
 
+// A nomination can arrive between periodic polls. Coalesce playback misses
+// into a fresh authenticated poll, never a page-supplied URL or manifest.
+func (f *assetFeed) refreshForPlay(ctx context.Context) {
+	if f.wake == nil {
+		return
+	}
+	f.mu.Lock()
+	if f.refresh == nil {
+		f.refresh = make(chan struct{})
+		f.wake <- struct{}{}
+	}
+	done := f.refresh
+	f.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-f.ctx.Done():
+	case <-done:
+	}
+}
+
 // Poll independently of downloads so withdrawal and priority changes take
-// effect even during a long transfer. Join the old writer before admission.
+// effect even during a long transfer. Only this goroutine polls control.
 func (f *assetFeed) run() {
 	defer close(f.done)
+	defer f.stopFlights()
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	var cancel context.CancelFunc
-	var done chan error
+	var done chan struct{}
 	stop := func() {
 		if done != nil {
 			cancel()
@@ -190,6 +222,8 @@ func (f *assetFeed) run() {
 	}
 	defer stop()
 	var signature string
+	var nextRefresh time.Time
+	var notify chan struct{}
 	withdrawn := false
 	for f.ctx.Err() == nil {
 		e, server, err := f.source.GetAppAssets(f.ctx)
@@ -199,30 +233,48 @@ func (f *assetFeed) run() {
 				withdrawn = true
 			}
 			stop()
-		} else if err == nil && f.accept(e, server) && (done == nil || signature != e.Signature) {
+		} else if err == nil && f.accept(e, server) {
 			withdrawn = false
-			stop()
-			signature = e.Signature
-			var ctx context.Context
-			ctx, cancel = context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
-			done = make(chan error, 1)
-			go func() { done <- f.prefetch(ctx, e.Manifest) }()
-		}
-		select {
-		case <-f.ctx.Done():
-			return
-		case err := <-done:
-			cancel()
-			done = nil
-			if accessDenied(err) {
-				f.withdraw()
+			if done == nil || signature != e.Signature {
+				stop()
+				signature = e.Signature
+				var ctx context.Context
+				ctx, cancel = context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
+				done = make(chan struct{})
+				go func() {
+					defer close(done)
+					_ = f.prefetch(ctx, e.Manifest)
+				}()
 			}
+		}
+		if notify != nil {
+			close(notify)
+			notify = nil
+		}
+	wait:
+		for {
 			select {
 			case <-f.ctx.Done():
 				return
+			case <-done:
+				cancel()
+				done = nil
 			case <-ticker.C:
+				break wait
+			case <-f.wake:
+				if delay := time.Until(nextRefresh); delay > 0 {
+					select {
+					case <-f.ctx.Done():
+						return
+					case <-time.After(delay):
+					}
+				}
+				nextRefresh = time.Now().Add(time.Second)
+				f.mu.Lock()
+				notify, f.refresh = f.refresh, nil
+				f.mu.Unlock()
+				break wait
 			}
-		case <-ticker.C:
 		}
 	}
 }
@@ -231,11 +283,11 @@ func (f *assetFeed) run() {
 // per range. Playback status is independent of speculative availability.
 func (r *Reconciler) reportAssets() {
 	b := &r.assets
-	totals := [4]int64{b.hits.Load(), b.misses.Load(), b.served.Load(), b.fetched.Load()}
+	totals := [5]int64{b.hits.Load(), b.misses.Load(), b.served.Load(), b.fetched.Load(), b.fetches.Load()}
 	if totals != b.last {
 		b.last = totals
 		r.event("app_assets_cache", r.snapshot.ObservedGeneration, map[string]any{
-			"hits": totals[0], "misses": totals[1], "bytesServed": totals[2], "bytesFetched": totals[3],
+			"hits": totals[0], "misses": totals[1], "bytesServed": totals[2], "bytesFetched": totals[3], "fetches": totals[4],
 		})
 	}
 }

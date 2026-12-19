@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
@@ -16,8 +17,9 @@ import (
 func (r *Reconciler) AppAssetsHandler() http.Handler { return &r.assets }
 
 type assetGrant struct {
-	asset   appassets.Asset
-	expires time.Time
+	asset    appassets.Asset
+	expires  time.Time
+	playback bool
 }
 
 func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -32,7 +34,7 @@ func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if r.Method == http.MethodPost && r.URL.Path == "/resolve" {
+	if r.Method == http.MethodPost && (r.URL.Path == "/resolve" || r.URL.Path == "/play") {
 		var key struct {
 			ID     string `json:"id"`
 			SHA256 string `json:"sha256"`
@@ -43,13 +45,25 @@ func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		path := f.resolve(key.ID, key.SHA256)
+		var path string
+		if r.URL.Path == "/play" {
+			path = f.grant(key.ID, key.SHA256, true)
+			if path == "" {
+				f.refreshForPlay(r.Context())
+				path = f.grant(key.ID, key.SHA256, true)
+			}
+		} else {
+			path = f.resolve(key.ID, key.SHA256)
+			if path == "" {
+				b.misses.Add(1)
+			} else {
+				b.hits.Add(1)
+			}
+		}
 		if path == "" {
-			b.misses.Add(1)
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		b.hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"path": path})
 		return
@@ -74,35 +88,41 @@ func (f *assetFeed) allowedLocked(asset appassets.Asset) bool {
 }
 
 func (f *assetFeed) resolve(id, digest string) string {
+	return f.grant(id, digest, false)
+}
+
+func (f *assetFeed) grant(id, digest string, playback bool) string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if !f.validLocked() || f.verified[digest] == nil {
+	if !f.validLocked() || !playback && f.verified[digest] == nil {
 		return ""
 	}
 	for _, a := range f.current.Manifest.Assets {
 		if a.ID != id || a.SHA256 != digest {
 			continue
 		}
-		_, release, ok := f.openLocked(a)
-		if !ok {
-			return ""
+		if !playback {
+			_, release, ok := f.openLocked(a)
+			if !ok {
+				return ""
+			}
+			release()
 		}
-		release()
-		// At most one live path per listed asset. Never resurrect an
-		// expired path, even if the same immutable bytes are still cached.
+		// A warm-only handle may never gain access to provisional data.
+		// At most one live path per asset and mode.
 		now := f.clock.Now()
 		path := ""
 		for p, g := range f.grants {
 			if !now.Before(g.expires) {
 				delete(f.grants, p)
-			} else if g.asset.ID == id {
+			} else if g.asset.ID == id && g.playback == playback {
 				path = p
 			}
 		}
 		if path == "" {
 			path = "/content/" + opaqueToken()
 		}
-		f.grants[path] = assetGrant{a, now.Add(5 * time.Minute)}
+		f.grants[path] = assetGrant{a, now.Add(5 * time.Minute), playback}
 		return path
 	}
 	return ""
@@ -133,22 +153,61 @@ func (f *assetFeed) serveContent(w http.ResponseWriter, r *http.Request) {
 	}
 	file, release, ok := f.openLocked(g.asset)
 	f.mu.Unlock()
-	if !ok {
+	writer := assetWriter{ResponseWriter: w, feed: f, asset: g.asset}
+	if ok {
+		defer release()
+		w.Header().Set("Content-Type", g.asset.MIME)
+		w.Header().Set("ETag", `"`+g.asset.SHA256+`"`)
+		http.ServeContent(writer, r, "", time.Time{}, file)
+		return
+	}
+	if !g.playback {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	defer release()
+	if strings.Contains(r.Header.Get("Range"), ",") {
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+		return
+	}
+	// Report only the signed identity, not a strong validator for bytes
+	// still being verified. HEAD and invalid ranges need no upstream GET.
 	w.Header().Set("Content-Type", g.asset.MIME)
-	w.Header().Set("ETag", `"`+g.asset.SHA256+`"`)
-	http.ServeContent(assetWriter{w, f, g.asset}, r, "", time.Time{}, file)
+	w.Header().Set("X-Cuelight-Streaming", g.asset.SHA256)
+	reader := &progressiveReader{ctx: r.Context()}
+	if r.Method == http.MethodGet {
+		writer.stream = reader
+		defer reader.close()
+	}
+	http.ServeContent(writer, r, "", time.Time{}, io.NewSectionReader(reader, 0, g.asset.Bytes))
 }
 
 // Check the manifest even on an already-open response; reassignment,
 // withdrawal and expiry cut off a slow reader, not only its next seek.
 type assetWriter struct {
 	http.ResponseWriter
-	feed  *assetFeed
-	asset appassets.Asset
+	feed   *assetFeed
+	asset  appassets.Asset
+	stream *progressiveReader
+}
+
+func (w assetWriter) WriteHeader(code int) {
+	if w.stream != nil && (code == http.StatusOK || code == http.StatusPartialContent) {
+		// ServeContent has parsed and validated the requested range. Do
+		// not promise any bytes if the CAS cannot reserve this object.
+		if !w.stream.open(w.feed, w.asset) {
+			w.Header().Del("Content-Length")
+			w.Header().Del("Content-Range")
+			w.Header().Del("X-Cuelight-Streaming")
+			w.ResponseWriter.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.ResponseWriter.WriteHeader(code)
+		// A seek may wait behind the upstream prefix. Let Electron receive
+		// the status and signed size before its response-header deadline.
+		_ = http.NewResponseController(w.ResponseWriter).Flush()
+		return
+	}
+	w.ResponseWriter.WriteHeader(code)
 }
 
 func (w assetWriter) Write(p []byte) (int, error) {
