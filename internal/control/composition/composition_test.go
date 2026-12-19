@@ -24,8 +24,16 @@ func TestPhoneLinkOrigins(t *testing.T) {
 	for override, want := range map[string]string{
 		"":                            "https://control.example",
 		"https://phone.example:8486/": "https://phone.example:8486",
+		"http://phone.example:8443":   "http://phone.example:8443",
 	} {
-		service := newRemoteService(app.Config{PublicURL: "https://control.example", RemotePublicURL: override}, remotePolicies{})
+		config := app.Config{PublicURL: "https://control.example", RemotePublicURL: override}
+		if override == "http://phone.example:8443" {
+			if _, err := newRemoteService(config, remotePolicies{}).Create(t.Context(), "screen", 1); err == nil {
+				t.Fatal("issued an HTTP phone link without opt-in")
+			}
+			config.RemoteAllowHTTP = true
+		}
+		service := newRemoteService(config, remotePolicies{})
 		check := func(link remote.SessionCreated, err error) {
 			t.Helper()
 			if err != nil || link.RemoteURL != want+"/remote/"+link.ID+"#token="+link.Token {

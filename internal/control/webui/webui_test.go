@@ -28,6 +28,30 @@ func TestSPAServesFilesAndFallsBackToIndex(t *testing.T) {
 	}
 }
 
+func TestRemoteDoesNotServeDashboard(t *testing.T) {
+	handler := spaHandler(ControllerWeb, fstest.MapFS{
+		"index.html":           {Data: []byte("dashboard")},
+		"remote/remote.html":   {Data: []byte("phone")},
+		"remote/assets/app.js": {Data: []byte("phone script")},
+	})
+	for path, want := range map[string]string{
+		"/remote/session":         "phone",
+		"/remote/assets/app.js":   "phone script",
+		"/remote/assets/stale.js": "",
+		"/remote/session/other":   "",
+	} {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if want == "" {
+			if w.Code != 404 {
+				t.Errorf("%s: expected 404, got %d", path, w.Code)
+			}
+		} else if w.Code != 200 || w.Body.String() != want || w.Header().Get("X-Cuelight-Phone") != "1" || w.Header().Get("Referrer-Policy") != "no-referrer" {
+			t.Errorf("%s: %d %q %v", path, w.Code, w.Body.String(), w.Header())
+		}
+	}
+}
+
 func TestWebsiteNodeSuppressesReferrers(t *testing.T) {
 	handler := spaHandler(WebsiteNode, fstest.MapFS{"index.html": {Data: []byte("<html>player</html>")}})
 	for _, path := range []string{"/", "/index.html", "/screen"} {

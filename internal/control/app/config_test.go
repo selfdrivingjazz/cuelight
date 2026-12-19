@@ -77,6 +77,27 @@ func TestLoadConfigRemoteOriginDoesNotReplacePublicURL(t *testing.T) {
 	}
 }
 
+func TestHTTPOptInOnlyAppliesToRemoteOrigin(t *testing.T) {
+	values := validConfigEnvironment()
+	values["CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP"] = "on"
+	values["CUELIGHT_CONTROL_REMOTE_PUBLIC_URL"] = "http://phone.example:8443"
+	config, err := LoadConfig(mapLookup(values))
+	if err != nil || !config.RemoteAllowHTTP || config.PublicURL != "https://controller.example" {
+		t.Fatalf("remote HTTP opt-in: %v", err)
+	}
+	for field, invalid := range map[string]string{
+		"CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP": "maybe",
+		"CUELIGHT_CONTROL_PUBLIC_URL":        "http://controller.example",
+		"CUELIGHT_CONTROL_REMOTE_PUBLIC_URL": "http://phone.example/screens",
+	} {
+		bad := cloneEnvironment(values)
+		bad[field] = invalid
+		if _, err := LoadConfig(mapLookup(bad)); err == nil {
+			t.Errorf("accepted invalid %s", field)
+		}
+	}
+}
+
 func TestLoadConfigUsesBoundedDefaults(t *testing.T) {
 	config, err := LoadConfig(mapLookup(validConfigEnvironment()))
 	if err != nil {

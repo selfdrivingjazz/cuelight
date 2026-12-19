@@ -471,8 +471,13 @@ bottom-right corner above apps, channels and media. The available controls depen
 If phones use a different route to control, set `CUELIGHT_CONTROL_REMOTE_PUBLIC_URL`
 to a trusted HTTPS origin such as `https://remote.example.org:8443` and restart
 control. It defaults to `CUELIGHT_CONTROL_PUBLIC_URL` and changes only phone links
-and QR codes. Serve `/remote/…`, the page's static assets and
-`/api/v1/remote/sessions/…` from that origin, forwarding the Authorization header.
+and QR codes. Serve only `/remote/{session}`, `/remote/assets/…` and the two
+phone endpoints (`GET /api/v1/remote/sessions/{session}/controls` and
+`POST /api/v1/remote/sessions/{session}/events`) from that origin. Forward
+Authorization on the API calls and keep request headers and URLs out of logs.
+On a private LAN without trusted TLS, `CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP=on`
+permits an HTTP phone origin. This exposes screen control to anyone who can
+observe or modify that traffic. The controller itself still requires HTTPS.
 Keep phone links and screenshots showing the code private. The player refreshes
 the QR before the 12-hour session expires.
 

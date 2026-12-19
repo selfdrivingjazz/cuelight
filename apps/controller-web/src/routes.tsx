@@ -3,7 +3,6 @@ import { PlaylistAuthoringDetailPage, PlaylistAuthoringListPage, type AuthoringQ
 import { api, readApiResult } from "./api";
 import { CompositionDetailPage, CompositionsPage } from "./compositions";
 import { MediaDetailPage, MediaLibraryPage, normalizeMediaSearch } from "./media-library";
-import { RemoteControlPage } from "./phone-remote";
 import { ActivityPage, AssetDetailPage, AssetsPage, OverviewPage, ReleaseDetailPage, ReleasesPage, SettingsPage, UploadsPage } from "./pages";
 import { ProfileDetailPage, ProfilesPage } from "./profiles";
 import { AssignPage, PairPage, ScreenDetailPage, ScreensPage, type ScreenTab } from "./screens";
@@ -33,7 +32,6 @@ function ScreenRoute({ tab }: { tab: ScreenTab }) { return <ScreenDetailPage nod
 
 const rootRoute = createRootRoute({ component: Shell, pendingComponent: RoutePending, errorComponent: RouteError });
 const indexRoute = createRoute({ getParentRoute: () => rootRoute, path: "/", component: OverviewPage });
-const remoteControlRoute = createRoute({ getParentRoute: () => rootRoute, path: "/remote/$sessionId", component: RemoteControlPage });
 
 const screensRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens", validateSearch: (search: Record<string, unknown>): NodeSearch => ({ ...normalizePageSearch(search), sort: search.sort === "desiredGeneration" ? "desiredGeneration" : undefined }), component: ScreensPage });
 const assignRoute = createRoute({ getParentRoute: () => rootRoute, path: "/screens/assign", component: AssignPage });
@@ -64,7 +62,7 @@ const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/set
 const softwareRoute = createRoute({ getParentRoute: () => rootRoute, path: "/software", component: SoftwarePage });
 
 const routeTree = rootRoute.addChildren([
-  indexRoute, remoteControlRoute,
+  indexRoute,
   screensRoute, assignRoute, pairRoute, screenRoute, screenAssignmentRoute, screenZonesRoute, screenRemoteRoute, screenEventsRoute, screenSystemRoute, activityRoute, profilesRoute, profileDetailRoute,
   mediaRoute, mediaDetailRoute, playlistsRoute, playlistDetailRoute, compositionsRoute, compositionDetailRoute, assetsRoute, assetDetailRoute, uploadsRoute,
   releasesRoute, releaseDetailRoute, settingsRoute, softwareRoute,

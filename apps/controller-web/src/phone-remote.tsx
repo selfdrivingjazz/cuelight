@@ -1,5 +1,4 @@
 import * as React from "react";
-import { useParams } from "@tanstack/react-router";
 import type { components } from "@cuelight/api-client";
 import "./phone-controls.css";
 
@@ -306,8 +305,7 @@ function Control({ widget: w, emit }: { widget: Widget; emit: (value: string | n
 }
 
 /** The session token travels in the URL hash and never reaches the server logs. */
-export function RemoteControlPage() {
-  const { sessionId = "" } = useParams({ strict: false });
+export function RemoteControlPage({ sessionId }: { sessionId: string }) {
   const token = React.useMemo(() => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "", []);
   const dialTimer = React.useRef<number | undefined>(undefined);
   const [dial, setDial] = React.useState("");

@@ -49,6 +49,23 @@ func spaHandler(app string, files fs.FS) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if app == ControllerWeb && strings.HasPrefix(name, "remote/") {
+			// Never fall back to the dashboard, including for stale phone assets.
+			w.Header().Set("Referrer-Policy", "no-referrer")
+			w.Header().Set("X-Cuelight-Phone", "1")
+			switch {
+			case strings.HasPrefix(name, "remote/assets/"):
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			case !strings.Contains(strings.TrimPrefix(name, "remote/"), "/"):
+				name = "remote/remote.html"
+				w.Header().Set("Cache-Control", "no-store")
+			default:
+				http.NotFound(w, r)
+				return
+			}
+			serveFile(w, r, files, name)
+			return
+		}
 		if name != "" {
 			if info, err := fs.Stat(files, name); err == nil && !info.IsDir() {
 				if strings.HasPrefix(name, "assets/") {

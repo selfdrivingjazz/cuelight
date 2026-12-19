@@ -103,6 +103,7 @@ type inputState struct {
 type Service struct {
 	Policies  PolicyRepository
 	PublicURL string
+	AllowHTTP bool
 	TTL       time.Duration
 	Now       func() time.Time
 	Random    io.Reader
@@ -115,8 +116,8 @@ func (s *Service) normalized() error {
 		return errors.New("remote policy repository is required")
 	}
 	parsed, err := url.Parse(strings.TrimSpace(s.PublicURL))
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return errors.New("remote public URL must be absolute HTTPS")
+	if err != nil || (parsed.Scheme != "https" && !(s.AllowHTTP && parsed.Scheme == "http")) || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("invalid remote public URL; HTTPS required unless HTTP explicitly enabled")
 	}
 	// Concurrent first calls may fill the defaults at once.
 	s.mutex.Lock()

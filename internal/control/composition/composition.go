@@ -346,7 +346,12 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 }
 
 func newRemoteService(config app.Config, policies remote.PolicyRepository) *remote.Service {
-	return &remote.Service{Policies: policies, PublicURL: cmp.Or(config.RemotePublicURL, config.PublicURL), TTL: 12 * time.Hour}
+	return &remote.Service{
+		Policies:  policies,
+		PublicURL: cmp.Or(config.RemotePublicURL, config.PublicURL),
+		AllowHTTP: config.RemotePublicURL != "" && config.RemoteAllowHTTP,
+		TTL:       12 * time.Hour,
+	}
 }
 
 // withVersionHeader stamps every response with control's software version;

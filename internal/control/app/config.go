@@ -50,6 +50,7 @@ type Config struct {
 	PlaybackProfile         string
 	PublicURL               string
 	RemotePublicURL         string
+	RemoteAllowHTTP         bool
 	// NetworkName labels this control plane in desktop join links; empty
 	// defaults to the public URL host.
 	NetworkName string
@@ -179,6 +180,13 @@ func LoadConfig(lookup func(string) (string, bool)) (Config, error) {
 	if config.MaxWait, err = durationEnv(lookup, "CUELIGHT_CONTROL_MAX_WAIT", config.MaxWait); err != nil {
 		return Config{}, err
 	}
+	switch strings.ToLower(env(lookup, "CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP")) {
+	case "on", "true", "1":
+		config.RemoteAllowHTTP = true
+	case "", "off", "false", "0":
+	default:
+		return Config{}, &ConfigError{Field: "CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP", Reason: "must be on or off"}
+	}
 	switch strings.ToLower(env(lookup, "CUELIGHT_CONTROL_UPDATE_CHECK")) {
 	case "", "on", "true", "1":
 		config.UpdateCheck = true
@@ -294,15 +302,15 @@ func (config Config) Validate() error {
 			return &ConfigError{Field: "CUELIGHT_CONTROL_PUBLIC_URL", Reason: "must be an absolute HTTPS URL without credentials, query, or fragment"}
 		}
 	}
-	if config.RemotePublicURL != "" && !validRemoteOrigin(config.RemotePublicURL) {
-		return &ConfigError{Field: "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", Reason: "must be an HTTPS origin without credentials, path, query, or fragment"}
+	if config.RemotePublicURL != "" && !validRemoteOrigin(config.RemotePublicURL, config.RemoteAllowHTTP) {
+		return &ConfigError{Field: "CUELIGHT_CONTROL_REMOTE_PUBLIC_URL", Reason: "must be an origin without credentials, path, query, or fragment; HTTP requires CUELIGHT_CONTROL_REMOTE_ALLOW_HTTP=on"}
 	}
 	return nil
 }
 
-func validRemoteOrigin(raw string) bool {
+func validRemoteOrigin(raw string, allowHTTP bool) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
+	if err != nil || (u.Scheme != "https" && !(allowHTTP && u.Scheme == "http")) || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, "?#") {
 		return false
 	}
 	if path := u.EscapedPath(); path != "" && path != "/" {

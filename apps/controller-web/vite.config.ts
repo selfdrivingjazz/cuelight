@@ -15,8 +15,21 @@ const apiProxy: ProxyOptions | undefined = controllerProxy ? {
     });
   },
 } : undefined;
-export default defineConfig({
-  plugins: [react()],
+export default defineConfig(({ mode }) => ({
+  // Separate output: a phone-only host must not have to serve dashboard chunks.
+  ...(mode === "remote" ? {
+    base: "/remote/",
+    build: { outDir: "dist/remote", rollupOptions: { input: "remote.html" } },
+  } : {}),
+  plugins: [react(), {
+    name: "phone-entry",
+    configureServer(server) {
+      server.middlewares.use((req, _res, next) => {
+        if (req.url?.startsWith("/remote/")) req.url = "/remote.html";
+        next();
+      });
+    },
+  }],
   define: { __CUELIGHT_VERSION__: JSON.stringify(readFileSync(new URL("../../VERSION", import.meta.url), "utf8").trim()) },
   server: {
     // Extra dev-server hostnames (e.g. a tailnet name), comma-separated.
@@ -26,4 +39,4 @@ export default defineConfig({
     ...(apiProxy ? { proxy: { "/api/v1": apiProxy, "/health": { target: controllerProxy!, secure: false }, "^/node(/|$)": { target: controllerProxy!, secure: false } } } : {}),
   },
   test: { include: ["src/**/*.test.{ts,tsx}"] },
-});
+}));
