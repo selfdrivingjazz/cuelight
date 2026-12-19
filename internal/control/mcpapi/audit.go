@@ -122,7 +122,7 @@ func (s *service) history(ctx context.Context, p principal, args map[string]any)
 // Lock the same rows as the domain mutation. An edit that removes other
 // authors' work cannot sneak through as a replacement or a reassignment.
 func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, r *http.Request, body map[string]any) error {
-	member := p.role == "member"
+	restricted := p.role != "organizer"
 	var owner string
 	var err error
 	switch id {
@@ -143,7 +143,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 	case "updateComposition", "deleteComposition":
 		err = tx.QueryRowContext(ctx, `SELECT created_by::text,version,to_jsonb(c) FROM compositions c WHERE id=$1 FOR UPDATE`, e.Resource).Scan(&owner, &e.Previous, &e.revision)
 		e.Destructive = id == "deleteComposition"
-		if err == nil && !e.Destructive && member {
+		if err == nil && !e.Destructive && restricted {
 			var old struct{ Layers []struct{ ID string } }
 			if err = json.Unmarshal(e.revision, &old); err != nil {
 				return err
@@ -201,13 +201,13 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 				removed++
 			}
 		}
-		if member && removed > 1 {
+		if restricted && removed > 1 {
 			return denied
 		}
 		e.Destructive = removed > 0
 	case "appendUpload", "completeUpload":
 		err = tx.QueryRowContext(ctx, `SELECT created_by::text,received_length FROM uploads WHERE id=$1 FOR UPDATE`, e.Resource).Scan(&owner, &e.Previous)
-		if err == nil && member && owner != p.actor.ID {
+		if err == nil && restricted && owner != p.actor.ID {
 			return denied
 		}
 	case "updateNode", "updateScreenPreferences", "putNodeAssignment", "createNodePlacement", "deleteNodePlacement", "clearNodePlacements":
@@ -236,7 +236,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 			if err != nil {
 				return err
 			}
-			if member && (!own || n > 1) {
+			if restricted && (!own || n > 1) {
 				return denied
 			}
 			e.Destructive = n > 0
@@ -270,7 +270,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 	if err != nil {
 		return err
 	}
-	if member && e.Destructive && owner != "" && owner != p.actor.ID {
+	if restricted && e.Destructive && owner != "" && owner != p.actor.ID {
 		return denied
 	}
 	if e.Destructive && p.grant != nil {
