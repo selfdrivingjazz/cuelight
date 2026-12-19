@@ -127,6 +127,21 @@ type FeedState struct {
 	LastVersion   string
 }
 
+// PlayerTargetState is the lightweight assignment-poll projection of a target
+// and the capability report used to decide when to offer it.
+type PlayerTargetState struct {
+	Version      string
+	Generation   int64
+	Method       string
+	Platform     string
+	Architecture string
+	Running      string
+}
+
+func (s PlayerTargetState) pi() bool {
+	return s.Platform == "linux" && s.Architecture == "arm64" && (s.Method == MethodDesktop || s.Method == MethodAppliance)
+}
+
 // Repository persists releases, targets, and feed state.
 type Repository interface {
 	// PutSoftwareRelease stores a verified release and its artifacts (not
@@ -144,9 +159,7 @@ type Repository interface {
 	SoftwareNode(ctx context.Context, nodeID string) (NodeRecord, error)
 	SetSoftwareTarget(ctx context.Context, nodeID, version, actorID string) error
 	ClearSoftwareTarget(ctx context.Context, nodeID, actorID string) error
-	// PlayerSoftwareTarget returns the node's target version ("" for none),
-	// its software generation, and its reported update method.
-	PlayerSoftwareTarget(ctx context.Context, nodeID string) (version string, generation int64, updateMethod string, err error)
+	PlayerSoftwareTarget(ctx context.Context, nodeID string) (PlayerTargetState, error)
 	SoftwareFeedState(context.Context) (FeedState, error)
 	PutSoftwareFeedState(context.Context, FeedState) error
 }

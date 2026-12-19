@@ -907,9 +907,19 @@ while showing a pairing code); in the Android shell they also hand a newer signe
 **Software** for the targeted version. A banner on every controller page announces an imported
 release newer than the server itself.
 
-**Get the app.** `/updates/{version}/{name}` serves the artifacts of imported releases
-without authentication, so the Software page's download links (macOS, Windows, Linux,
-Android) work on a LAN with no internet access.
+**Pi maintenance windows.** Set `CUELIGHT_CONTROL_PI_UPDATE_WINDOW=America/Los_Angeles,10:00-11:00`
+on control to schedule Linux arm64 desktop and appliance updates. Choose a local interval
+of at least ten minutes within one day when the screens have power and can restart.
+Leave it unset for immediate rollout. Targets persist outside the window. One online
+screen downloads at a time, with two minutes between transfers to different screens.
+Downloads pause three minutes before closing for the install and health check.
+Interrupted transfers resume on a later turn. The controller shares a 512 KiB/s limit
+across these updates and manual arm64 AppImage downloads.
+
+**Get the app.** `/updates/{version}/{name}` serves imported artifacts and their signed
+`cuelight-release.json` without authentication. New screens can verify and install the
+mirrored release before enrollment. Linux arm64 and kiosk players only accept updates
+from the enrolled controller, without redirects.
 
 ## Error reporting
 

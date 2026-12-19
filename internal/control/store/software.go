@@ -284,22 +284,20 @@ func (s *Store) changeSoftwareTarget(ctx context.Context, nodeID, version, actor
 	})
 }
 
-func (s *Store) PlayerSoftwareTarget(ctx context.Context, nodeID string) (string, int64, string, error) {
-	var version, method sql.NullString
-	var generation int64
+func (s *Store) PlayerSoftwareTarget(ctx context.Context, nodeID string) (software.PlayerTargetState, error) {
+	var state software.PlayerTargetState
 	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT t.version, n.software_generation, r.report->>'updateMethod'
+		SELECT coalesce(t.version, ''), n.software_generation, coalesce(r.report->>'updateMethod', ''),
+		       coalesce(r.report->>'platform', ''), coalesce(r.report->>'architecture', ''),
+		       coalesce(r.report->>'softwareVersion', '')
 		FROM nodes n
 		LEFT JOIN node_software_targets t ON t.node_id = n.id
 		LEFT JOIN node_capability_reports r ON r.node_id = n.id
-		WHERE n.id = $1`, nodeID).Scan(&version, &generation, &method)
+		WHERE n.id = $1`, nodeID).Scan(&state.Version, &state.Generation, &state.Method, &state.Platform, &state.Architecture, &state.Running)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", 0, "", fmt.Errorf("%w: node %s", software.ErrNotFound, nodeID)
+		return state, fmt.Errorf("%w: node %s", software.ErrNotFound, nodeID)
 	}
-	if err != nil {
-		return "", 0, "", wrap("read player software target", err)
-	}
-	return version.String, generation, method.String, nil
+	return state, wrap("read player software target", err)
 }
 
 func (s *Store) SoftwareFeedState(ctx context.Context) (software.FeedState, error) {

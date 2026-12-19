@@ -1,6 +1,7 @@
 package software
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -239,6 +240,9 @@ func (h *operatorHandler) listNodes(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	if p := h.service.PiRollout; p != nil {
+		w.Header().Set("X-Cuelight-Pi-Window", p.spec)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": statuses})
 }
 
@@ -312,10 +316,6 @@ func (h *operatorHandler) decode(w http.ResponseWriter, r *http.Request, target 
 func NewPlayerHandler(service *Service, identity func(*http.Request) (string, error)) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /player/software/releases/{version}", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := identity(r); err != nil {
-			writeProblem(w, http.StatusUnauthorized, "player identity is not authorized")
-			return
-		}
 		envelope, err := service.Envelope(r.Context(), r.PathValue("version"))
 		if err != nil {
 			writeError(w, err)
@@ -326,10 +326,6 @@ func NewPlayerHandler(service *Service, identity func(*http.Request) (string, er
 		_, _ = w.Write(envelope)
 	})
 	mux.HandleFunc("GET /player/software/artifacts/{sha256}", func(w http.ResponseWriter, r *http.Request) {
-		if _, err := identity(r); err != nil {
-			writeProblem(w, http.StatusUnauthorized, "player identity is not authorized")
-			return
-		}
 		sha256 := r.PathValue("sha256")
 		file, err := service.OpenArtifact(r.Context(), sha256)
 		if err != nil {
@@ -340,7 +336,25 @@ func NewPlayerHandler(service *Service, identity func(*http.Request) (string, er
 		w.Header().Set("Content-Type", "application/octet-stream")
 		serveImmutable(w, r, sha256, sha256, file)
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		node, err := identity(r)
+		if err != nil {
+			writeProblem(w, http.StatusUnauthorized, "player identity is not authorized")
+			return
+		}
+		if p := service.PiRollout; p != nil {
+			state, err := service.Repository.PlayerSoftwareTarget(r.Context(), node)
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			if state.pi() {
+				p.serve(w, r, mux, node, state.Version != "" && state.Version != state.Running)
+				return
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // NewPublicHandler serves GET|HEAD /updates/{version}/{name}: the
@@ -349,6 +363,17 @@ func NewPlayerHandler(service *Service, identity func(*http.Request) (string, er
 func NewPublicHandler(service *Service) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /updates/{version}/{name}", func(w http.ResponseWriter, r *http.Request) {
+		if r.PathValue("name") == updates.ManifestFileName {
+			envelope, err := service.Envelope(r.Context(), r.PathValue("version"))
+			if err != nil {
+				writeError(w, err)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			http.ServeContent(w, r, updates.ManifestFileName, time.Time{}, bytes.NewReader(envelope))
+			return
+		}
 		file, artifact, err := service.OpenNamedArtifact(r.Context(), r.PathValue("version"), r.PathValue("name"))
 		if err != nil {
 			writeError(w, err)
@@ -357,6 +382,9 @@ func NewPublicHandler(service *Service) http.Handler {
 		defer file.Close()
 		w.Header().Set("Content-Type", contentType(artifact.Name))
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": artifact.Name}))
+		if p := service.PiRollout; p != nil && artifact.OS == "linux" && artifact.Arch == "arm64" && artifact.Format == "appimage" {
+			w = p.throttle(w, r.Context())
+		}
 		serveImmutable(w, r, artifact.Name, artifact.SHA256, file)
 	})
 	return mux

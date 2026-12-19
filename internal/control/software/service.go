@@ -36,6 +36,7 @@ type Service struct {
 	// ControlVersion is the version of this control binary.
 	ControlVersion string
 	Feed           Feed
+	PiRollout      *PiRollout
 	Logger         *slog.Logger
 }
 
@@ -312,9 +313,13 @@ func (s *Service) OpenNamedArtifact(ctx context.Context, version, name string) (
 // PlayerTarget is the Assignment.software value for a node and its software
 // generation, which changes whenever the target is set or cleared.
 func (s *Service) PlayerTarget(ctx context.Context, nodeID string) (*client.SoftwareTarget, int64, error) {
-	version, generation, method, err := s.Repository.PlayerSoftwareTarget(ctx, nodeID)
+	state, err := s.Repository.PlayerSoftwareTarget(ctx, nodeID)
+	version, generation := state.Version, state.Generation
 	if err != nil || version == "" {
 		return nil, generation, err
+	}
+	if s.PiRollout != nil && state.pi() && (version == state.Running || !s.PiRollout.offer(nodeID)) {
+		return nil, generation, nil
 	}
 	// Keep downloads on the origin the player actually reached. The public
 	// address on a join link may be unreachable through its local tunnel.
@@ -323,7 +328,7 @@ func (s *Service) PlayerTarget(ctx context.Context, nodeID string) (*client.Soft
 		ManifestURL:      "/api/v1/player/software/releases/" + url.PathEscape(version),
 		ArtifactsBaseURL: "/api/v1/player/software/artifacts/",
 	}
-	if method == MethodAndroid {
+	if state.Method == MethodAndroid {
 		release, err := s.Repository.GetSoftwareRelease(ctx, version)
 		if err != nil {
 			return nil, generation, err

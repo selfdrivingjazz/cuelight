@@ -19,6 +19,9 @@ import (
 
 const downloadAttemptTimeout = 30 * time.Minute
 
+// A planned pause keeps the prefix without reporting a failed install.
+var errDeferred = errors.New("waiting for the next software update slot")
+
 // download fetches artifact into path, resuming from path+".partial" with a
 // Range request, and installs the file only once its size and sha256 match the
 // signed manifest. An interrupted transfer keeps its partial bytes.
@@ -77,6 +80,8 @@ func download(ctx context.Context, client *http.Client, source string, artifact 
 			if start, ok := contentRangeStart(response.Header.Get("Content-Range")); !ok || start != offset {
 				return errors.New("server resumed at an unexpected offset")
 			}
+		case http.StatusTooManyRequests:
+			return errDeferred
 		case http.StatusRequestedRangeNotSatisfiable:
 			_ = restart()
 			return errors.New("server rejected the resume range")
@@ -85,6 +90,13 @@ func download(ctx context.Context, client *http.Client, source string, artifact 
 		}
 		written, err := io.Copy(io.MultiWriter(file, hash), io.LimitReader(response.Body, artifact.Size-offset))
 		offset += written
+		if offset < artifact.Size {
+			// The mirror stops before sending a chunk that cannot finish
+			// before cutoff. Allow for sub-second pacing and clock skew.
+			if until, parseErr := time.Parse(time.RFC3339, response.Header.Get("X-Cuelight-Update-Until")); parseErr == nil && time.Until(until) < time.Second {
+				return errDeferred
+			}
+		}
 		if err != nil {
 			return fmt.Errorf("interrupted after %d of %d bytes: %w", offset, artifact.Size, err)
 		}
