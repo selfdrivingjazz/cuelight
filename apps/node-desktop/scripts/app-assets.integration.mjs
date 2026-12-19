@@ -2,6 +2,8 @@
 // Requires Docker (postgres:17-alpine), ffmpeg, built desktop + sidecars,
 // bin/cuelight-control and a built sibling cuelight-cable (or CABLE_CHECKOUT).
 // Set CUELIGHT_LEGACY_PLAYER to an older cache-only player for the downgrade case.
+// CUELIGHT_MEASURE_FLIPS=1 samples 20 cold and warm inputs. Run the rendition
+// case at both 1280x720 and 1920x1080 using Xvfb's -screen option.
 // All credentials, media and clocks belong to a new disposable stack.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -134,12 +136,15 @@ async function request(url, token, body, method = "POST", headers = {}) {
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
 
-async function publish(api, dir, width, duration = 6) {
+async function publish(api, dir, width, duration = 6, height = 180, fastStart = true) {
   const name = `test-${width}.mp4`, file = join(dir, name);
   const long = duration > 6;
-  const timing = `rate=${long ? 2 : 24}:duration=${duration}`;
-  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x180:${timing}`, "-c:v", "libx264",
-    "-threads", "2", ...(long ? ["-preset", "veryfast", "-crf", "40", "-g", "8"] : []), "-movflags", "+faststart", file]);
+  const fps = long ? 2 : 24;
+  // Keep cache-pressure fixtures eligible for original reuse. The full-HD
+  // source deliberately needs ingest to move the index before its frames.
+  execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${fps}:duration=${duration}`,
+    "-c:v", "libx264", "-threads", "2", "-g", String(fps * 2), ...(long ? ["-preset", "veryfast", "-crf", "40"] : []),
+    ...(fastStart ? ["-movflags", "+faststart"] : ["-preset", "ultrafast"]), file]);
   const bytes = readFileSync(file);
   const upload = await api("uploads", { name, length: bytes.length, mediaType: "video/mp4" });
   for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
@@ -303,7 +308,7 @@ test("A changing playlist cannot supersede the pending guide at a slot boundary"
   t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
 });
 
-async function fixture(t, { binary = player, single = false, tail } = {}) {
+async function fixture(t, { binary = player, single = false, tail, prepare } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -332,10 +337,10 @@ async function fixture(t, { binary = player, single = false, tail } = {}) {
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
   const clips = single ? [] : await Promise.all([320, 480].map(width => publish(api, dir, width)));
-  const long = await publish(api, dir, 512, 660);
+  const long = prepare ? undefined : await publish(api, dir, 512, 660);
   const fallback = single ? undefined : await publish(api, dir, 384, 60);
   const uploaded = clips.reduce((sum, clip) => sum + clip.size, 0);
-  assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
+  if (long) assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
   const cableEnv = { ...env, CUELIGHT_URL: controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
     CABLE_DB_PATH: join(dir, "cable.db"), PORT: String(cablePort), HOST: host, CABLE_PUBLIC_URL: origin };
   const startCable = () => service(cleanup, process.execPath, ["src/server/main.ts"], cableEnv, cable);
@@ -353,12 +358,15 @@ async function fixture(t, { binary = player, single = false, tail } = {}) {
     await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
       endsAt: new Date(Date.now() + 240000), mediaId: game.id });
   }
-  const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
   const startsAt = Date.now() - 301000;
-  await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(startsAt),
-    endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: single ? "restart" : "live" });
+  if (long) {
+    const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
+    await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(startsAt),
+      endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: single ? "restart" : "live" });
+  }
+  const files = prepare ? await prepare({ api, dir, post, base }) : [...clips, long];
   const { media } = await post(`${base}/cuelight-media`);
-  const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: [...clips, long].map(c => c.id) });
+  const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: files.map(c => c.id) });
   await stop();
   cableEnv.CABLE_APP_ASSETS = JSON.stringify([{ deploymentId: deployment.id, token: grant.token }]);
   startCable();
@@ -377,7 +385,7 @@ async function fixture(t, { binary = player, single = false, tail } = {}) {
   const debug = await port();
   service(cleanup, join(desktop, "node_modules/electron/dist/electron"), [".", `--remote-debugging-port=${debug}`],
     { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: binary, CUELIGHT_PLAYER_POLL_WAIT: "1s",
-      CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(4 * long.size) }, desktop);
+      CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(4 * (long?.size ?? 32 * 1024 * 1024)) }, desktop);
   const endpoint = `http://${host}:${debug}`;
   await ready(`${endpoint}/json/version`);
   const browser = await chromium.connectOverCDP(endpoint);
@@ -386,8 +394,108 @@ async function fixture(t, { binary = player, single = false, tail } = {}) {
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
   const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
     { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
-  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback };
+  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files };
 }
+
+async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {
+  const stack = await fixture(t, { single: true, async prepare({ api, dir, post, base }) {
+    const files = [];
+    for (const width of widths) {
+      const file = await publish(api, dir, width, 3, height, fastStart);
+      const channel = await post(`${base}/channels`, { number: 11 + files.length, name: `Film ${width}` });
+      await post(`channels/${channel.id}/blocks`, { title: `Test ${width}`, startsAt: new Date(Date.now() - 2000),
+        endsAt: new Date(Date.now() + 240000), mediaId: file.id, seekPolicy: "restart" });
+      files.push(file);
+    }
+    for (const file of files) {
+      const ready = await until("poster and profile generation", async () => {
+        const item = await api(`media/${file.id}`, undefined, "GET");
+        return item.thumbnail && item.renditions?.length === profiles && item;
+      }, 30000);
+      file.renditions = ready.renditions;
+    }
+    return files;
+  } });
+  const { browser, assign, media, origin } = stack;
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+  await page.getByText(`Film ${widths[0]}`, { exact: true }).first().waitFor({ timeout: 10000 });
+  return { ...stack, page };
+}
+
+test("Ingest selects only the screen's rendition for native playback", async t => {
+  const { page, files: [source], intact, cas, events } = await channelFixture(t, [1920], { height: 1080, profiles: 2, fastStart: false });
+  const [width, height] = await page.evaluate(() => [screen.width * devicePixelRatio, screen.height * devicePixelRatio]);
+  const profile = Math.max(width, height) >= 1920 && Math.min(width, height) >= 1080 ? "1080p" : "720p";
+  const selected = source.renditions.find(r => r.profile === profile);
+  assert.ok(selected && selected.digest !== source.digest);
+  await page.keyboard.press("Enter");
+  const playing = await until("native rendition playback", () => page.evaluate(() => {
+    const v = document.querySelector("video");
+    if (!v || v.paused || !v.currentTime || !v.videoWidth) return;
+    const context = JSON.parse(new URL(location.href).searchParams.get("cuelightScreenContext"));
+    return { local: v.currentSrc.startsWith("cuelight-asset:"), width: v.videoWidth, height: v.videoHeight, display: context?.display };
+  }), 10000);
+  t.diagnostic(`Display ${width}×${height}: ${JSON.stringify(playing)}`);
+  assert.ok(playing.local);
+  assert.deepEqual([playing.width, playing.height], [selected.width, selected.height]);
+  await until("selected rendition cached", () => intact(selected));
+  const counters = await until("single authorized transfer", async () =>
+    (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched > 0)?.data);
+  assert.equal(counters.fetches, 1);
+  assert.equal(counters.bytesFetched, selected.size);
+  assert.ok(!existsSync(cas(source)) && !existsSync(cas(source.renditions.find(r => r !== selected))));
+  t.diagnostic(`Screen ${width}×${height}: ${profile}, ${selected.width}×${selected.height} decoded, ${selected.size} B cached vs ${source.size} B original`);
+});
+
+// Optional latency sample. Use the actual kiosk keyboard path and Chromium's
+// presentation timestamp, not the network completion or a fixed timer.
+if (process.env.CUELIGHT_MEASURE_FLIPS) test("Cold and warm channel flips use one native fetch per film", async t => {
+  const widths = Array.from({ length: 20 }, (_, i) => 320 + 8 * i);
+  const { page, files, intact, events } = await channelFixture(t, widths);
+  let streams = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && /\/media\/[^/]+\/content$/.test(new URL(request.url()).pathname)) streams++;
+  });
+  for (const phase of ["cold", "warm"]) {
+    const times = [];
+    for (const [index, width] of widths.entries()) {
+      const film = files[index].renditions[0];
+      assert.equal(intact(film), phase === "warm");
+      const watcher = await page.evaluateHandle(width => {
+        const result = Promise.withResolvers();
+        const timer = setTimeout(() => result.reject(Error(`No first frame for ${width}`)), 10000);
+        document.addEventListener("keydown", event => {
+          const start = event.timeStamp;
+          const track = ({ target }) => {
+            if (!(target instanceof HTMLVideoElement) || target.videoWidth !== width) return;
+            document.removeEventListener("loadedmetadata", track, true);
+            target.requestVideoFrameCallback((_, frame) => {
+              clearTimeout(timer);
+              result.resolve({ local: target.currentSrc.startsWith("cuelight-asset:"), ms: frame.expectedDisplayTime - start });
+            });
+          };
+          document.addEventListener("loadedmetadata", track, true);
+        }, { once: true, capture: true });
+        return { first: result.promise };
+      }, width);
+      await page.keyboard.press(!index && phase === "cold" ? "Enter" : "PageUp");
+      const { local, ms } = await watcher.evaluate(w => w.first);
+      await watcher.dispose();
+      assert.ok(local && ms > 0, `Expected a local frame at ${width}px`);
+      times.push(Math.round(ms));
+      await until("film verified", () => intact(film));
+    }
+    times.sort((a, b) => a - b);
+    const percentile = p => times[Math.ceil(times.length * p) - 1];
+    t.diagnostic(`${phase} input → first frame (ms): n=${times.length}, p50=${percentile(.5)}, p95=${percentile(.95)}, sorted=${times}`);
+  }
+  assert.equal(streams, 0);
+  const counters = await until("transfer count", async () =>
+    (await events()).find(e => e.type === "app_assets_cache" && e.data.fetches >= files.length)?.data);
+  assert.equal(counters.fetches, files.length);
+  t.diagnostic(`Across 40 tunes: ${counters.fetches} native GETs, ${counters.bytesFetched} bytes, no Cable video GETs`);
+});
 
 async function coldTune(t, legacy) {
   const tail = legacy ? undefined : { after: Infinity, held: false, release: Promise.withResolvers() };
