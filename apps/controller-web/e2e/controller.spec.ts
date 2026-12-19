@@ -525,3 +525,82 @@ test("phone trackpad taps click at the virtual cursor and keyboard posts text", 
   const sequences = events.map((event) => event.sequence as number);
   expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
 });
+
+type FakeControls = { revision: string; controls: null | { version: 1; title: string; status?: string; widgets: Array<Record<string, unknown>> } };
+
+/** A controls long-poll whose snapshot the test changes, as flipping channels changes it on a real screen. */
+async function installFakeControls(page: Page) {
+  let snapshot: FakeControls = { revision: "r0", controls: null };
+  let waiters: Array<() => void> = [];
+  const keys: string[] = [];
+  await page.route("**/api/v1/remote/sessions/session/controls**", async (route) => {
+    const after = new URL(route.request().url()).searchParams.get("after");
+    if (after === snapshot.revision) await new Promise<void>((resolve) => { waiters.push(resolve); setTimeout(resolve, 3000); });
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(snapshot) }).catch(() => undefined);
+  });
+  await page.route("**/api/v1/remote/sessions/session/events", async (route) => {
+    keys.push((route.request().postDataJSON() as { key?: string }).key ?? "");
+    await route.fulfill({ status: 202, body: "" });
+  });
+  return {
+    keys,
+    set(next: FakeControls) { snapshot = next; const pending = waiters; waiters = []; pending.forEach((resolve) => resolve()); },
+  };
+}
+
+const bellBelow: FakeControls = { revision: "r1", controls: { version: 1, title: "The Bell Below", status: "Ring the bell", widgets: [{ id: "ring", type: "button", label: "Ring" }] } };
+const plainChannel: FakeControls = { revision: "r2", controls: null };
+
+test("phone remote stays on the remote buttons when the channel gains app controls, and the App controls tab only lights up", async ({ page }) => {
+  await installControllerApi(page);
+  const fake = await installFakeControls(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/remote/session#token=remote-token");
+  const appTab = page.getByRole("tab", { name: "App controls" });
+  const remoteTab = page.getByRole("tab", { name: "Remote" });
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(appTab).toBeDisabled();
+
+  fake.set(bellBelow);
+  await expect(appTab).toBeEnabled();
+  await expect(appTab).toHaveClass(/available/);
+  await expect(remoteTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "CH UP" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "The Bell Below" })).toHaveCount(0);
+
+  await appTab.click();
+  await expect(page.getByRole("region", { name: "The Bell Below" })).toBeVisible();
+  await expect(appTab).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "‹ Remote buttons" }).click();
+  await expect(remoteTab).toHaveAttribute("aria-selected", "true");
+
+  // Flipping from the app view, and an app's controls disappearing, both land on the remote buttons.
+  await appTab.click();
+  await page.getByRole("button", { name: "CH UP" }).click();
+  await expect(remoteTab).toHaveAttribute("aria-selected", "true");
+  expect(fake.keys).toContain("ChannelUp");
+  await appTab.click();
+  await expect(appTab).toHaveAttribute("aria-selected", "true");
+  fake.set(plainChannel);
+  await expect(appTab).toBeDisabled();
+  await expect(remoteTab).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "CH DOWN" })).toBeVisible();
+});
+
+test("phone remote layout does not move when app controls become available", async ({ page }) => {
+  await installControllerApi(page);
+  const fake = await installFakeControls(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/remote/session#token=remote-token");
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const boxes = async () => page.evaluate(() => Object.fromEntries([...document.querySelectorAll(".remote-body *")]
+    .filter((el) => !el.closest(".phone-controls"))
+    .map((el, index) => { const r = el.getBoundingClientRect(); return [`${index}:${el.tagName}:${el.textContent}`, [r.x, r.y, r.width, r.height]]; })));
+  const without = await boxes();
+  fake.set(bellBelow);
+  await expect(page.getByRole("tab", { name: "App controls" })).toBeEnabled();
+  expect(await boxes()).toEqual(without);
+  fake.set(plainChannel);
+  await expect(page.getByRole("tab", { name: "App controls" })).toBeDisabled();
+  expect(await boxes()).toEqual(without);
+});

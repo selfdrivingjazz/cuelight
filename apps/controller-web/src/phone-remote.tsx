@@ -309,14 +309,19 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
   const token = React.useMemo(() => new URLSearchParams(window.location.hash.slice(1)).get("token") ?? "", []);
   const dialTimer = React.useRef<number | undefined>(undefined);
   const [dial, setDial] = React.useState("");
-  const [selected, setMode] = React.useState<"remote" | "trackpad" | "app">();
+  const [selected, setMode] = React.useState<"remote" | "trackpad" | "app">("remote");
   const [status, setStatus] = React.useState<RemoteStatus>(token ? { state: "ready" } : { state: "ended" });
   const sendEvent = useRemoteSender(sessionId, token, setStatus);
   const snapshot = useControls(sessionId, status.state === "ended" ? "" : token, setStatus);
   const controls = snapshot?.controls;
-  const mode = selected === "trackpad" ? "trackpad" : controls && selected !== "remote" ? "app" : "remote";
-  React.useEffect(() => { if (!controls) setMode(current => current === "trackpad" ? current : undefined); }, [!!controls]);
-  const send = (key: string) => sendEvent({ type: "key", key });
+  // Remote buttons are the default; app controls open only on a tap and close when the app's controls go away or change.
+  const mode = selected === "app" && !controls ? "remote" : selected;
+  const appId = controls?.title;
+  React.useEffect(() => { setMode(current => current === "app" ? "remote" : current); }, [appId]);
+  const send = (key: string) => {
+    if (mode === "app") setMode("remote");
+    sendEvent({ type: "key", key });
+  };
   React.useEffect(() => () => { if (dialTimer.current) window.clearTimeout(dialTimer.current); }, []);
   const pushDigit = (digit: number) => {
     if (dialTimer.current) window.clearTimeout(dialTimer.current);
@@ -333,11 +338,12 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
       <header className="remote-top"><div><p>Cuelight</p><h1>Remote</h1></div><span className={`remote-status ${status.state}`}>{status.state === "ready" ? "Connected" : status.state === "ended" ? "Disconnected" : "Connection error"}</span></header>
       {status.state === "ended" && <p role="alert" className="remote-ended">This remote is no longer active — scan the code on the screen again.{status.detail && <small>{status.detail}</small>}</p>}
       <div className="remote-modes" role="tablist" aria-label="Remote mode">
-        {controls && <button role="tab" type="button" aria-selected={mode === "app"} className={`remote-button${mode === "app" ? " active" : ""}`} onClick={() => setMode("app")}>App</button>}
         <button role="tab" type="button" aria-selected={mode === "remote"} className={`remote-button${mode === "remote" ? " active" : ""}`} onClick={() => setMode("remote")}>Remote</button>
         <button role="tab" type="button" aria-selected={mode === "trackpad"} className={`remote-button${mode === "trackpad" ? " active" : ""}`} onClick={() => setMode("trackpad")}>Trackpad</button>
+        <button role="tab" type="button" disabled={!controls} aria-selected={mode === "app"} className={`remote-button remote-appbutton${mode === "app" ? " active" : controls ? " available" : ""}`} onClick={() => setMode("app")}>App controls</button>
       </div>
       {mode === "app" && controls && snapshot ? <>
+        <button className="remote-button remote-back" type="button" onClick={() => setMode("remote")}>‹ Remote buttons</button>
         <section className="phone-controls" aria-label={controls.title} key={snapshot.revision}>
           <header aria-live="polite"><h2>{controls.title}</h2>{controls.status && <p>{controls.status}</p>}</header>
           {controls.widgets.map(widget => <Control key={widget.id} widget={widget} emit={value => sendEvent({ type: "control", controlId: widget.id, revision: snapshot.revision, value })} />)}
