@@ -308,7 +308,7 @@ test("A changing playlist cannot supersede the pending guide at a slot boundary"
   t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
 });
 
-async function fixture(t, { binary = player, single = false, tail, prepare, live = !single, cacheBytes } = {}) {
+async function fixture(t, { binary = player, single = false, tail, prepare, live = !single, cacheBytes, streaming = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -330,14 +330,18 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
     const probe = spawn("docker", ["exec", container, "pg_isready", "-h", host, "-U", "postgres", "-q"]);
     return (await once(probe, "exit"))[0] === 0;
   });
-  service(cleanup, control, ["serve"], controlEnv);
   const ready = url => until(url, () => fetch(url, { signal: AbortSignal.timeout(1000) }).then(r => r.ok, () => false));
-  await ready(`${controlUrl}/health`);
+  const startControl = async () => {
+    const stop = service(cleanup, control, ["serve"], controlEnv);
+    await ready(`${controlUrl}/health`);
+    return stop;
+  };
+  const stopControl = await startControl();
   const issue = scopes => JSON.parse(execFileSync(control, ["admin", "token", "create", "--scopes", scopes], { env: controlEnv })).secret;
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
   const clips = single ? [] : await Promise.all([320, 480].map(width => publish(api, dir, width)));
-  const duration = single && live ? 1800 : 660;
+  const duration = streaming ? 180 : single && live ? 1800 : 660;
   const long = prepare ? undefined : await publish(api, dir, 512, duration);
   const fallback = single ? undefined : await publish(api, dir, 384, 60);
   const uploaded = clips.reduce((sum, clip) => sum + clip.size, 0);
@@ -359,7 +363,7 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
     await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
       endsAt: new Date(Date.now() + 240000), mediaId: game.id });
   }
-  const startsAt = Date.now() - (single && live ? 1200000 : 301000);
+  const startsAt = Date.now() - (streaming ? 2000 : single && live ? 1200000 : 301000);
   if (long) {
     const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
     await post(`channels/${feature.id}/blocks`, { title: `${duration / 60} minutes`, startsAt: new Date(startsAt),
@@ -367,11 +371,14 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
   }
   const files = prepare ? await prepare({ api, dir, post, base }) : [...clips, long];
   const { media } = await post(`${base}/cuelight-media`);
-  const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: files.map(c => c.id) });
-  await stop();
-  cableEnv.CABLE_APP_ASSETS = JSON.stringify([{ deploymentId: deployment.id, token: grant.token }]);
-  startCable();
-  await ready(`${origin}/`);
+  let grant;
+  if (!streaming) {
+    grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: files.map(c => c.id) });
+    await stop();
+    cableEnv.CABLE_APP_ASSETS = JSON.stringify([{ deploymentId: deployment.id, token: grant.token }]);
+    startCable();
+    await ready(`${origin}/`);
+  }
   const profile = join(dir, "profile"), network = join(profile, "networks/kiosk");
   const { secret } = await api("enrollment-tokens");
   const provision = spawn(binary, ["provision", "--token-stdin", "--node-name", "Test", "--control-url", controlUrl,
@@ -395,7 +402,7 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
   const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
     { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
-  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files };
+  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files, startControl, stopControl };
 }
 
 async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {
@@ -550,6 +557,61 @@ async function coldTune(t, { legacy, live = false } = {}) {
   assert.equal(counters.bytesFetched, long.size);
   assert.equal(streams, 0, "guide also requested the Cable stream");
   t.diagnostic(`${counters.fetches} native GET(s), one copy of ${long.size} bytes verified; no Cable stream`);
+}
+
+for (const prolonged of [false, true]) {
+  test(`Streaming Cable survives a control restart ${prolonged ? "after the slate" : "without a slate"}`, async t => {
+    const tail = { after: Infinity, held: false, release: Promise.withResolvers() };
+    const { assign, media, browser, origin, server, long, startsAt, stopControl, startControl } =
+      await fixture(t, { single: true, live: true, streaming: true, tail });
+    await assign({ mediaId: media.id }, "stream", 0);
+    const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+    await page.getByText("Long playback", { exact: true }).first().waitFor({ timeout: 10000 });
+    const reports = [];
+    page.on("request", request => {
+      if (request.url().endsWith("/signals:exchange")) reports.push(request.postDataJSON().state.state);
+    });
+    tail.after = 192 * 1024;
+    await page.keyboard.press("Enter");
+    const playing = () => page.evaluate(() => {
+      const video = document.querySelector('[data-runtime-state="player-ready"] video');
+      return video && !video.seeking && !video.paused && video.readyState >= 2 && video.currentTime;
+    });
+    await until("playing a partial response", async () => tail.held && await playing() > 2);
+    const original = await page.locator("video").elementHandle();
+    const range = page.waitForRequest(r => new URL(r.url()).pathname.endsWith(`/media/${long.id}/content`) &&
+      /^bytes=[1-9]/.test(r.headers().range ?? ""), { timeout: 5000 });
+    // Drop the open TLS response, not just the listener: otherwise loopback
+    // can buffer the whole film before the server even receives SIGTERM.
+    const interrupted = performance.now();
+    const stopped = stopControl();
+    server.enable(false);
+    tail.release.resolve();
+    await stopped;
+    await range;
+    if (prolonged) {
+      await page.locator('[data-runtime-state="player-failure"]').waitFor({ timeout: 15000 });
+      // Sequence allocation also needs control, so an error report can't
+      // reach it while down. Require a fresh playing report after recovery.
+      reports.length = 0;
+    } else {
+      await delay(500); // Keep the new range in flight across the restart.
+    }
+    server.enable(true);
+    await startControl();
+    const restored = performance.now();
+    await until("same channel rejoins live", async () => {
+      const position = await playing();
+      return position && Math.abs(position - (Date.now() - startsAt) / 1000) < 1.5 &&
+        await page.locator("video").evaluate(v => v.buffered.length && v.buffered.end(v.buffered.length - 1) > 120);
+    }, 10000);
+    if (!prolonged) {
+      assert.equal(reports.includes("error"), false);
+      assert.ok(await original.evaluate(v => v.isConnected), "replaced the buffered decoder");
+    }
+    await until("playing report", () => reports.at(-1) === "playing", 5000);
+    t.diagnostic(`Control down ${Math.round(restored - interrupted)} ms; live with buffered tail ${Math.round(performance.now() - restored)} ms after health`);
+  });
 }
 
 test("A film over the native cache budget streams without a competing nomination", async t => {
