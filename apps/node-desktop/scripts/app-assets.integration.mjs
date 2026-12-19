@@ -308,7 +308,7 @@ test("A changing playlist cannot supersede the pending guide at a slot boundary"
   t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
 });
 
-async function fixture(t, { binary = player, single = false, tail, prepare } = {}) {
+async function fixture(t, { binary = player, single = false, tail, prepare, live = !single, cacheBytes } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -337,7 +337,8 @@ async function fixture(t, { binary = player, single = false, tail, prepare } = {
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
   const clips = single ? [] : await Promise.all([320, 480].map(width => publish(api, dir, width)));
-  const long = prepare ? undefined : await publish(api, dir, 512, 660);
+  const duration = single && live ? 1800 : 660;
+  const long = prepare ? undefined : await publish(api, dir, 512, duration);
   const fallback = single ? undefined : await publish(api, dir, 384, 60);
   const uploaded = clips.reduce((sum, clip) => sum + clip.size, 0);
   if (long) assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
@@ -358,11 +359,11 @@ async function fixture(t, { binary = player, single = false, tail, prepare } = {
     await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
       endsAt: new Date(Date.now() + 240000), mediaId: game.id });
   }
-  const startsAt = Date.now() - 301000;
+  const startsAt = Date.now() - (single && live ? 1200000 : 301000);
   if (long) {
     const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
-    await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(startsAt),
-      endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: single ? "restart" : "live" });
+    await post(`channels/${feature.id}/blocks`, { title: `${duration / 60} minutes`, startsAt: new Date(startsAt),
+      endsAt: new Date(startsAt + duration * 1000), mediaId: long.id, seekPolicy: live ? "live" : "restart" });
   }
   const files = prepare ? await prepare({ api, dir, post, base }) : [...clips, long];
   const { media } = await post(`${base}/cuelight-media`);
@@ -385,7 +386,7 @@ async function fixture(t, { binary = player, single = false, tail, prepare } = {
   const debug = await port();
   service(cleanup, join(desktop, "node_modules/electron/dist/electron"), [".", `--remote-debugging-port=${debug}`],
     { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: binary, CUELIGHT_PLAYER_POLL_WAIT: "1s",
-      CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(4 * (long?.size ?? 32 * 1024 * 1024)) }, desktop);
+      CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(cacheBytes ?? 4 * (long?.size ?? 32 * 1024 * 1024)) }, desktop);
   const endpoint = `http://${host}:${debug}`;
   await ready(`${endpoint}/json/version`);
   const browser = await chromium.connectOverCDP(endpoint);
@@ -497,9 +498,9 @@ if (process.env.CUELIGHT_MEASURE_FLIPS) test("Cold and warm channel flips use on
   t.diagnostic(`Across 40 tunes: ${counters.fetches} native GETs, ${counters.bytesFetched} bytes, no Cable video GETs`);
 });
 
-async function coldTune(t, legacy) {
+async function coldTune(t, { legacy, live = false } = {}) {
   const tail = legacy ? undefined : { after: Infinity, held: false, release: Promise.withResolvers() };
-  const { assign, media, browser, origin, long, intact, events } = await fixture(t, { single: true, binary: legacy, tail });
+  const { assign, media, browser, origin, long, intact, events, startsAt } = await fixture(t, { single: true, binary: legacy, tail, live });
   await assign({ mediaId: media.id }, "stream", 0);
   const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
   await page.getByText("Long playback", { exact: true }).first().waitFor({ timeout: 10000 });
@@ -509,14 +510,18 @@ async function coldTune(t, legacy) {
   page.on("request", request => {
     if (request.method() === "GET" && new URL(request.url()).pathname.endsWith(`/media/${long.id}/content`)) streams++;
   });
-  if (tail) tail.after = long.size / 2;
+  // On live join the decoder needs frames 20 minutes in. Hold only
+  // the initial sequential response, well short of that point. A separate
+  // bounded range can still reach the requested frame.
+  if (tail) tail.after = live ? 128 * 1024 : long.size / 2;
   const start = performance.now();
   try {
     await page.keyboard.press("Enter");
-    const source = await until("cold playback", () => page.evaluate(() => {
+    const { source, position } = await until("cold playback", () => page.evaluate(live => {
       const v = document.querySelector("video");
-      return v?.videoWidth === 512 && !v.paused && v.currentTime > 0.2 && v.currentSrc;
-    }), 6000);
+      if (v?.videoWidth === 512 && v.readyState >= 2 && !v.seeking && !v.paused && v.currentTime > (live ? 1200 : 0.2))
+        return { source: v.currentSrc, position: v.currentTime };
+    }, live), 6000);
     const elapsed = Math.round(performance.now() - start);
     if (legacy) {
       assert.ok(source.startsWith(`${origin}/`));
@@ -526,24 +531,53 @@ async function coldTune(t, legacy) {
     }
     assert.ok(source.startsWith("cuelight-asset:"));
     await until("artifact response paused", () => tail.held, 2000);
-    assert.equal(intact(long), false);
-    assert.equal(await page.evaluate(async ({ id, digest }) => window.cuelightAssets.resolveAsset(id, digest), long), null);
-    t.diagnostic(`Cold playback after ${elapsed} ms with the second half still withheld`);
+    if (live) {
+      assert.ok(Math.abs(position - (Date.now() - startsAt) / 1000) < 2, `Missed live position: ${position}s`);
+      t.diagnostic(`Cold live join at ${position.toFixed(1)}s after ${elapsed} ms while the initial GET was blocked at 128 KiB`);
+    } else {
+      assert.equal(intact(long), false);
+      assert.equal(await page.evaluate(async ({ id, digest }) => window.cuelightAssets.resolveAsset(id, digest), long), null);
+      t.diagnostic(`Cold playback after ${elapsed} ms with the second half still withheld`);
+    }
   } finally {
     tail?.release.resolve();
   }
   await until("verified cache file", () => intact(long));
   const counters = await until("completed transfer", async () =>
     (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched >= long.size)?.data);
-  assert.equal(counters.fetches, 1);
+  if (live) assert.ok(counters.fetches >= 2, "missing prioritized range");
+  else assert.equal(counters.fetches, 1);
   assert.equal(counters.bytesFetched, long.size);
   assert.equal(streams, 0, "guide also requested the Cable stream");
-  t.diagnostic(`One native GET, ${long.size} bytes verified; no Cable stream`);
+  t.diagnostic(`${counters.fetches} native GET(s), one copy of ${long.size} bytes verified; no Cable stream`);
 }
 
+test("A film over the native cache budget streams without a competing nomination", async t => {
+  const { assign, media, browser, origin, long, events, intact } = await fixture(t, { single: true, cacheBytes: 4 * 1024 * 1024 });
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+  await page.getByText("Long playback", { exact: true }).first().waitFor({ timeout: 10000 });
+  const exclusion = page.waitForResponse(response => {
+    const request = response.request();
+    return request.method() === "POST" && request.url().endsWith("/assets") &&
+      request.postDataJSON().streaming?.includes(long.digest) && response.status() === 204;
+  }, { timeout: 15000 });
+  await page.keyboard.press("Enter");
+  await Promise.all([exclusion, page.waitForFunction(() => {
+    const v = document.querySelector("video");
+    return v?.currentSrc.startsWith(location.origin + "/") && !v.paused && v.currentTime > 0.2;
+  }, null, { timeout: 15000 })]);
+  const counters = await until("cache miss reported", async () =>
+    (await events()).find(e => e.type === "app_assets_cache" && e.data.misses)?.data);
+  assert.equal(counters.bytesFetched, 0);
+  assert.equal(intact(long), false);
+  t.diagnostic("Native admission declined; Cable streamed the film and control accepted its digest exclusion. No native bytes fetched");
+});
+
 test("Cold tune joins one growing native transfer", t => coldTune(t));
+test("Cold live tune prioritizes the seek without a second copy", t => coldTune(t, { live: true }));
 if (process.env.CUELIGHT_LEGACY_PLAYER) {
-  test("Cold tune streams from Cable on a cache-only native player", t => coldTune(t, process.env.CUELIGHT_LEGACY_PLAYER));
+  test("Cold tune streams from Cable on a cache-only native player", t => coldTune(t, { legacy: process.env.CUELIGHT_LEGACY_PLAYER }));
 }
 
 test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {
