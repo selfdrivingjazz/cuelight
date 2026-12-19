@@ -7,9 +7,11 @@ that verify against the keys compiled into `internal/updates`.
 
 **One-time app-ID migration:** desktop and Android 0.2.x installs from before the switch to `com.selfdrivingjazz.cuelight` / `com.selfdrivingjazz.cuelight.node` must be reinstalled manually once rather than self-updated. On Mac, delete the old `Cuelight.app` and install the new DMG; the unchanged Cuelight user-data directory keeps networks and settings. On Android, uninstall the old app first, install the new APK, then set up and pair the screen again.
 
+**Upgrading control to 0.7.0:** deploy and verify Cuelight control 0.7.0 before Cable 0.4.0. Cable sends `frameOrigin` when importing a web page so control can check whether the site permits embedding in the guide. Older controllers reject this argument. Back up both services first. If reverting both, restore Cable before control.
+
 **Upgrading control to 0.5.2:** back up the PostgreSQL database and controller state together before starting the new binary. Running Cuelight apps briefly reload the same content so their players can obtain assignment-bound credentials.
 
-**Upgrading to program signals:** deploy a Cable version supporting both protocols first. Back up the database, controller state and grants. In the Cable bridge grant replace `tune` with `node_signal`, `program_state` and `launch_program`, rename `cableMediaId` to `programMediaId`, and set `nodeIds` to the permitted screen IDs (or `["*"]` for all) and `signalTypes` to `["cable.tune.v1"]`. Restart control with the new binary and grants together. Already-open guides use Cable's translator; no assignment refresh is required. Check the guide's state before retrying an in-flight tune. For rollback restore the old grants with the matching binary and database before reverting Cable.
+**Migrating older installations to program signals:** complete this migration before the 0.7.0 upgrade. Deploy a Cable version supporting both protocols first. Back up the database, controller state and grants. In the Cable bridge grant replace `tune` with `node_signal`, `program_state` and `launch_program`, rename `cableMediaId` to `programMediaId`, and set `nodeIds` to the permitted screen IDs (or `["*"]` for all) and `signalTypes` to `["cable.tune.v1"]`. Restart control with the new binary and grants together. Already-open guides use Cable's translator; no assignment refresh is required. Check the guide's state before retrying an in-flight tune. For rollback restore the old grants with the matching binary and database before reverting Cable.
 
 **Rollback:** stop control and record each node’s highest desired and observed generations and placement revision. Restore the matching pre-upgrade database, state and binary. Copy acknowledged events since the backup into the restored database for matching node IDs and event epochs. Before restarting, republish every restored assignment above both the saved and restored generations, carrying the release, delivery mode, remote settings and placements forward. Advance placement revisions above both values as well. Players ignore previously accepted generations and do not resend acknowledged events. Check fresh event acknowledgements, observed generations and original content digests after restart.
 
@@ -24,6 +26,8 @@ git tag v0.3.0 && git push origin v0.3.0     # starts .github/workflows/release.
 ```
 
 A version with a `-` suffix (`0.3.0-rc.1`) is published as a GitHub prerelease.
+
+For an upgrade notice, add a paragraph starting with `**Upgrading control to X.Y.Z:**` above. The release workflow prepends the matching paragraph to GitHub's generated notes.
 
 You can also start a release from the Actions tab or `gh workflow run release.yml -f
 version=0.3.0 [-f skip_mac=true]`; it builds the selected branch (default `main`) and

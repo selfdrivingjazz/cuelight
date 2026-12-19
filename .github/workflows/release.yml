@@ -266,9 +266,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
         run: |
-          flags=
-          [ "$PRERELEASE" = true ] && flags=--prerelease
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Cuelight $VERSION" --generate-notes $flags
+          flags=()
+          if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+          notice=$(awk -v RS='' -v heading="**Upgrading control to $VERSION:**" 'index($0, heading) == 1 {print; exit}' RELEASING.md)
+          if [ -n "$notice" ]; then flags+=(--notes "$notice"); fi
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Cuelight $VERSION" --generate-notes "${flags[@]}"
       # The release now holds every file; the run's intermediate artifacts are
       # ~1 GB and count against the account's Actions storage, so drop them.
       - name: delete intermediate artifacts
