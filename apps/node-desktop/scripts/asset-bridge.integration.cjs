@@ -29,6 +29,8 @@ const id = randomUUID();
 const sha256 = createHash("sha256").update(wav).digest("hex");
 let token = randomBytes(32).toString("base64url");
 const path = `/content/${randomBytes(32).toString("base64url")}`;
+const playbackPath = `/content/${randomBytes(32).toString("base64url")}`;
+let streaming;
 const requests = [];
 let revoked = false;
 let digest = sha256;
@@ -45,15 +47,15 @@ async function run() {
     assert.equal(req.headers.cookie, undefined);
     assert.equal(req.headers.referer, undefined);
     assert.equal(req.headers["x-cuelight-document"], undefined);
-    if (req.url === "/app-assets/resolve") {
+    if (req.url === "/app-assets/resolve" || req.url === "/app-assets/play") {
       assert.equal(req.method, "POST");
       let body = "";
       for await (const chunk of req) body += chunk;
       const asset = JSON.parse(body);
       if (revoked || asset.id !== id || asset.sha256 !== sha256) return res.writeHead(404).end();
-      return res.end(JSON.stringify({ path }));
+      return res.end(JSON.stringify({ path: req.url === "/app-assets/play" ? playbackPath : path }));
     }
-    assert.equal(req.url, `/app-assets${path}`);
+    assert([path, playbackPath].some(p => req.url === `/app-assets${p}`));
     requests.push([req.method, req.headers.range]);
     if (revoked) return res.writeHead(404).end();
     const range = req.headers.range?.match(/^bytes=(\d+)-(\d*)$/);
@@ -61,7 +63,8 @@ async function run() {
     const end = range?.[2] ? Number(range[2]) : wav.length - 1;
     if (start > end) return res.writeHead(416, { "Content-Range": `bytes */${wav.length}` }).end();
     res.writeHead(range ? 206 : 200, {
-      "Content-Length": end - start + 1, "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "X-Private": token, ETag: `"${digest}"`,
+      "Content-Length": end - start + 1, "Content-Type": "audio/wav", "Accept-Ranges": "bytes", "X-Private": token,
+      ...(digest && { ETag: `"${digest}"` }), ...(streaming && { "X-Cuelight-Streaming": streaming }),
       ...(range && { "Content-Range": `bytes ${start}-${end}/${wav.length}` }),
     }).end(wav.subarray(start, end + 1));
   });
@@ -99,12 +102,13 @@ async function run() {
   const call = (route, method, body) => fetch(service + route, {
     method, headers: { Authorization: `Bearer ${renderer.token}` }, body: JSON.stringify(body),
   });
-  const launch = (page, appAssets = { baseUrl: native + "/app-assets", token }, remote) => call("/v1/windows", "POST", {
+  const launch = (page, appAssets = { baseUrl: native + "/app-assets", token, join: true }, remote) => call("/v1/windows", "POST", {
     remote,
     kind: "web", url: `${site}/${page}?cuelightScreenContext=%7B%7D#cuelight-token=${randomUUID()}`, ...(appAssets && { appAssets }),
   });
   const contents = () => host.contentView.children.map(view => view.webContents).find(wc => wc.getURL().startsWith(site));
   const resolve = `cuelightAssets.resolveAsset('${id}','${sha256}')`;
+  const join = `cuelightAssets.joinAsset('${id}','${sha256}')`;
   const get = url => `fetch('${url}').then(r=>r.ok,()=>false)`;
   apply();
   assert.equal(host.isVisible(), true);
@@ -130,6 +134,9 @@ async function run() {
   assert.deepEqual(await js(`fetch('${url}',{headers:{Range:'bytes=8-11'}}).then(async r=>[r.status,r.headers.get('content-range'),await r.text()])`), [206, `bytes 8-11/${wav.length}`, "WAVE"]);
   assert.equal(await js(`fetch('${url}',{headers:{Range:'bytes=${wav.length}-'}}).then(r=>r.status)`), 416);
   assert.deepEqual(requests, [["HEAD", undefined], ["GET", "bytes=8-11"], ["GET", `bytes=${wav.length}-`]]);
+  assert.equal(await js(`cuelightAssets.joinAsset('${id}','${"0".repeat(64)}')`), null);
+  const joined = await js(join);
+  assert.match(joined, /^cuelight-asset:\/\/local\/[\w-]{43}$/);
   const child = async (src, sandbox) => {
     await js(`new Promise(resolve=>{const f=document.createElement('iframe');f.onload=()=>resolve();f.src='${src}';${sandbox ? "f.sandbox='allow-scripts';" : ""}document.body.replaceChildren(f)})`);
     return first.mainFrame.frames[0];
@@ -139,9 +146,21 @@ async function run() {
     assert.equal(await sub.executeJavaScript("typeof window.cuelightAssets"), "undefined");
     assert.equal(await sub.executeJavaScript("try { typeof parent.cuelightAssets } catch (error) { error.name }"), "SecurityError");
     assert.equal(await sub.executeJavaScript(get(url)), false);
+    assert.equal(await sub.executeJavaScript(get(joined)), false);
   }
   assert.equal(await js(get(url + "?copy")), false);
   assert.equal(requests.length, 3);
+  streaming = sha256;
+  assert.equal(await js(get(joined)), false); // ambiguous: both provisional and verified
+  digest = undefined;
+  assert.equal(await js(get(url)), false); // resolveAsset cannot access a growing object
+  assert.deepEqual(await js(`fetch('${joined}',{headers:{Range:'bytes=8-11'}}).then(async r=>[r.status,r.headers.get('x-cuelight-streaming'),await r.text()])`), [206, null, "WAVE"]);
+  streaming = "0".repeat(64);
+  assert.equal(await js(get(joined)), false);
+  streaming = undefined;
+  assert.equal(await js(get(joined)), false);
+  digest = sha256;
+  assert.equal(await js(get(joined)), true); // promotion to verified reads
   // A failed descendant of a healthy programme is not a programme failure.
   await js(`window.failures=[];window.unsubscribe=cuelightAssets.onFrameFailure(failure=>failures.push(failure));void 0`);
   await child("/nested", true);
@@ -163,13 +182,18 @@ async function run() {
   revoked = true;
   assert.equal(await js(get(url)), false);
   assert.equal(await js(resolve), null);
+  assert.equal(await js(join), null);
   revoked = false;
   await first.loadURL(site + "/other");
   assert.equal(await js("boundAtStart"), "undefined");
   assert.equal(await js(get(url)), false);
-  const next = await launch("app");
+  // An older native player supplies no join capability. The guide must be
+  // able to detect this before it nominates an already-streaming programme.
+  const next = await launch("app", { baseUrl: native + "/app-assets", token });
   assert.equal(next.status, 201);
   const second = contents();
+  assert.equal(await second.executeJavaScript("typeof cuelightAssets.joinAsset"), "undefined");
+  assert.equal(await second.executeJavaScript(get(joined)), false);
   assert.equal(await second.executeJavaScript(get(url)), false);
   const newURL = await second.executeJavaScript(resolve);
   assert.notEqual(newURL, url);
@@ -327,7 +351,7 @@ async function run() {
   app.off("before-quit", recordRestart);
   await renderer.close();
   windows.closeAll();
-  console.log("PASS: cold slate, isolated preload, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff, Page.crash rollback and retry, playlist boundaries during app staging");
+  console.log("PASS: cold slate, isolated preload, joined and verified ranges, legacy bridge, media decode, seeks, subframes, failed frames, revocation, navigation, relaunch, ordinary web, continuous fallback playback and handoff, Page.crash rollback and retry, playlist boundaries during app staging");
 }
 
 app.whenReady().then(run).then(() => { clearTimeout(timeout); app.exit(); }, error => { console.error(error); app.exit(1); });

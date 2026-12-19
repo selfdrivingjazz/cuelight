@@ -1,6 +1,7 @@
 // Linux, Node 24. Run explicitly with xvfb-run -a node --test <this file>.
 // Requires Docker (postgres:17-alpine), ffmpeg, built desktop + sidecars,
 // bin/cuelight-control and a built sibling cuelight-cable (or CABLE_CHECKOUT).
+// Set CUELIGHT_LEGACY_PLAYER to an older cache-only player for the downgrade case.
 // All credentials, media and clocks belong to a new disposable stack.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
@@ -10,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Transform } from "node:stream";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { setDefaultCACertificates } from "node:tls";
@@ -42,7 +44,7 @@ async function port() {
 
 // Break both HTTP and mTLS connections without changing browser or machine
 // networking. In particular, an in-progress media response must not survive.
-async function gate(cleanup, target) {
+async function gate(cleanup, target, tail) {
   const sockets = new Set();
   let online = true, unavailable = false, hold;
   const server = createServer(client => {
@@ -58,9 +60,21 @@ async function gate(cleanup, target) {
       socket.on("error", () => socket.destroy());
       socket.on("close", () => { sockets.delete(socket); client.destroy(); upstream.destroy(); });
     }
+    // Withhold the tail of the first large response without terminating TLS.
+    // Only the cold-tune fixture enables this; its sole large file is the film.
+    let received = 0;
+    const response = tail ? upstream.pipe(new Transform({
+      transform(chunk, _, done) {
+        received += chunk.length;
+        if (received < tail.after || tail.held) return done(null, chunk);
+        tail.held = true;
+        tail.release.promise.then(() => done(null, chunk));
+      },
+    })) : upstream;
+    response.pipe(client);
     // Stop the first request before the upstream sees any bytes. An open
     // socket with no request yet (Chromium preconnect) doesn't count.
-    if (!hold) client.pipe(upstream).pipe(client);
+    if (!hold) client.pipe(upstream);
     else client.once("readable", async () => {
       if (hold && client.readableLength) {
         const pending = hold;
@@ -68,7 +82,7 @@ async function gate(cleanup, target) {
         pending.socket = client;
         await pending.release.promise;
       }
-      if (!client.destroyed) client.pipe(upstream).pipe(client);
+      if (!client.destroyed) client.pipe(upstream);
     });
   }).listen(0, host);
   await once(server, "listening");
@@ -289,7 +303,7 @@ test("A changing playlist cannot supersede the pending guide at a slot boundary"
   t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
 });
 
-async function fixture(t) {
+async function fixture(t, { binary = player, single = false, tail } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -300,7 +314,7 @@ async function fixture(t) {
     { env: { ...process.env, POSTGRES_PASSWORD: password }, encoding: "utf8" }).trim();
   cleanup.defer(() => execFileSync("docker", ["rm", "-f", container]));
   const db = execFileSync("docker", ["port", container, "5432/tcp"], { encoding: "utf8" }).trim();
-  const serverPort = await port(), server = await gate(cleanup, serverPort), controlUrl = `https://${host}:${server.port}`;
+  const serverPort = await port(), server = await gate(cleanup, serverPort, tail), controlUrl = `https://${host}:${server.port}`;
   const cablePort = await port(), guide = await gate(cleanup, cablePort), origin = `http://${host}:${guide.port}`;
   execFileSync(control, ["init", "--dir", dir, "--ip", host, "--listen", `${host}:${serverPort}`, "--public-url", controlUrl]);
   const ca = join(dir, "tls/server-root.pem");
@@ -317,10 +331,10 @@ async function fixture(t) {
   const issue = scopes => JSON.parse(execFileSync(control, ["admin", "token", "create", "--scopes", scopes], { env: controlEnv })).secret;
   const admin = issue("security_admin,node_enroll,node_read,node_write,assignment_read,assignment_write,media_read,media_write,release_read,release_write");
   const api = (path, ...args) => request(`${controlUrl}/api/v1/${path}`, admin, ...args);
-  const clips = await Promise.all([320, 480].map(width => publish(api, dir, width)));
+  const clips = single ? [] : await Promise.all([320, 480].map(width => publish(api, dir, width)));
   const long = await publish(api, dir, 512, 660);
-  const fallback = await publish(api, dir, 384, 60);
-  const uploaded = clips[0].size + clips[1].size;
+  const fallback = single ? undefined : await publish(api, dir, 384, 60);
+  const uploaded = clips.reduce((sum, clip) => sum + clip.size, 0);
   assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
   const cableEnv = { ...env, CUELIGHT_URL: controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
     CABLE_DB_PATH: join(dir, "cable.db"), PORT: String(cablePort), HOST: host, CABLE_PUBLIC_URL: origin };
@@ -330,17 +344,19 @@ async function fixture(t) {
   const post = (path, data) => request(`${origin}/api/${path}`, null, data);
   const deployment = await post("deployments", { name: "Test", timezone: "UTC" });
   const base = `deployments/${deployment.id}`;
-  const channel = await post(`${base}/channels`, { number: 8, name: "Offline playback" });
-  const segments = clips.map(clip => ({ mediaId: clip.id, durationSeconds: 6 }));
-  await post(`channels/${channel.id}/blocks`, { title: "Two sizes", startsAt: new Date(Date.now() - 2000), endsAt: new Date(Date.now() + 240000), segments: Array(20).fill(segments).flat() });
-  const game = await api("media", { kind: "web", title: "The Bell Below", url: `${origin}/bell-below/#cable-sandbox=play/` });
+  if (!single) {
+    const channel = await post(`${base}/channels`, { number: 8, name: "Offline playback" });
+    const segments = clips.map(clip => ({ mediaId: clip.id, durationSeconds: 6 }));
+    await post(`channels/${channel.id}/blocks`, { title: "Two sizes", startsAt: new Date(Date.now() - 2000), endsAt: new Date(Date.now() + 240000), segments: Array(20).fill(segments).flat() });
+    const game = await api("media", { kind: "web", title: "The Bell Below", url: `${origin}/bell-below/#cable-sandbox=play/` });
+    const gameChannel = await post(`${base}/channels`, { number: 10, name: "Game" });
+    await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
+      endsAt: new Date(Date.now() + 240000), mediaId: game.id });
+  }
   const feature = await post(`${base}/channels`, { number: 9, name: "Long playback" });
   const startsAt = Date.now() - 301000;
   await post(`channels/${feature.id}/blocks`, { title: "Eleven minutes", startsAt: new Date(startsAt),
-    endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: "live" });
-  const gameChannel = await post(`${base}/channels`, { number: 10, name: "Game" });
-  await post(`channels/${gameChannel.id}/blocks`, { title: game.title, startsAt: new Date(Date.now() - 2000),
-    endsAt: new Date(Date.now() + 240000), mediaId: game.id });
+    endsAt: new Date(startsAt + 660000), mediaId: long.id, seekPolicy: single ? "restart" : "live" });
   const { media } = await post(`${base}/cuelight-media`);
   const grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: [...clips, long].map(c => c.id) });
   await stop();
@@ -349,7 +365,7 @@ async function fixture(t) {
   await ready(`${origin}/`);
   const profile = join(dir, "profile"), network = join(profile, "networks/kiosk");
   const { secret } = await api("enrollment-tokens");
-  const provision = spawn(player, ["provision", "--token-stdin", "--node-name", "Test", "--control-url", controlUrl,
+  const provision = spawn(binary, ["provision", "--token-stdin", "--node-name", "Test", "--control-url", controlUrl,
     "--ca-file", ca, "--output", join(network, "identity")], { env, timeout: 10000 });
   provision.stdin.end(secret);
   const [code] = await once(provision, "exit");
@@ -360,7 +376,7 @@ async function fixture(t) {
   const intact = clip => existsSync(cas(clip)) && sha256(readFileSync(cas(clip))) === clip.digest;
   const debug = await port();
   service(cleanup, join(desktop, "node_modules/electron/dist/electron"), [".", `--remote-debugging-port=${debug}`],
-    { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: player, CUELIGHT_PLAYER_POLL_WAIT: "1s",
+    { ...env, CUELIGHT_LINUX_KIOSK: "1", CUELIGHT_PLAYER_BINARY: binary, CUELIGHT_PLAYER_POLL_WAIT: "1s",
       CUELIGHT_PLAYER_CACHE_MAX_BYTES: String(4 * long.size) }, desktop);
   const endpoint = `http://${host}:${debug}`;
   await ready(`${endpoint}/json/version`);
@@ -371,6 +387,55 @@ async function fixture(t) {
   const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
     { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
   return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback };
+}
+
+async function coldTune(t, legacy) {
+  const tail = legacy ? undefined : { after: Infinity, held: false, release: Promise.withResolvers() };
+  const { assign, media, browser, origin, long, intact, events } = await fixture(t, { single: true, binary: legacy, tail });
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("guide launch", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+  await page.getByText("Long playback", { exact: true }).first().waitFor({ timeout: 10000 });
+  assert.equal(await page.evaluate(() => typeof window.cuelightAssets.joinAsset), legacy ? "undefined" : "function");
+  assert.equal(intact(long), false);
+  let streams = 0;
+  page.on("request", request => {
+    if (request.method() === "GET" && new URL(request.url()).pathname.endsWith(`/media/${long.id}/content`)) streams++;
+  });
+  if (tail) tail.after = long.size / 2;
+  const start = performance.now();
+  try {
+    await page.keyboard.press("Enter");
+    const source = await until("cold playback", () => page.evaluate(() => {
+      const v = document.querySelector("video");
+      return v?.videoWidth === 512 && !v.paused && v.currentTime > 0.2 && v.currentSrc;
+    }), 6000);
+    const elapsed = Math.round(performance.now() - start);
+    if (legacy) {
+      assert.ok(source.startsWith(`${origin}/`));
+      assert.ok(streams > 0);
+      t.diagnostic(`Cache-only player: Cable stream playing after ${elapsed} ms`);
+      return;
+    }
+    assert.ok(source.startsWith("cuelight-asset:"));
+    await until("artifact response paused", () => tail.held, 2000);
+    assert.equal(intact(long), false);
+    assert.equal(await page.evaluate(async ({ id, digest }) => window.cuelightAssets.resolveAsset(id, digest), long), null);
+    t.diagnostic(`Cold playback after ${elapsed} ms with the second half still withheld`);
+  } finally {
+    tail?.release.resolve();
+  }
+  await until("verified cache file", () => intact(long));
+  const counters = await until("completed transfer", async () =>
+    (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched >= long.size)?.data);
+  assert.equal(counters.fetches, 1);
+  assert.equal(counters.bytesFetched, long.size);
+  assert.equal(streams, 0, "guide also requested the Cable stream");
+  t.diagnostic(`One native GET, ${long.size} bytes verified; no Cable stream`);
+}
+
+test("Cold tune joins one growing native transfer", t => coldTune(t));
+if (process.env.CUELIGHT_LEGACY_PLAYER) {
+  test("Cold tune streams from Cable on a cache-only native player", t => coldTune(t, process.env.CUELIGHT_LEGACY_PLAYER));
 }
 
 test("Cable crosses a cut with both services unreachable and stops serving revoked bytes", async t => {

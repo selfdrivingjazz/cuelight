@@ -18,15 +18,15 @@ export function registerAssetScheme(): void {
   }]);
 }
 
-export interface AssetEndpoint { baseUrl: string; token: string }
+export interface AssetEndpoint { baseUrl: string; token: string; join: boolean }
 
 /** Supplied only over the authenticated renderer endpoint, never by the page. */
 export function assetEndpoint(value: unknown): AssetEndpoint | undefined {
   if (!supportsAppAssets || !value || typeof value !== "object") return;
-  const { baseUrl, token } = value as Record<string, unknown>;
+  const { baseUrl, token, join } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/app-assets$/.test(baseUrl) || !URL.canParse(baseUrl)) return;
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
-  return { baseUrl, token };
+  return { baseUrl, token, join: join === true };
 }
 
 /** Never open a privileged launch in the ordinary persistent web partition. */
@@ -42,7 +42,7 @@ function opaque(): string { return randomBytes(32).toString("base64url"); }
 export class AppAssetDocument {
   private readonly controller = new AbortController();
   private readonly stamp = opaque();
-  private readonly urls = new Map<string, { path: string; sha256: string; expires: number }>();
+  private readonly urls = new Map<string, { path: string; sha256: string; expires: number; playback: boolean }>();
   private frame?: WebFrameMain;
   private readonly origin: string;
 
@@ -93,8 +93,13 @@ export class AppAssetDocument {
     });
     contents.once("destroyed", () => this.close());
     contents.once("render-process-gone", () => this.close());
-    contents.ipc.on("assets:bind", (event) => { event.returnValue = this.owns(event.senderFrame); });
-    contents.ipc.handle("assets:resolve", (event, id, sha256) => this.owns(event.senderFrame) ? this.resolve(id, sha256) : null);
+    contents.ipc.on("assets:bind", (event) => {
+      event.returnValue = this.owns(event.senderFrame) ? { join: endpoint.join } : null;
+    });
+    contents.ipc.handle("assets:resolve", (event, id, sha256, playback) => {
+      if (!this.owns(event.senderFrame) || (playback && !endpoint.join)) return null;
+      return this.resolve(id, sha256, playback === true);
+    });
   }
 
   close(): void { this.controller.abort(); }
@@ -116,12 +121,13 @@ export class AppAssetDocument {
     if (source) this.frame!.send("assets:frame-failure", { frameName: child.name, origin: source.origin });
   }
 
-  private async resolve(id: unknown, sha256: unknown): Promise<string | null> {
+  private async resolve(id: unknown, sha256: unknown, playback: boolean): Promise<string | null> {
     if (typeof id !== "string" || !mediaID.test(id) || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return null;
     const { baseUrl, token } = this.endpoint;
     try {
-      const response = await fetch(`${baseUrl}/resolve`, {
-        method: "POST", redirect: "error", signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(3000)]),
+      // Playback can refresh a just-nominated manifest; resolution is local only.
+      const response = await fetch(`${baseUrl}/${playback ? "play" : "resolve"}`, {
+        method: "POST", redirect: "error", signal: AbortSignal.any([this.controller.signal, AbortSignal.timeout(playback ? 5000 : 3000)]),
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ id, sha256 }),
       });
       if (response.status !== 200) {
@@ -133,7 +139,7 @@ export class AppAssetDocument {
       const url = prefix + opaque();
       // At most two full manifests of handles, including repeated resolves.
       if (this.urls.size >= 256) this.urls.delete(this.urls.keys().next().value!);
-      this.urls.set(url, { path, sha256, expires: performance.now() + lifetimeMs });
+      this.urls.set(url, { path, sha256, expires: performance.now() + lifetimeMs, playback });
       return url;
     } catch {
       return null; // Unavailable native cache: the app can still stream.
@@ -169,8 +175,13 @@ export class AppAssetDocument {
         return new Response(null, { status, headers });
       }
       const type = upstream.headers.get("Content-Type");
-      if (!this.active() || (status !== 200 && status !== 206) || !type || !mediaType.test(type)
-        || upstream.headers.get("ETag") !== `"${entry.sha256}"`) {
+      // A growing object has a signed target digest but no verified ETag.
+      // Never allow such bytes on a cache-only handle, even after a seek.
+      const streaming = upstream.headers.get("X-Cuelight-Streaming");
+      const etag = upstream.headers.get("ETag");
+      const matches = streaming === null ? etag === `"${entry.sha256}"`
+        : entry.playback && etag === null && streaming === entry.sha256;
+      if (!this.active() || (status !== 200 && status !== 206) || !type || !mediaType.test(type) || !matches) {
         await upstream.body?.cancel();
         return miss();
       }
