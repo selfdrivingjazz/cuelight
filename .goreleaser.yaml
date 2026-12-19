@@ -90,7 +90,7 @@ nfpms:
     license: See /usr/share/doc/cuelight-control/LICENSE
     section: video
     bindir: /usr/bin
-    recommends: [postgresql]
+    recommends: [postgresql, ffmpeg]
     contents:
       - src: deploy/control/cuelight-control.service
         dst: /lib/systemd/system/cuelight-control.service

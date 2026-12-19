@@ -20,6 +20,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/app"
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/composition"
+	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
@@ -199,6 +200,60 @@ func TestAppAssetAuthority(t *testing.T) {
 	do("GET", path(excluded), "", "native", 403)
 	do("GET", path(digest), "", "app", 401)
 	do("GET", "/browser-node"+path(digest), "", "app", 401)
+
+	// The same ID has three byte choices. Both screen sizes must reach
+	// exactly the selected file through both streaming and native caching.
+	const content = "/app/media/" + allowed + "/content?v="
+	if got := string(do("GET", content+digest, "", "app", 200)); got != "0123456789" {
+		t.Fatal("source changed", got)
+	}
+	do("GET", content+excluded, "", "app", 404)
+	selected := func(sha string) string {
+		return body(fmt.Sprintf(`{"id":%q,"priority":0,"sha256":%q}`, allowed, sha))
+	}
+	do("POST", nominations, selected("bad"), "service", 400)
+	do("POST", nominations, selected(excluded), "service", 204)
+	if len(read().Manifest.Assets) != 0 {
+		t.Fatal("unrelated digest inherited this ID's grant")
+	}
+	for _, profile := range []string{"720p", "1080p"} {
+		text := "rendition-" + profile
+		file, err := cas.Put(strings.NewReader(text), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO artifacts(digest,size_bytes,media_type,state,width,height) VALUES($1,$2,'video/mp4','ready',640,360)`, file.Digest, file.Size)
+		exec(`INSERT INTO video_derivatives(source_digest,profile,available_at,rendition_digest) VALUES($1,$2,NULL,$3)`, digest, profile, file.Digest)
+		var catalog media.Media
+		if err := json.Unmarshal(do("GET", "/app/media/"+allowed, "", "app", 200), &catalog); err != nil {
+			t.Fatal(err)
+		}
+		var picked media.Rendition
+		for _, r := range catalog.Renditions {
+			if r.Profile == profile {
+				picked = r
+			}
+		}
+		if catalog.ID != allowed || catalog.Artifact.Digest != digest || picked.Digest != file.Digest || picked.Size != file.Size {
+			t.Fatalf("wrong catalog binding: %+v", catalog)
+		}
+		if got := string(do("GET", content+picked.Digest, "", "app", 200)); got != text {
+			t.Fatalf("streamed %q instead of %q", got, text)
+		}
+		do("POST", nominations, selected(picked.Digest), "service", 204)
+		got := read().Manifest.Assets
+		if len(got) != 1 || got[0] != (appassets.Asset{ID: allowed, SHA256: file.Digest, Bytes: file.Size, MIME: "video/mp4"}) {
+			t.Fatalf("mismatched rendition in signed manifest: %+v", got)
+		}
+		do("GET", path(digest), "", "native", 403)
+		if got := string(do("GET", path(file.Digest), "", "range", 206)); got != text[2:6] {
+			t.Fatalf("wrong cached bytes: %s", got)
+		}
+		exec(`UPDATE artifacts SET state='quarantined' WHERE digest=$1`, file.Digest)
+		do("GET", content+file.Digest, "", "app", 404)
+		do("GET", poll, "", "native", 204)
+		do("GET", path(file.Digest), "", "native", 403)
+	}
 	do("POST", nominations, body(""), "service", 204)
 	empty := read().Manifest
 	if len(empty.Assets) != 0 || empty.Revision <= m.Revision {

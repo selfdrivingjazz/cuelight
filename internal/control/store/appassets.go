@@ -48,7 +48,7 @@ func (s AppAssets) CreateAssetGrant(ctx context.Context, actor string, scope app
 		if err != nil || scope.AppOrigin != origin {
 			return appaccess.ErrInvalid
 		}
-		files, err := assetFiles(ctx, tx, scope.MediaIDs, "")
+		files, err := assetFiles(ctx, tx, scope.MediaIDs, nil, "")
 		if err != nil {
 			return err
 		}
@@ -102,20 +102,31 @@ func (s AppAssets) RevokeAssetGrant(ctx context.Context, actor, id string) error
 	})
 }
 
-// Only authored file originals qualify. A screenshot or node capture cannot
-// become public by reusing its digest as an asset. Re-resolve at each use.
-func assetFiles(ctx context.Context, tx *sql.Tx, ids []string, grant string) (map[string]appassets.Asset, error) {
+// Grants authorize authored IDs, never arbitrary CAS digests. Resolve the
+// selected bytes again on every poll. An unversioned nomination means only
+// the original, even if it is too large and a smaller rendition exists.
+func assetFiles(ctx context.Context, tx *sql.Tx, ids, digests []string, grant string) (map[string]appassets.Asset, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT m.id::text,f.digest,f.size_bytes,f.media_type
- FROM media m JOIN asset_artifacts aa ON aa.asset_id=m.asset_id AND aa.role='original'
- JOIN artifacts f ON f.digest=aa.artifact_digest AND f.state='ready'
- WHERE m.id=ANY($1::text[]::uuid[]) AND m.kind='file' AND f.size_bytes<=$2
- AND ($3='' OR EXISTS(SELECT FROM app_asset_grants g WHERE g.id=nullif($3,'')::uuid AND m.id=ANY(g.media_ids)))
- AND NOT EXISTS(SELECT FROM screenshot_jobs j WHERE j.result_artifact_digest=f.digest)
- AND NOT EXISTS(SELECT FROM media w WHERE w.thumbnail_source='node' AND w.thumbnail_digest=f.digest)
- FOR SHARE OF m,aa,f`, ids, appassets.MaxAssetBytes, grant)
+ FROM unnest($1::text[], $4::text[]) AS requested(id,sha)
+ JOIN media m ON m.id=requested.id::uuid AND m.kind='file'
+ JOIN asset_artifacts aa ON aa.asset_id=m.asset_id AND aa.role='original'
+ JOIN artifacts src ON src.digest=aa.artifact_digest AND src.state='ready'
+ CROSS JOIN LATERAL (
+   SELECT src.digest
+   UNION ALL
+   SELECT d.rendition_digest FROM video_derivatives d
+   WHERE d.source_digest=src.digest AND d.rendition_digest<>src.digest
+ ) choice
+ JOIN artifacts f ON f.digest=choice.digest AND f.state='ready' AND f.size_bytes<=$2
+ WHERE ($3='' OR (f.digest=COALESCE(NULLIF(requested.sha,''),src.digest)
+   AND EXISTS(SELECT FROM app_asset_grants g WHERE g.id=nullif($3,'')::uuid AND m.id=ANY(g.media_ids))))
+ AND (f.digest=src.digest OR f.media_type='video/mp4')
+ AND NOT EXISTS(SELECT FROM screenshot_jobs j WHERE j.result_artifact_digest IN (src.digest,f.digest))
+ AND NOT EXISTS(SELECT FROM media w WHERE w.thumbnail_source='node' AND w.thumbnail_digest IN (src.digest,f.digest))
+ FOR SHARE OF m,aa,src,f`, ids, appassets.MaxAssetBytes, grant, digests)
 	if err != nil {
 		return nil, err
 	}
@@ -200,11 +211,11 @@ func (s AppAssets) NominateAssets(ctx context.Context, backend, app []byte, inpu
 		} else if !ok {
 			return appaccess.ErrForbidden
 		}
-		ids := make([]string, len(input.Assets))
+		ids, digests := make([]string, len(input.Assets)), make([]string, len(input.Assets))
 		for i, a := range input.Assets {
-			ids[i] = a.ID
+			ids[i], digests[i] = a.ID, a.SHA256
 		}
-		files, err := assetFiles(ctx, tx, ids, grant)
+		files, err := assetFiles(ctx, tx, ids, digests, grant)
 		if err != nil {
 			return err
 		}
@@ -298,11 +309,11 @@ func (s AppAssets) CurrentAssets(ctx context.Context, node, serial string) (*app
 		if ok, err := s.signedApp(ctx, tx, releaseID, origin); err != nil || !ok {
 			return err
 		}
-		ids := make([]string, len(m.Assets))
+		ids, digests := make([]string, len(m.Assets)), make([]string, len(m.Assets))
 		for i, file := range m.Assets {
-			ids[i] = file.ID
+			ids[i], digests[i] = file.ID, file.SHA256
 		}
-		files, err := assetFiles(ctx, tx, ids, grant)
+		files, err := assetFiles(ctx, tx, ids, digests, grant)
 		if err != nil {
 			return err
 		}

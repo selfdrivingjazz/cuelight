@@ -19,6 +19,8 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/app"
 	"github.com/selfdrivingjazz/cuelight/internal/control/composition"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
+	"github.com/selfdrivingjazz/cuelight/internal/control/store"
+	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
 
 func TestMediaIngestFullStack(t *testing.T) {
@@ -76,6 +78,45 @@ func TestMediaIngestFullStack(t *testing.T) {
 		t.Fatal(err)
 	}
 	create(local, "create-local-media")
+	assertMetadata(local, true)
+
+	// Drain the real post-commit queue. A small MPEG-4 Part 2 clip needs
+	// H.264 but neither an upscale nor a second encode for a larger screen.
+	repo, err := store.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cas, err := localcas.New(config.CASPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	worker := media.VideoWorker{Repository: repo, CAS: cas, Probe: media.NewFileProbe("", ffmpeg), TempDir: dir}
+	for {
+		job, err := repo.ClaimVideoJob(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job == nil {
+			break
+		}
+		if err := worker.Process(ctx, *job); err != nil {
+			t.Fatal(err)
+		}
+	}
+	item, err := repo.UploadedVideo(ctx, local.Artifact.Digest)
+	if err != nil || item.Thumbnail == nil || len(item.Renditions) != 1 || item.Renditions[0].Profile != "720p" {
+		t.Fatalf("missing or duplicate video derivatives: %+v, %v", item, err)
+	}
+	rendition := item.Renditions[0]
+	obj, err := cas.Stat(rendition.Digest)
+	if err != nil || obj.Size != rendition.Size || obj.Digest == local.Artifact.Digest {
+		t.Fatalf("incorrect encoded object %+v: %v", obj, err)
+	}
+	encoded := worker.Probe.Probe(ctx, obj.Path, rendition.MediaType)
+	if encoded.DurationSeconds == nil || *encoded.DurationSeconds != 1.25 ||
+		encoded.VideoCodec != "h264" || encoded.AudioCodec != "aac" || rendition.Width != 64 || rendition.Height != 32 {
+		t.Fatalf("timing, dimensions or codecs changed: %+v %+v", encoded, rendition)
+	}
 	assertMetadata(local, true)
 
 	file, err := os.OpenFile(path, os.O_RDWR, 0)

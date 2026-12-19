@@ -32,7 +32,8 @@ RUN version=$(cat VERSION) && CGO_ENABLED=0 go build -trimpath \
       -o /out/cuelight-control ./cmd/cuelight-control
 
 FROM alpine:3.22
-RUN addgroup -S -g 10001 cuelight-control \
+RUN apk add --no-cache ffmpeg \
+ && addgroup -S -g 10001 cuelight-control \
  && adduser -S -D -H -u 10001 -G cuelight-control -h /var/lib/cuelight-control cuelight-control \
  && install -d -o cuelight-control -g cuelight-control -m 0700 /var/lib/cuelight-control
 COPY --from=go /out/cuelight-control /usr/local/bin/cuelight-control

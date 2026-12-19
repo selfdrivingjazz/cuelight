@@ -29,11 +29,7 @@ type FileProbe struct {
 }
 
 func NewFileProbe(ffprobePath, ffmpegPath string) FileProbe {
-	ffprobe := findExecutable(ffprobePath, "ffprobe")
-	if ffprobe != "" {
-		return FileProbe{ffprobe: ffprobe}
-	}
-	return FileProbe{ffmpeg: findExecutable(ffmpegPath, "ffmpeg")}
+	return FileProbe{ffprobe: findExecutable(ffprobePath, "ffprobe"), ffmpeg: findExecutable(ffmpegPath, "ffmpeg")}
 }
 
 func findExecutable(path, name string) string {

@@ -70,6 +70,8 @@ type Media struct {
 	// ThumbnailError and ThumbnailAttemptedAt describe the last web capture.
 	ThumbnailError       string     `json:"thumbnailError,omitempty"`
 	ThumbnailAttemptedAt *time.Time `json:"thumbnailAttemptedAt,omitempty"`
+
+	Renditions []Rendition `json:"renditions,omitempty"`
 }
 
 // MediaInput creates file media (Kind "" or "file", AssetID) or web media

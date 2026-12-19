@@ -127,7 +127,9 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	if head["length"] != float64(data.Len()) || head["data"] != nil || head["etag"] == nil {
 		t.Fatalf("unexpected HEAD: %v", head)
 	}
-	part := call("get_media_content", args{"mediaId": file["id"], "range": "bytes=2-7", "ifRange": head["etag"]}, false)
+	digest := file["artifact"].(args)["digest"]
+	call("head_media_content", args{"mediaId": file["id"], "v": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, true)
+	part := call("get_media_content", args{"mediaId": file["id"], "v": digest, "range": "bytes=2-7", "ifRange": head["etag"]}, false)
 	if part["data"] != base64.StdEncoding.EncodeToString(data.Bytes()[2:8]) || part["length"] != float64(6) || part["etag"] != head["etag"] {
 		t.Fatalf("wrong range: %v", part)
 	}
