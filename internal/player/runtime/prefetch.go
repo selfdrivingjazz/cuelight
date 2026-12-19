@@ -123,9 +123,21 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight, prioritie
 func (f *assetFeed) remember(ctx context.Context, digest string, info os.FileInfo) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if ctx.Err() == nil && f.validLocked() && containsDigest(f.current.Manifest.Assets, digest) {
-		f.verified[digest] = info
+	if ctx.Err() != nil || !f.validLocked() || !containsDigest(f.current.Manifest.Assets, digest) {
+		return
 	}
+	// File identity is not authority. Reuse verification across scope
+	// changes so returning to a large file does not rehash it before play.
+	// Lookup still requires a current signed entry and an unchanged file.
+	if len(f.verified) >= appassets.MaxAssets && f.verified[digest] == nil {
+		for old := range f.verified {
+			if !containsDigest(f.current.Manifest.Assets, old) {
+				delete(f.verified, old)
+				break
+			}
+		}
+	}
+	f.verified[digest] = info
 }
 
 func sameObject(a, b os.FileInfo) bool {
