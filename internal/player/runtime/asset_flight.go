@@ -118,12 +118,12 @@ func (f *assetFeed) joinPlayback(ctx context.Context, a appassets.Asset) *assetF
 }
 
 type progressiveReader struct {
-	ctx     context.Context
-	asset   appassets.Asset
-	started bool
-	flight  *assetFlight
-	file    *os.File
-	release func()
+	ctx          context.Context
+	asset        appassets.Asset
+	requestedGap bool
+	flight       *assetFlight
+	file         *os.File
+	release      func()
 }
 
 func (r *progressiveReader) open(f *assetFeed, a appassets.Asset) bool {
@@ -198,11 +198,12 @@ func (r *progressiveReader) ReadAt(p []byte, off int64) (int, error) {
 		default:
 		}
 		n := flight.readableLocked(off)
-		if !r.started {
-			r.started = true
-			if n == 0 {
-				flight.prioritizeLocked(off)
-			}
+		// A backward seek may start in buffered bytes. Spend this range's
+		// one priority request only when it first needs missing data, so
+		// competing readers cannot repeatedly interrupt one another.
+		if n == 0 && !r.requestedGap {
+			r.requestedGap = true
+			flight.prioritizeLocked(off)
 		}
 		if n > 0 {
 			if r.file == nil {

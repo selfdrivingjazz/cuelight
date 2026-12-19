@@ -21,18 +21,32 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
+func TestAppAssetPlaybackLateSeek(t *testing.T) {
+	testPlaybackSeek(t, false)
+}
+
+func TestAppAssetPlaybackBackwardSeek(t *testing.T) {
+	testPlaybackSeek(t, true)
+}
+
 // A decoder first opens the header, then seeks twenty minutes into a
 // thirty-minute programme. Scale the bitrate, not the HTTP or CAS path.
-func TestAppAssetPlaybackLateSeek(t *testing.T) {
+func testPlaybackSeek(t *testing.T, backward bool) {
+	t.Helper()
 	const rate = 1024 // bytes per second
 	const prefix = 6 * 60 * rate
 	const seek = 20 * 60 * rate
+	const tailStop = seek + 64<<10
 	data := strings.Repeat("a", prefix) + strings.Repeat("b", seek-prefix) + strings.Repeat("c", 10*60*rate)
 	h, _, f, m := assetHarness(t, 8<<20)
 	a := testAsset(1, data, 0)
 	m.Assets = []appassets.Asset{a}
 	activateAssets(t, h, f, m)
 	ready, finish := make(chan struct{}), make(chan struct{})
+	tailRange, tailEnd, wantGets := fmt.Sprintf("bytes=%d-", seek), len(data), int32(3)
+	if backward {
+		tailRange, tailEnd, wantGets = fmt.Sprintf("bytes=%d-%d", seek, tailStop-1), tailStop, 4
+	}
 	var gets atomic.Int32
 	origin := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/player/artifacts/"+a.SHA256+"/content" || len(r.TLS.PeerCertificates) == 0 {
@@ -60,19 +74,34 @@ func TestAppAssetPlaybackLateSeek(t *testing.T) {
 			if r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", seek) {
 				t.Errorf("seek range %q", r.Header.Get("Range"))
 			}
+			if backward {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", seek, len(data)-1, len(data)))
+				w.Header().Set("Content-Length", fmt.Sprint(len(data)-seek))
+				w.WriteHeader(http.StatusPartialContent)
+				io.WriteString(w, data[seek:tailStop])
+				w.(http.Flusher).Flush()
+				<-r.Context().Done() // Only the backward seek can unblock this tail.
+				return
+			}
 		case 3:
 			if r.Header.Get("Range") != fmt.Sprintf("bytes=%d-%d", prefix, seek-1) {
 				t.Errorf("gap range %q", r.Header.Get("Range"))
 			}
-			select {
-			case <-finish:
-			case <-r.Context().Done():
-				return
+		case 4:
+			if !backward || r.Header.Get("Range") != fmt.Sprintf("bytes=%d-", tailStop) {
+				t.Errorf("remaining tail range %q", r.Header.Get("Range"))
 			}
 		default:
 			t.Errorf("unexpected upstream request %d", n)
 			http.NotFound(w, r)
 			return
+		}
+		if n == wantGets {
+			select {
+			case <-finish:
+			case <-r.Context().Done():
+				return
+			}
 		}
 		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(data))
 	}))
@@ -101,9 +130,18 @@ func TestAppAssetPlaybackLateSeek(t *testing.T) {
 	if first.Code != 206 || first.Body.String() != data[:prefix] {
 		t.Fatal("sequential prefix wasn't readable")
 	}
-	tail := bridgeRequest(f.bridge, f.token, "GET", path, "", fmt.Sprintf("bytes=%d-", seek))
-	if tail.Code != 206 || tail.Body.String() != data[seek:] || tail.Header().Get("ETag") != "" {
+	tail := bridgeRequest(f.bridge, f.token, "GET", path, "", tailRange)
+	if tail.Code != 206 || tail.Body.String() != data[seek:tailEnd] || tail.Header().Get("ETag") != "" {
 		t.Fatalf("late seek failed: status %d, got %d bytes", tail.Code, tail.Body.Len())
+	}
+	if backward {
+		// The first 64 bytes are already buffered. The next read must
+		// interrupt the detached tail to fetch the gap, not wait for EOF.
+		const start, end = prefix - 64, prefix + 4096
+		back := bridgeRequest(f.bridge, f.token, "GET", path, "", fmt.Sprintf("bytes=%d-%d", start, end-1))
+		if back.Code != 206 || back.Body.String() != data[start:end] {
+			t.Fatalf("backward seek stalled at gap: status %d, got %d bytes", back.Code, back.Body.Len())
+		}
 	}
 	if f.resolve(a.ID, a.SHA256) != "" {
 		t.Fatal("published sparse object as complete")
@@ -113,7 +151,7 @@ func TestAppAssetPlaybackLateSeek(t *testing.T) {
 		t.Fatal(err)
 	}
 	warm := f.resolve(a.ID, a.SHA256)
-	if warm == "" || gets.Load() != 3 || f.bridge.fetched.Load() != a.Bytes {
+	if warm == "" || gets.Load() != wantGets || f.bridge.fetched.Load() != a.Bytes {
 		t.Fatalf("hit=%v requests=%d bytes=%d want %d", warm != "", gets.Load(), f.bridge.fetched.Load(), a.Bytes)
 	}
 	if got := bridgeRequest(f.bridge, f.token, "GET", warm, "", ""); got.Body.String() != data || got.Header().Get("ETag") != `"`+a.SHA256+`"` {
