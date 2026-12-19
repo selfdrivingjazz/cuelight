@@ -76,7 +76,11 @@ const authoredMediaSelect = `SELECT m.id::text, m.kind, COALESCE(m.asset_id::tex
 	COALESCE(r.digest, ''), COALESCE(r.size_bytes, 0), COALESCE(r.media_type, ''), COALESCE(r.state, ''),
 	r.duration_seconds, r.width, r.height, COALESCE(r.video_codec, ''), COALESCE(r.audio_codec, ''),
 	t.thumbnail_digest, t.width, t.height,
-	m.thumbnail_digest, m.thumbnail_media_type, m.thumbnail_source, m.thumbnail_captured_at, m.thumbnail_error, m.thumbnail_attempted_at
+	m.thumbnail_digest, m.thumbnail_media_type, m.thumbnail_source, m.thumbnail_captured_at, m.thumbnail_error, m.thumbnail_attempted_at,
+	(SELECT json_agg(json_build_object('profile',d.profile,'digest',v.digest,'size',v.size_bytes,
+		'mediaType',v.media_type,'width',v.width,'height',v.height) ORDER BY d.profile DESC)
+	 FROM video_derivatives d JOIN artifacts v ON v.digest=d.rendition_digest AND v.state='ready'
+	 WHERE d.source_digest=r.digest AND r.state='ready' AND v.media_type='video/mp4')
 	FROM media m
 	LEFT JOIN asset_artifacts aa ON aa.asset_id = m.asset_id AND aa.role = 'original'
 	LEFT JOIN artifacts r ON r.digest = aa.artifact_digest
@@ -88,7 +92,7 @@ const webThumbnailWidth, webThumbnailHeight = 1920, 1080
 func scanAuthoredMedia(row rowScanner) (media.Media, error) {
 	var value media.Media
 	var description, artist, artwork sql.NullString
-	var tags []byte
+	var tags, renditions []byte
 	var thumbDigest, webThumbDigest, webThumbType, webThumbSource sql.NullString
 	var thumbWidth, thumbHeight sql.NullInt64
 	var attempted, captured sql.NullTime
@@ -99,7 +103,7 @@ func scanAuthoredMedia(row rowScanner) (media.Media, error) {
 		&value.Version, &value.CreatedBy, &value.UpdatedBy, &value.CreatedAt, &value.UpdatedAt,
 		&value.Artifact.Digest, &value.Artifact.Size, &value.Artifact.MediaType, &state,
 		&value.DurationSeconds, &value.Width, &value.Height, &value.VideoCodec, &value.AudioCodec,
-		&thumbDigest, &thumbWidth, &thumbHeight, &webThumbDigest, &webThumbType, &webThumbSource, &captured, &value.ThumbnailError, &attempted); err != nil {
+		&thumbDigest, &thumbWidth, &thumbHeight, &webThumbDigest, &webThumbType, &webThumbSource, &captured, &value.ThumbnailError, &attempted, &renditions); err != nil {
 		return media.Media{}, err
 	}
 	value.Artifact.State = media.ArtifactState(state)
@@ -122,6 +126,11 @@ func scanAuthoredMedia(row rowScanner) (media.Media, error) {
 			value.ThumbnailAttemptedAt = &at
 		}
 		return value, nil
+	}
+	if len(renditions) > 0 {
+		if err := json.Unmarshal(renditions, &value.Renditions); err != nil {
+			return media.Media{}, wrap("decode video renditions", err)
+		}
 	}
 	value.Thumbnail = scannedThumbnail(thumbDigest, thumbWidth, thumbHeight)
 	return value, nil

@@ -159,6 +159,10 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	}}
 	mediaThumbnails := &media.ThumbnailService{Repository: repository, CAS: cas, Content: media.NewLocalCASContent(cas)}
 	runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { mediaThumbnails.Backfill(context.Background(), slog.Default()) })
+	if runtime.Context != nil {
+		worker := media.VideoWorker{Repository: repository, CAS: cas, Probe: probe.metadata, TempDir: config.TemporaryRoot}
+		runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { worker.Run(runtime.Context) })
+	}
 	mediaDependencies := media.OperatorDependencies{
 		Service:    authoredMediaService,
 		Content:    media.NewLocalCASContent(cas),

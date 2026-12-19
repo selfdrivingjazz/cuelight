@@ -13,6 +13,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
 type AssetScope struct {
@@ -32,6 +33,7 @@ type Nomination struct {
 	Assets       []struct {
 		ID       string `json:"id"`
 		Priority *int   `json:"priority"`
+		SHA256   string `json:"sha256,omitempty"`
 	} `json:"assets"`
 }
 
@@ -149,7 +151,8 @@ func (h AssetHandler) Nominate(w http.ResponseWriter, r *http.Request) {
 	}
 	seen := make(map[string]bool, len(input.Assets))
 	for _, a := range input.Assets {
-		if !assetID.MatchString(a.ID) || seen[a.ID] || a.Priority == nil || *a.Priority < 0 || *a.Priority >= appassets.MaxAssets {
+		if !assetID.MatchString(a.ID) || seen[a.ID] || a.Priority == nil || *a.Priority < 0 || *a.Priority >= appassets.MaxAssets ||
+			(a.SHA256 != "" && release.ValidateDigest(a.SHA256) != nil) {
 			writeError(w, ErrInvalid)
 			return
 		}

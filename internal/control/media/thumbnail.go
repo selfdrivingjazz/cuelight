@@ -134,9 +134,8 @@ func (s *ThumbnailService) Store(ctx context.Context, sourceDigest string, sourc
 	return thumbnail, nil
 }
 
-// Generate thumbnails an artifact the controller can decode itself. Other
-// formats (video, WebP, audio) return ErrThumbnailUnsupported; the operator
-// UI captures and uploads a poster frame for those.
+// Generate handles decodable images inline. VideoWorker generates video
+// posters separately so ingestion never waits for a video decode.
 func (s *ThumbnailService) Generate(ctx context.Context, artifact Artifact) (Thumbnail, error) {
 	if !strings.HasPrefix(artifact.MediaType, "image/") || artifact.State != ArtifactReady {
 		return Thumbnail{}, ErrThumbnailUnsupported

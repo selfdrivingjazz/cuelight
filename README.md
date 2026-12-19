@@ -75,8 +75,8 @@ docker compose cp control:/var/lib/cuelight-control/tls/server-root.pem .
 ```
 
 The one-shot `init` service fills the `control` volume on first start. The image
-(`Dockerfile`) is Alpine with only `cuelight-control`; web thumbnail capture needs a
-Chromium and is unavailable in it.
+(`Dockerfile`) includes FFmpeg for video processing. Web thumbnail capture
+requires Chromium, which isn't included.
 
 **Debian/Ubuntu package** (`cuelight-control_<v>_<arch>.deb`: `/usr/bin/cuelight-control`,
 user `cuelight-control`, state `/var/lib/cuelight-control`, unit `cuelight-control.service`
@@ -408,10 +408,9 @@ profile by name; every entity has its own URL and the top bar shows its breadcru
   and raw files/uploads.
   Every image or video gets a persisted 640px JPEG poster (`media.thumbnail`, served from
   `GET /media/{id}/thumbnail?v={digest}` as immutable): the controller generates it for
-  PNG/JPEG/GIF at ingest and backfills on startup; for formats it cannot decode (video,
-  WebP) the first operator UI to show the item captures a frame once and uploads it with
-  `PUT /media/{id}/thumbnail`. Cards and tiles only ever load posters; the original video
-  downloads when **Play video** is pressed on its detail page.
+  PNG/JPEG/GIF at ingest and for video in the background with FFmpeg. Existing uploads
+  are backfilled automatically. If a poster is missing, the operator UI can capture
+  one from the original and upload it with `PUT /media/{id}/thumbnail`.
 - **Profiles** (`/profiles`, under Operate): a profile is a saved set of screen
   assignments (screen → media + delivery, remote control, QR; `settings` holds future
   per-screen options). **Activate** (`POST /profiles/{id}/activate`) assigns every
@@ -522,7 +521,11 @@ cuelight app-assets revoke "$GRANT_ID"
 Store the one-time grant token only on the app server. The backend nominates
 files with `POST /api/v1/app-assets/nominations` using the grant as a bearer
 and the current screen's app token in `X-Cuelight-App-Token`. Send
-`{deploymentId, assets: [{id, priority}]}` with priority 0 first. Only files
+`{deploymentId, assets: [{id, priority, sha256}]}` with priority 0 first.
+For video, choose one entry from `media.renditions` (720p for smaller displays,
+1080p for Full HD when available). Keep the media ID and use that entry's
+`digest` for both `sha256` and `/app/media/{id}/content?v={digest}`. Omit
+both selectors for the original. A stale digest is never substituted. Only files
 covered by both the grant and the active assignment are eligible. Control
 signs a short-lived list for that screen. Revoke and replace the grant to
 change its allowlist. Reassign the published app after granting access so
@@ -744,12 +747,20 @@ To enable `cuelight media register-local`, set `CUELIGHT_CONTROL_MEDIA_ROOTS`
 to a comma-separated list of absolute directories on the control host.
 
 Control records source duration, video dimensions, and codecs from `ffprobe`
-(or `ffmpeg` if `ffprobe` is not installed). Both are discovered on the
-control host's `PATH`; override them with `CUELIGHT_CONTROL_FFPROBE_PATH`
-or `CUELIGHT_CONTROL_FFMPEG_PATH`. Unprobeable files remain usable, with
+(or `ffmpeg` if `ffprobe` is not installed). The server uses the tools configured
+for URL imports or finds them on `PATH`. Override either with
+`CUELIGHT_CONTROL_FFPROBE_PATH` or `CUELIGHT_CONTROL_FFMPEG_PATH`. Unprobeable files remain usable, with
 unknown duration.
 
-After starting the upgraded control, backfill existing files with
+Install FFmpeg with libx264 on the control host for video posters and seekable
+H.264 MP4 renditions (up to 30 fps, 720p at about 2 Mb/s and 1080p at about
+4 Mb/s). Control processes one file at a time, prioritizing posters. Uploads
+can play from the original while processing. `get_media` and `list_media`
+include ready renditions; pass their digest as `v` to `head_media_content`
+or `get_media_content`. File duration and authored playback settings stay
+on the original. Allow space in the temporary directory and CAS for encodes.
+
+After starting the upgraded control, backfill existing files' metadata with
 `cuelight-control media probe --missing` on the control host, using the same
 `CUELIGHT_CONTROL_DATABASE_URL` and `CUELIGHT_CONTROL_CAS_PATH` as `serve`.
 

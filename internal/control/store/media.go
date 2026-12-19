@@ -163,15 +163,14 @@ func (s *Store) CompleteFinalization(ctx context.Context, mutation media.Mutatio
 			return media.ErrConflict
 		}
 		responseID, replayed, err := s.mediaIdempotency(txCtx, tx, mediaCompleteUpload, mutation, digest, func() (string, error) {
-			if err := s.upsertArtifact(txCtx, tx, artifact); err != nil {
+			if err := s.upsertArtifact(txCtx, tx, artifact, true); err != nil {
 				return "", err
 			}
 			if _, err := tx.ExecContext(txCtx, `INSERT INTO assets (id, name) VALUES ($1, $2)`, asset.ID, asset.Name); err != nil {
 				return "", wrap("create completed asset", err)
 			}
-			if _, err := tx.ExecContext(txCtx, `
-				INSERT INTO asset_artifacts (asset_id, artifact_digest, role) VALUES ($1, $2, 'original')`, asset.ID, artifact.Digest); err != nil {
-				return "", wrap("link completed asset artifact", err)
+			if err := linkOriginal(txCtx, tx, asset.ID, artifact); err != nil {
+				return "", err
 			}
 			result, err := tx.ExecContext(txCtx, `
 				UPDATE uploads
@@ -249,15 +248,14 @@ func (s *Store) RegisterAsset(ctx context.Context, mutation media.Mutation, asse
 	var registered media.Asset
 	err = s.inTransaction(ctx, func(txCtx context.Context, tx *sql.Tx) error {
 		responseID, replayed, err := s.mediaIdempotency(txCtx, tx, mediaRegisterAsset, mutation, digest, func() (string, error) {
-			if err := s.upsertArtifact(txCtx, tx, asset.Artifact); err != nil {
+			if err := s.upsertArtifact(txCtx, tx, asset.Artifact, true); err != nil {
 				return "", err
 			}
 			if _, err := tx.ExecContext(txCtx, `INSERT INTO assets (id, name) VALUES ($1, $2)`, asset.ID, asset.Name); err != nil {
 				return "", wrap("register asset", err)
 			}
-			if _, err := tx.ExecContext(txCtx, `
-				INSERT INTO asset_artifacts (asset_id, artifact_digest, role) VALUES ($1, $2, 'original')`, asset.ID, asset.Artifact.Digest); err != nil {
-				return "", wrap("link registered asset", err)
+			if err := linkOriginal(txCtx, tx, asset.ID, asset.Artifact); err != nil {
+				return "", err
 			}
 			return asset.ID, nil
 		})
@@ -316,7 +314,7 @@ func (s *Store) mediaIdempotency(ctx context.Context, tx *sql.Tx, operation stri
 	return id, false, nil
 }
 
-func (s *Store) upsertArtifact(ctx context.Context, tx *sql.Tx, artifact media.Artifact) error {
+func (s *Store) upsertArtifact(ctx context.Context, tx *sql.Tx, artifact media.Artifact, restore bool) error {
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO artifacts (digest, size_bytes, media_type, state)
 		VALUES ($1, $2, $3, $4) ON CONFLICT (digest) DO NOTHING`,
@@ -326,12 +324,16 @@ func (s *Store) upsertArtifact(ctx context.Context, tx *sql.Tx, artifact media.A
 	}
 	var size int64
 	var mediaType string
-	err = tx.QueryRowContext(ctx, `SELECT size_bytes, media_type FROM artifacts WHERE digest = $1 FOR UPDATE`, artifact.Digest).Scan(&size, &mediaType)
+	var state media.ArtifactState
+	err = tx.QueryRowContext(ctx, `SELECT size_bytes, media_type, state FROM artifacts WHERE digest = $1 FOR UPDATE`, artifact.Digest).Scan(&size, &mediaType, &state)
 	if err != nil {
 		return wrap("verify artifact binding", err)
 	}
 	if size != artifact.Size || mediaType != artifact.MediaType {
 		return fmt.Errorf("%w: digest %s", ErrArtifactBinding, artifact.Digest)
+	}
+	if !restore && state != artifact.State {
+		return media.ErrArtifactUnavailable
 	}
 	return saveArtifactMetadata(ctx, tx, artifact.Digest, artifact.State, artifact.Metadata)
 }

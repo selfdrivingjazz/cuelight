@@ -2069,6 +2069,11 @@
           "description": "One inclusive range of up to 524288 bytes, e.g. bytes=0-65535.",
           "pattern": "^bytes=[0-9]{1,18}-[0-9]{1,18}$",
           "type": "string"
+        },
+        "v": {
+          "description": "Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404.",
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
         }
       },
       "required": [
@@ -2091,6 +2096,10 @@
       "range": {
         "in": "header",
         "name": "Range"
+      },
+      "v": {
+        "in": "query",
+        "name": "v"
       }
     },
     "path": "/media/{mediaId}/content",
@@ -2869,6 +2878,11 @@
         "mediaId": {
           "format": "uuid",
           "type": "string"
+        },
+        "v": {
+          "description": "Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404.",
+          "pattern": "^[a-f0-9]{64}$",
+          "type": "string"
         }
       },
       "required": [
@@ -2882,6 +2896,10 @@
       "mediaId": {
         "in": "path",
         "name": "mediaId"
+      },
+      "v": {
+        "in": "query",
+        "name": "v"
       }
     },
     "path": "/media/{mediaId}/content",

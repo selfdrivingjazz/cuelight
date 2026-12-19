@@ -301,30 +301,39 @@ func (h *operatorHandler) content(w http.ResponseWriter, r *http.Request) {
 		writeMediaError(w, ErrArtifactUnavailable)
 		return
 	}
-	// Never serve new bytes under a stale revision.
+	// Resolve the exact bytes against this snapshot, never against the CAS alone.
 	w.Header().Set("Cache-Control", "private, no-cache")
-	if revision := r.URL.Query().Get("v"); revision != "" && revision != value.Artifact.Digest {
-		writeMediaError(w, ErrNotFound)
-		return
+	artifact := value.Artifact
+	if revision := r.URL.Query().Get("v"); revision != "" && revision != artifact.Digest {
+		for _, rendition := range value.Renditions {
+			if rendition.Digest == revision {
+				artifact = Artifact{Digest: rendition.Digest, Size: rendition.Size, MediaType: rendition.MediaType, State: ArtifactReady}
+				break
+			}
+		}
+		if artifact.Digest != revision {
+			writeMediaError(w, ErrNotFound)
+			return
+		}
 	}
-	object, err := h.deps.Content.Stat(r.Context(), value.Artifact.Digest)
+	object, err := h.deps.Content.Stat(r.Context(), artifact.Digest)
 	if err != nil {
 		writeMediaError(w, ErrArtifactUnavailable)
 		return
 	}
-	if object.Digest != value.Artifact.Digest || object.Size != value.Artifact.Size {
+	if object.Digest != artifact.Digest || object.Size != artifact.Size {
 		writeMediaError(w, ErrArtifactUnavailable)
 		return
 	}
-	reader, err := h.deps.Content.Open(r.Context(), value.Artifact.Digest)
+	reader, err := h.deps.Content.Open(r.Context(), artifact.Digest)
 	if err != nil {
 		writeMediaError(w, ErrArtifactUnavailable)
 		return
 	}
 	defer reader.Close()
-	etag := `"` + value.Artifact.Digest + `"`
+	etag := `"` + artifact.Digest + `"`
 	w.Header().Set("ETag", etag)
-	w.Header().Set("Content-Type", value.Artifact.MediaType)
+	w.Header().Set("Content-Type", artifact.MediaType)
 	serveRequest := r
 	if raw := strings.TrimSpace(r.Header.Get("If-Range")); raw != "" && !mediaIfRangeMatches(raw, etag, value.UpdatedAt) {
 		clone := r.Clone(r.Context())

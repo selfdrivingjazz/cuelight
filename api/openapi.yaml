@@ -184,7 +184,7 @@ paths:
       tags: [app]
       operationId: nominateAppAssets
       security: [{appAssetBackend: [], nominatingAppToken: []}]
-      description: Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant, resolves current originals and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files.
+      description: Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files.
       requestBody:
         required: true
         content:
@@ -205,6 +205,7 @@ paths:
                     properties:
                       id: {$ref: "#/components/schemas/Id"}
                       priority: {type: integer, minimum: 0, maximum: 127}
+                      sha256: {type: string, pattern: "^[a-f0-9]{64}$", description: "Exact original or rendition digest for this ID. Omit for the original. A mismatch skips the file."}
       responses:
         "204": {description: Nominations processed.}
         default: {$ref: "#/components/responses/Problem"}
@@ -914,6 +915,7 @@ paths:
         default: {$ref: "#/components/responses/Problem"}
   /media/{mediaId}/content:
     parameters:
+      - $ref: "#/components/parameters/MediaDigest"
       - name: mediaId
         in: path
         required: true
@@ -1860,6 +1862,7 @@ paths:
         default: {$ref: "#/components/responses/Problem"}
   /app/media/{mediaId}/content:
     parameters:
+      - $ref: "#/components/parameters/MediaDigest"
       - name: mediaId
         in: path
         required: true
@@ -2601,6 +2604,11 @@ components:
       in: query
       schema: {type: string, maxLength: 200}
     SoftwareVersion: {name: version, in: path, required: true, schema: {type: string, pattern: "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"}}
+    MediaDigest:
+      name: v
+      in: query
+      description: Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404.
+      schema: {type: string, pattern: "^[a-f0-9]{64}$"}
     Digest:
       name: digest
       in: path
@@ -3399,6 +3407,10 @@ components:
         artworkAssetId: {$ref: "#/components/schemas/Id"}
         playback: {description: File media only., $ref: "#/components/schemas/MediaPlayback"}
         artifact: {description: File media only., $ref: "#/components/schemas/Artifact"}
+        renditions:
+          type: array
+          description: Ready H.264 MP4 files on the original timeline. Pick one profile for the display and use its digest for streaming and nomination.
+          items: {$ref: "#/components/schemas/VideoRendition"}
         durationSeconds: {type: [number, "null"], exclusiveMinimum: 0, description: Duration of the source file in seconds; null when unknown.}
         width: {type: integer, minimum: 1, description: Encoded video width in pixels.}
         height: {type: integer, minimum: 1, description: Encoded video height in pixels.}
@@ -3410,6 +3422,17 @@ components:
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         thumbnail: {$ref: "#/components/schemas/MediaThumbnail"}
+    VideoRendition:
+      type: object
+      additionalProperties: false
+      required: [profile, digest, size, mediaType, width, height]
+      properties:
+        profile: {type: string, enum: [720p, 1080p], description: Maximum resolution. Smaller sources are not enlarged.}
+        digest: {type: string, pattern: "^[a-f0-9]{64}$"}
+        size: {type: integer, format: int64, minimum: 1, description: Size in bytes.}
+        mediaType: {type: string, const: video/mp4}
+        width: {type: integer, minimum: 1}
+        height: {type: integer, minimum: 1}
     MediaThumbnail:
       type: object
       additionalProperties: false

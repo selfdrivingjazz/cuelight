@@ -17,6 +17,7 @@ import (
 )
 
 type Runtime struct {
+	Context   context.Context
 	Config    Config
 	Database  *sql.DB
 	Readiness *Readiness
@@ -71,7 +72,9 @@ func Run(ctx context.Context, config Config, options Options) (resultErr error) 
 		defer cancel()
 		return database.PingContext(probeCtx)
 	})
-	runtime := Runtime{Config: config, Database: database, Readiness: readiness, Reporter: options.Reporter}
+	workerCtx, stopWorkers := context.WithCancel(ctx)
+	defer stopWorkers()
+	runtime := Runtime{Context: workerCtx, Config: config, Database: database, Readiness: readiness, Reporter: options.Reporter}
 	var product http.Handler
 	if options.Handler != nil {
 		product, err = options.Handler(runtime)

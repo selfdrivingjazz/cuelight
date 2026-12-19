@@ -111,7 +111,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant, resolves current originals and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files. */
+        /** @description Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files. */
         post: operations["nominateAppAssets"];
         delete?: never;
         options?: never;
@@ -580,7 +580,10 @@ export interface paths {
     };
     "/media/{mediaId}/content": {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
+            };
             header?: never;
             path: {
                 mediaId: components["schemas"]["Id"];
@@ -1256,6 +1259,8 @@ export interface paths {
     "/app/media/{mediaId}/content": {
         parameters: {
             query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
                 /** @description App token for media elements that cannot send an Authorization header. */
                 access_token?: components["parameters"]["AppAccessToken"];
             };
@@ -2447,6 +2452,8 @@ export interface components {
             playback?: components["schemas"]["MediaPlayback"];
             /** @description File media only. */
             artifact?: components["schemas"]["Artifact"];
+            /** @description Ready H.264 MP4 files on the original timeline. Pick one profile for the display and use its digest for streaming and nomination. */
+            renditions?: components["schemas"]["VideoRendition"][];
             /** @description Duration of the source file in seconds; null when unknown. */
             durationSeconds?: number | null;
             /** @description Encoded video width in pixels. */
@@ -2464,6 +2471,23 @@ export interface components {
             /** Format: date-time */
             updatedAt: string;
             thumbnail?: components["schemas"]["MediaThumbnail"];
+        };
+        VideoRendition: {
+            /**
+             * @description Maximum resolution. Smaller sources are not enlarged.
+             * @enum {string}
+             */
+            profile: "720p" | "1080p";
+            digest: string;
+            /**
+             * Format: int64
+             * @description Size in bytes.
+             */
+            size: number;
+            /** @constant */
+            mediaType: "video/mp4";
+            width: number;
+            height: number;
         };
         MediaThumbnail: {
             digest: string;
@@ -2974,6 +2998,8 @@ export interface components {
         PageOrder: "asc" | "desc";
         PageSearch: string;
         SoftwareVersion: string;
+        /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+        MediaDigest: string;
         Digest: string;
     };
     requestBodies: never;
@@ -3161,6 +3187,8 @@ export interface operations {
                     assets: {
                         id: components["schemas"]["Id"];
                         priority: number;
+                        /** @description Exact original or rendition digest for this ID. Omit for the original. A mismatch skips the file. */
+                        sha256?: string;
                     }[];
                 };
             };
@@ -4181,7 +4209,10 @@ export interface operations {
     };
     getMediaContent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
+            };
             header?: {
                 Range?: string;
                 "If-Range"?: string;
@@ -4220,7 +4251,10 @@ export interface operations {
     };
     headMediaContent: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
+            };
             header?: never;
             path: {
                 mediaId: components["schemas"]["Id"];
@@ -5591,6 +5625,8 @@ export interface operations {
     getAppMediaContent: {
         parameters: {
             query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
                 /** @description App token for media elements that cannot send an Authorization header. */
                 access_token?: components["parameters"]["AppAccessToken"];
             };
@@ -5633,6 +5669,8 @@ export interface operations {
     headAppMediaContent: {
         parameters: {
             query?: {
+                /** @description Original or rendition digest from this media item. Omit for the original. An unknown digest returns 404. */
+                v?: components["parameters"]["MediaDigest"];
                 /** @description App token for media elements that cannot send an Authorization header. */
                 access_token?: components["parameters"]["AppAccessToken"];
             };
