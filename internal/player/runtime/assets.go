@@ -155,11 +155,6 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 			delete(f.grants, path)
 		}
 	}
-	for digest := range f.verified {
-		if !containsDigest(m.Assets, digest) {
-			delete(f.verified, digest)
-		}
-	}
 	return true
 }
 
@@ -204,6 +199,10 @@ func (f *assetFeed) refreshForPlay(ctx context.Context) {
 	}
 }
 
+// Spacing, not a debounce: a continuous burst cannot defer authorization
+// indefinitely or cause more than seven polls in any one-second window.
+const assetRefreshSpacing = 150 * time.Millisecond
+
 // Poll independently of downloads so withdrawal and priority changes take
 // effect even during a long transfer. Only this goroutine polls control.
 func (f *assetFeed) run() {
@@ -223,9 +222,26 @@ func (f *assetFeed) run() {
 	defer stop()
 	var signature string
 	var nextRefresh time.Time
-	var notify chan struct{}
 	withdrawn := false
 	for f.ctx.Err() == nil {
+		if delay := time.Until(nextRefresh); delay > 0 {
+			select {
+			case <-f.ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+		}
+		// One fresh response covers all requests queued before the poll.
+		// A nomination that arrives during I/O needs the next response.
+		f.mu.Lock()
+		notify := f.refresh
+		f.refresh = nil
+		select {
+		case <-f.wake:
+		default:
+		}
+		f.mu.Unlock()
+		nextRefresh = time.Now().Add(assetRefreshSpacing)
 		e, server, err := f.source.GetAppAssets(f.ctx)
 		if accessDenied(err) || err == nil && e == nil {
 			if !withdrawn {
@@ -249,7 +265,6 @@ func (f *assetFeed) run() {
 		}
 		if notify != nil {
 			close(notify)
-			notify = nil
 		}
 	wait:
 		for {
@@ -262,17 +277,6 @@ func (f *assetFeed) run() {
 			case <-ticker.C:
 				break wait
 			case <-f.wake:
-				if delay := time.Until(nextRefresh); delay > 0 {
-					select {
-					case <-f.ctx.Done():
-						return
-					case <-time.After(delay):
-					}
-				}
-				nextRefresh = time.Now().Add(time.Second)
-				f.mu.Lock()
-				notify, f.refresh = f.refresh, nil
-				f.mu.Unlock()
 				break wait
 			}
 		}
