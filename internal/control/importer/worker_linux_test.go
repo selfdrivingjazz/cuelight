@@ -93,11 +93,20 @@ func TestPlayWebFallback(t *testing.T) {
 	t.Setenv("CUELIGHT_CONTROL_FFMPEG", "/bin/true")
 	t.Setenv("CUELIGHT_CONTROL_FFPROBE", "/bin/true")
 	const raw = "https://1.1.1.1/page?signature=private"
+	var nodeClass string
+	page := func(status int, frameOptions string) Service {
+		return testPages(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Frame-Options", frameOptions)
+			w.WriteHeader(status)
+		}))
+	}
+	created := 0
 	call := func(ctx context.Context, op string, args map[string]any) (json.RawMessage, error) {
 		switch op {
 		case "listNodes":
-			return json.RawMessage(`{"items":[{"id":"screen","name":"Screen"}]}`), nil
+			return json.RawMessage(fmt.Sprintf(`{"items":[{"id":"screen","name":"Screen","nodeClass":%q}]}`, nodeClass)), nil
 		case "createMedia":
+			created++
 			body := args["body"].(map[string]any)
 			if body["kind"] != "web" || body["url"] != raw || body["appAccess"] == true || strings.Contains(body["title"].(string), "private") {
 				t.Fatal("web creation must preserve the URL without granting app access or leaking signed queries into titles")
@@ -115,15 +124,51 @@ func TestPlayWebFallback(t *testing.T) {
 			return nil, nil
 		}
 	}
-	got, err := Play(t.Context(), call, "screen", raw)
-	if err != nil || !bytes.Contains(got, []byte(`"playing":true`)) || bytes.Contains(got, []byte("private")) {
-		t.Fatalf("unexpected play response %s: %v", got, err)
+	for _, status := range []int{200, 401, 403} {
+		if status != 200 {
+			if err := os.WriteFile(binary, []byte("#!/bin/sh\necho 'ERROR: [generic] HTTP Error: access denied' >&2\nexit 1\n"), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		warning := ""
+		if status != 200 {
+			warning = fmt.Sprintf("Site blocked the import check (HTTP %d). Added as a web page.", status)
+		}
+		nodeClass = "native"
+		got, err := page(status, "SAMEORIGIN").Play(t.Context(), call, "screen", raw)
+		var played struct {
+			Playing bool
+			Warning string
+		}
+		if err != nil || json.Unmarshal(got, &played) != nil || !played.Playing || played.Warning != warning || bytes.Contains(got, []byte("private")) {
+			t.Fatalf("unexpected play response %s: %v", got, err)
+		}
+		media, err := page(status, "").Import(t.Context(), call, raw, "https://cable.example.org")
+		var saved item
+		if err != nil || json.Unmarshal(media, &saved) != nil || saved.ID != "page" || saved.Kind != "web" || saved.Warning != warning || bytes.Contains(media, []byte("private")) {
+			t.Fatalf("unexpected import response %s: %v", media, err)
+		}
 	}
-	media, err := Import(t.Context(), call, raw)
-	if err != nil || !bytes.Contains(media, []byte(`"id":"page"`)) || bytes.Contains(media, []byte("private")) {
-		t.Fatalf("unexpected import response %s: %v", media, err)
+	before := created
+	service := page(403, "SAMEORIGIN")
+	const refused = "Site refused embedding (HTTP 403; X-Frame-Options: SAMEORIGIN). Use the site's embed URL."
+	if _, err := service.Import(t.Context(), call, raw, "https://cable.example.org"); Message(err) != refused {
+		t.Fatalf("framed import: %v", err)
 	}
-	if _, err := Import(t.Context(), call, "https://1.1.1.1/video.mp4"); !errors.Is(err, errExtract) {
+	nodeClass = "browser"
+	if _, err := service.Play(t.Context(), call, "screen", raw); Message(err) != refused {
+		t.Fatalf("browser play: %v", err)
+	}
+	if _, err := service.Import(t.Context(), call, "https://10.0.0.2/", ""); !errors.Is(err, errPublic) {
+		t.Fatalf("private import: %v", err)
+	}
+	if _, err := service.Import(t.Context(), call, "http://1.1.1.1/", ""); !errors.Is(err, errHTTPS) {
+		t.Fatalf("insecure import: %v", err)
+	}
+	if created != before {
+		t.Fatal("created media for a refused page")
+	}
+	if _, err := service.Import(t.Context(), call, "https://1.1.1.1/video.mp4", ""); !errors.Is(err, errExtract) {
 		t.Fatalf("unexpected direct video fallback: %v", err)
 	}
 	if entries, err := os.ReadDir(scratch); err != nil || len(entries) != 0 {
@@ -173,7 +218,7 @@ func TestRealWorker(t *testing.T) {
 	for _, tc := range []struct {
 		path string
 		want error
-	}{{"/video.mp4", nil}, {"/redirect", errPublic}, {"/page", errWebPage}, {"/missing", errExtract}} {
+	}{{"/video.mp4", nil}, {"/redirect", errPublic}, {"/page", errWebPage}, {"/missing", errMetadata}} {
 		t.Run(tc.path[1:], func(t *testing.T) {
 			w, err := newWorker()
 			if err != nil {

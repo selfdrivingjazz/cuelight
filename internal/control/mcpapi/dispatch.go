@@ -28,6 +28,9 @@ const (
 )
 
 func message(err error) string {
+	if failure, ok := errors.AsType[*importer.HTTPError](err); ok {
+		err = StatusError(failure.Status)
+	}
 	var status StatusError
 	switch {
 	case errors.Is(err, denied):
@@ -43,11 +46,16 @@ func message(err error) string {
 	case errors.Is(err, context.DeadlineExceeded):
 		return "Timed out. Check the current state before retrying."
 	}
+	if reason := importer.Message(err); reason != "" {
+		return reason
+	}
 	return "Cuelight could not complete the request."
 }
 func text(x any) string                { v, _ := x.(string); return v }
 func arrayValue(x any) []any           { v, _ := x.([]any); return v }
 func objectValue(x any) map[string]any { v, _ := x.(map[string]any); return v }
+
+var imports = importer.New()
 
 // The import-only grant can run this fixed workflow, never a general library
 // operation. Each write keeps the requester's identity and the same correlation.
@@ -85,9 +93,9 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 		return out, err
 	}
 	if id == "play" {
-		return importer.Play(ctx, call, text(args["node"]), text(args["url"]))
+		return imports.Play(ctx, call, text(args["node"]), text(args["url"]))
 	}
-	return importer.Import(ctx, call, text(args["url"]))
+	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }
 func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {
 	r, body, err := op.request(ctx, args)

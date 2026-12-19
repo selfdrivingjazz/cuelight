@@ -50,6 +50,7 @@ type item struct {
 	Title           string   `json:"title"`
 	DurationSeconds *float64 `json:"durationSeconds,omitempty"`
 	Artifact        artifact `json:"artifact,omitzero"`
+	Warning         string   `json:"warning,omitempty"`
 }
 
 type artifact struct {
@@ -62,26 +63,45 @@ type artifact struct {
 var slots = make(chan struct{}, 2)
 var publishing = make(chan struct{}, 1)
 
-func Import(ctx context.Context, call Call, raw string) (json.RawMessage, error) {
-	media, err := importMedia(ctx, call, raw)
+type Service struct {
+	pages *http.Client
+}
+
+func New() Service {
+	return Service{pages: newGateway().pageClient()}
+}
+
+func (s Service) Import(ctx context.Context, call Call, raw, frameOrigin string) (json.RawMessage, error) {
+	var parent url.URL
+	if frameOrigin != "" {
+		u, err := url.Parse(frameOrigin)
+		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Path != "" || u.RawQuery != "" || u.Fragment != "" {
+			return nil, publicError("Use the embedding page's origin for frameOrigin.")
+		}
+		parent = *u
+	}
+	media, err := s.importMedia(ctx, call, raw, &parent)
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(media)
 }
 
-func importMedia(ctx context.Context, call Call, raw string) (item, error) {
+func (s Service) importMedia(ctx context.Context, call Call, raw string, parent *url.URL) (item, error) {
 	ctx, cancel := context.WithTimeout(ctx, 210*time.Second)
 	defer cancel()
 	source, err := publicURL(ctx, raw)
 	if err != nil {
 		return item{}, err
 	}
+	if source.Scheme != "https" {
+		return item{}, errHTTPS
+	}
 	select {
 	case slots <- struct{}{}:
 		defer func() { <-slots }()
 	default:
-		return item{}, errors.New("both video import slots are busy")
+		return item{}, publicError("Both import slots are busy. Try again shortly.")
 	}
 	worker, err := newWorker()
 	if err != nil {
@@ -89,9 +109,15 @@ func importMedia(ctx context.Context, call Call, raw string) (item, error) {
 	}
 	defer os.RemoveAll(worker.dir)
 	title, err := worker.download(ctx, source)
-	if errors.Is(err, errWebPage) {
+	if err == errWebPage || err == errMetadata {
+		warning, checkErr := s.checkPage(ctx, source, parent, err == errWebPage)
+		if checkErr != nil {
+			return item{}, checkErr
+		}
 		// The URL is an untrusted live page, never a grant to read the library.
-		return create(ctx, call, map[string]any{"kind": "web", "url": raw, "title": source.Hostname()})
+		media, err := create(ctx, call, map[string]any{"kind": "web", "url": raw, "title": source.Hostname()})
+		media.Warning = warning
+		return media, err
 	}
 	if err != nil {
 		return item{}, err
@@ -183,6 +209,7 @@ func publish(ctx context.Context, call Call, file *os.File, title string) (item,
 type node struct {
 	ID                string `json:"id"`
 	Name              string `json:"name"`
+	NodeClass         string `json:"nodeClass,omitempty"`
 	DesiredGeneration int64  `json:"desiredGeneration"`
 }
 
@@ -191,7 +218,7 @@ func findNode(ctx context.Context, call Call, name string) (node, error) {
 	defer cancel()
 	var target node
 	args := map[string]any{"limit": page.MaxLimit}
-	noMatch := errors.New("node name must match exactly one screen")
+	noMatch := publicError("The node name must match exactly one screen.")
 	for {
 		list, err := invoke[page.Response[node]](ctx, call, "listNodes", args)
 		if err != nil {
@@ -216,12 +243,17 @@ func findNode(ctx context.Context, call Call, name string) (node, error) {
 	return target, nil
 }
 
-func Play(ctx context.Context, call Call, name, raw string) (json.RawMessage, error) {
+func (s Service) Play(ctx context.Context, call Call, name, raw string) (json.RawMessage, error) {
 	target, err := findNode(ctx, call, name)
 	if err != nil {
 		return nil, err
 	}
-	media, err := importMedia(ctx, call, raw)
+	// Native players navigate a top-level view. Browser nodes use an iframe.
+	var parent *url.URL
+	if target.NodeClass != "native" {
+		parent = &url.URL{}
+	}
+	media, err := s.importMedia(ctx, call, raw, parent)
 	if err != nil {
 		return nil, err
 	}
@@ -249,6 +281,9 @@ func assign(ctx context.Context, call Call, target node, media item, raw string)
 	source.RawQuery, source.Fragment, source.ForceQuery = "", "", false
 	result := map[string]any{"node": target, "url": source.String(), "mediaId": media.ID, "mediaKind": media.Kind,
 		"assignedGeneration": assigned.DesiredGeneration, "assignment": assignment, "playing": false}
+	if media.Warning != "" {
+		result["warning"] = media.Warning
+	}
 	if media.Artifact.Digest != "" {
 		result["mediaDigest"] = media.Artifact.Digest
 	}

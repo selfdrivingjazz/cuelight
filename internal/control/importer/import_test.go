@@ -106,7 +106,7 @@ func TestRejectAmbiguousNameBeforeImport(t *testing.T) {
 		}
 		return json.RawMessage(`{"items":[{"id":"b","name":"HALL"}]}`), nil
 	}
-	if _, err := Play(t.Context(), call, "hall", "https://1.1.1.1"); err == nil || !strings.Contains(err.Error(), "exactly one") {
+	if _, err := New().Play(t.Context(), call, "hall", "https://1.1.1.1"); err == nil || !strings.Contains(err.Error(), "exactly one") {
 		t.Fatalf("ambiguous name: %v", err)
 	}
 }

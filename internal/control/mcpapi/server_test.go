@@ -258,6 +258,20 @@ func TestDelegatedWorkflows(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("import and play return a public reason without the supplied URL", func(t *testing.T) {
+		for _, op := range []string{"import_media", "play"} {
+			input := args{"url": "https://10.1.2.3/?signature=private"}
+			if op == "play" {
+				input["node"] = "QA"
+			} else {
+				input["frameOrigin"] = "https://guide.example.org"
+			}
+			result := rpc(bearer, signature("one", op, input), "tools/call", args{"name": op, "arguments": input})
+			if result["isError"] != true || text(objectValue(arrayValue(result["content"])[0])["text"]) != "The URL or a redirect is not a public address. Use a public HTTPS URL without credentials." {
+				t.Fatalf("%s: %v", op, result)
+			}
+		}
+	})
 	t.Run("signed kiosk identity requires a pinned grant and records reads", func(t *testing.T) {
 		for _, tc := range []struct{ token, sub, role, op string }{
 			{bearer, "kiosk:lobby", "kiosk", "list_nodes"},

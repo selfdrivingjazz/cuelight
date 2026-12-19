@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net"
 	"net/url"
 	"os"
 	"os/exec"
@@ -23,12 +22,13 @@ const (
 )
 
 var (
-	errSandbox  = errors.New("video imports require a Linux worker with Landlock network support and executable media tools")
-	errSize     = errors.New("video must be nonempty and no larger than 256 MiB")
-	errDuration = errors.New("video must have a known duration of at most 900 seconds and cannot be live")
+	errSandbox  = publicError("Video imports require a Linux worker with Landlock network support and executable media tools.")
+	errSize     = publicError("Video import exceeded the size limit or returned an empty file. Use a video up to 256 MiB.")
+	errDuration = publicError("Video import requires a non-live video with a known duration of at most 900 seconds.")
 	errWebPage  = errors.New("not a video page")
-	errExtract  = errors.New("could not extract video from this URL")
-	errProbe    = errors.New("could not inspect video as MP4")
+	errMetadata = errors.New("could not extract video metadata")
+	errExtract  = publicError("Could not extract a video from this URL. Try a direct MP4 link.")
+	errProbe    = publicError("Could not read the video as MP4.")
 )
 
 type worker struct {
@@ -37,21 +37,21 @@ type worker struct {
 }
 
 func newWorker() (worker, error) {
-	w := worker{gateway: gateway{dns: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}}
+	w := worker{gateway: newGateway()}
 	for key, dest := range map[string]*string{"YT_DLP": &w.extractor, "FFMPEG": &w.ffmpeg, "FFPROBE": &w.ffprobe} {
 		path, err := filepath.EvalSymlinks(os.Getenv("CUELIGHT_CONTROL_" + key))
 		if err != nil || !filepath.IsAbs(path) {
-			return worker{}, errors.New("video import tools are not configured")
+			return worker{}, publicError("Video import tools are not configured.")
 		}
 		*dest = path
 	}
 	root := os.Getenv("CUELIGHT_CONTROL_VIDEO_SCRATCH")
 	if !filepath.IsAbs(root) || os.MkdirAll(root, 0700) != nil {
-		return worker{}, errors.New("video scratch directory is not configured")
+		return worker{}, publicError("Video import storage is not configured.")
 	}
 	dir, err := os.MkdirTemp(root, "import-")
 	if err != nil {
-		return worker{}, errors.New("could not create video scratch directory")
+		return worker{}, publicError("Could not create temporary storage for the video import.")
 	}
 	w.dir = dir
 	return w, nil
@@ -119,8 +119,17 @@ func (w worker) download(ctx context.Context, source *url.URL) (string, error) {
 			return nil, errExtract
 		case err != nil:
 			exit, failed := errors.AsType[*exec.ExitError](err)
-			if metadataOnly && failed && exit.ExitCode() == 1 && webPage(source.Path, detail.buf.String()) {
-				return nil, errWebPage
+			if failed && exit.ExitCode() == 1 {
+				detail := detail.buf.String()
+				if strings.Contains(detail, "timed out") {
+					return nil, context.DeadlineExceeded
+				}
+				if metadataOnly && !mediaPath.MatchString(source.Path) {
+					if webPage(source.Path, detail) {
+						return nil, errWebPage
+					}
+					return nil, errMetadata
+				}
 			}
 			return nil, errExtract
 		}
@@ -185,6 +194,9 @@ func (w worker) probe(ctx context.Context) error {
 	if errors.Is(err, errSandbox) {
 		return err
 	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if err != nil || out.exceeded {
 		return errProbe
 	}
@@ -236,17 +248,17 @@ func validateMP4(data []byte) error {
 		switch stream.Type {
 		case "video":
 			if stream.Codec != "h264" || stream.Height <= 0 || stream.Height > 720 {
-				return errors.New("video must use H.264 at 720p or lower")
+				return publicError("Use H.264 video at 720p or lower.")
 			}
 			video = true
 		case "audio":
 			if stream.Codec != "aac" {
-				return errors.New("video must use AAC audio or have no audio")
+				return publicError("Use AAC audio or a video without audio.")
 			}
 		}
 	}
 	if !video {
-		return errors.New("MP4 must contain a video track")
+		return publicError("The MP4 has no video track.")
 	}
 	return nil
 }
