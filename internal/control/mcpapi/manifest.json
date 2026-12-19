@@ -3580,6 +3580,7 @@
       },
       "type": "object"
     },
+    "kiosk": true,
     "method": "GET",
     "name": "list_nodes",
     "parameters": {

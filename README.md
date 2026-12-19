@@ -301,6 +301,13 @@ SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
 grant cannot list the library or control screens. These bearers do not work
 on REST. Restart control after rotating or removing a grant.
 
+To allow a signed kiosk, pin its `kioskSubject` (for example `kiosk:lobby`)
+on the delegate. The `kiosk` role requires a matching `sub` and `via:
+service:NAME`. On the gateway's `node_read` grant it may only list screens.
+On a separate program grant without `node_read`, it may only import media,
+signal the pinned program or read its state, within the grant's existing
+scopes and screen restrictions. Never use this subject for a member.
+
 `node_signal` sends a message to one assigned program by screen name or ID.
 Use the `node_signal` scope and a fresh UUID for `requestId`. For example:
 `{"node":"left 1","type":"slides.next","payload":{"count":1},"requestId":"724f9394-a443-4398-bff1-b4b9c2917d63"}`.

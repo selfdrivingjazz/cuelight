@@ -61,6 +61,18 @@ func TestCatalog(t *testing.T) {
 			}
 		}
 	}
+	kiosk := principal{grant: &grant{KioskSubject: "kiosk:lobby"}, actor: auth.Actor{Scopes: scopes}, role: "kiosk"}
+	for id, op := range ops {
+		if op.allowed(kiosk) != (id == "listNodes") {
+			t.Fatal("unexpected kiosk access", id)
+		}
+	}
+	kiosk.grant.ProgramMediaID = randomID()
+	for id, op := range ops {
+		if op.allowed(kiosk) != (id == "importMedia" || id == "nodeSignal" || id == "getProgramState") {
+			t.Fatal("unexpected program access", id)
+		}
+	}
 	if ops["putNodeAssignment"].validate.Validate(args{"nodeId": randomID(), "body": args{"expectedGeneration": 0.0, "mediaId": randomID()}}) == nil {
 		t.Fatal("accepted missing precondition")
 	}
@@ -166,7 +178,16 @@ func TestDelegatedWorkflows(t *testing.T) {
 	operator.Assets = st
 	operator.ReleasePages = st
 	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
-	handler, err := New("test", string(enc([]grant{g})), st, authn, Services{
+	list := g
+	list.ProgramMediaID, list.NodeIDs, list.SignalTypes = "", nil, nil
+	list.Scopes = []string{"node_read", "assignment_write", "import", "media_write", "media_read"}
+	list.KioskSubject = "kiosk:lobby"
+	list.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("list-only")))
+	program := g
+	program.KioskSubject = list.KioskSubject
+	program.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("program")))
+	program.Scopes = []string{"node_signal", "launch_program"}
+	handler, err := New("test", string(enc([]grant{g, list, program})), st, authn, Services{
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
 		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
@@ -208,15 +229,18 @@ func TestDelegatedWorkflows(t *testing.T) {
 	if len(arrayValue(rpc(bearer, "", "tools/list", args{})["tools"])) == 0 {
 		t.Fatal("empty mount")
 	}
+	delegation := func(sub, role, via, name string, input args) string {
+		now := time.Now().Unix()
+		claims := args{"type": "mcp-delegation-v1", "iss": g.Issuer, "aud": g.Audience, "sub": sub, "name": sub, "role": role, "via": via, "jti": randomID(), "op": name, "iat": now, "exp": now + 45, "hash": fmt.Sprintf("%x", sha256.Sum256(enc(input)))}
+		data := b64(enc(claims))
+		return data + "." + b64(ed25519.Sign(key, []byte(data)))
+	}
 	signature := func(sub, name string, input args) string {
 		role := "member"
 		if sub == "organizer" {
 			role = "organizer"
 		}
-		now := time.Now().Unix()
-		claims := args{"type": "mcp-delegation-v1", "iss": g.Issuer, "aud": g.Audience, "sub": sub, "name": sub, "role": role, "via": "oauth", "jti": randomID(), "op": name, "iat": now, "exp": now + 45, "hash": fmt.Sprintf("%x", sha256.Sum256(enc(input)))}
-		data := b64(enc(claims))
-		return data + "." + b64(ed25519.Sign(key, []byte(data)))
+		return delegation(sub, role, "oauth", name, input)
 	}
 	call := func(sub, name string, input args, wantError bool) args {
 		t.Helper()
@@ -234,6 +258,31 @@ func TestDelegatedWorkflows(t *testing.T) {
 		}
 		return result
 	}
+	t.Run("signed kiosk identity requires a pinned grant and records reads", func(t *testing.T) {
+		for _, tc := range []struct{ token, sub, role, op string }{
+			{bearer, "kiosk:lobby", "kiosk", "list_nodes"},
+			{"list-only", "kiosk:other", "kiosk", "list_nodes"},
+			{"list-only", "kiosk:lobby", "member", "list_nodes"},
+			{"list-only", "kiosk:lobby", "kiosk", "get_node"},
+			{"list-only", "kiosk:lobby", "kiosk", "play"},
+			{"list-only", "kiosk:lobby", "kiosk", "list_nodes"},
+		} {
+			body := args{}
+			if tc.op == "get_node" {
+				body["nodeId"] = node
+			}
+			sig := delegation(tc.sub, tc.role, "service:bridge", tc.op, body)
+			result := rpc(tc.token, sig, "tools/call", args{"name": tc.op, "arguments": body})
+			want := tc.token == "list-only" && tc.sub == list.KioskSubject && tc.role == "kiosk" && tc.op == "list_nodes"
+			if (result["isError"] == true) == want {
+				t.Fatalf("wrong permission: %+v", tc)
+			}
+		}
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM audit_events e JOIN actors a ON e.actor_id=a.id WHERE a.mcp_subject='kiosk:lobby' AND action='mcp.list_nodes' AND result->>'outcome'='ok'`).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("kiosk read receipts: %d %v", n, err)
+		}
+	})
 	t.Run("capabilities use signed role, not grant ceiling", func(t *testing.T) {
 		for _, sub := range []string{"organizer", "one", "organizer"} {
 			out := call(sub, "get_node_capabilities", args{"nodeId": node}, false)
@@ -474,6 +523,20 @@ func TestDelegatedWorkflows(t *testing.T) {
 			}
 			t.Fatal("signal did not arrive")
 		}
+		t.Run("a kiosk launch cannot remove a contributor's placement", func(t *testing.T) {
+			screen := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Lobby','active',$1)`, screen)
+			call("one", "put_node_assignment", args{"nodeId": screen, "body": args{"compositionId": comp["id"], "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
+			banner := call("one", "create_node_placement", args{"nodeId": screen, "zoneId": "banner", "idempotencyKey": randomID(), "body": post["body"]}, false)
+			body := request(screen)
+			sig := delegation(program.KioskSubject, "kiosk", "service:bridge", "node_signal", body)
+			result := rpc("program", sig, "tools/call", args{"name": "node_signal", "arguments": body})
+			var intact bool
+			err := db.QueryRow(`SELECT EXISTS(SELECT FROM node_placements WHERE id=$1 AND node_id=$2 AND expires_at>now()) AND (SELECT desired_generation=1 FROM nodes WHERE id=$2)`, banner["id"], screen).Scan(&intact)
+			if err != nil || !intact || result["isError"] != true {
+				t.Fatalf("kiosk replaced a placement: %v %v %v", intact, err, result)
+			}
+		})
 		t.Run("pinned launch replaces an ordinary release of the same media", func(t *testing.T) {
 			plain := randomID()
 			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Ordinary','active',$1)`, plain)
