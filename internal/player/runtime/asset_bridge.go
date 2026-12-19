@@ -76,11 +76,21 @@ func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (f *assetFeed) allowedLocked(asset appassets.Asset) bool {
+	return f.authorizedLocked(asset, true)
+}
+
+// Upstream transfers belong to immutable bytes; downstream grants additionally
+// require the exact media ID. Multiple signed IDs can refer to one file.
+func (f *assetFeed) allowedContentLocked(asset appassets.Asset) bool {
+	return f.authorizedLocked(asset, false)
+}
+
+func (f *assetFeed) authorizedLocked(asset appassets.Asset, requireID bool) bool {
 	if !f.validLocked() {
 		return false
 	}
 	for _, a := range f.current.Manifest.Assets {
-		if a.ID == asset.ID && a.SHA256 == asset.SHA256 && a.MIME == asset.MIME && a.Bytes == asset.Bytes {
+		if (!requireID || a.ID == asset.ID) && a.SHA256 == asset.SHA256 && a.MIME == asset.MIME && a.Bytes == asset.Bytes {
 			return true
 		}
 	}

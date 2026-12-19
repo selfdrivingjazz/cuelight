@@ -30,6 +30,8 @@ type CachePlan struct {
 	Prefetch      string
 	PrefetchLimit int64
 	Priorities    map[string]int
+	// Concurrent prefetchers sample usable free space inside admission.
+	AvailableNow func() (int64, error)
 }
 
 type victim struct {
@@ -69,6 +71,13 @@ func (s *Store) prepareLocked(plan CachePlan) error {
 	}
 	if plan.Required > plan.MaxBytes {
 		return fmt.Errorf("%w: need %d bytes, limit %d", ErrCacheFull, plan.Required, plan.MaxBytes)
+	}
+	if plan.AvailableNow != nil {
+		free, err := plan.AvailableNow()
+		if err != nil {
+			return err
+		}
+		plan.Available = free
 	}
 	staged := make(map[string]fs.FileInfo)
 	used, reclaimed, err := s.scanPartials(plan.PartialGrace, plan.Now, staged, s.RemovePartial)
@@ -139,15 +148,15 @@ func (s *Store) prepareLocked(plan CachePlan) error {
 	if err != nil {
 		return err
 	}
+	// A growing writer can advance between statfs and the directory scan.
+	// Charge its reservation, never infer physical usage from a sparse EOF.
+	for digest, reserved := range s.pending {
+		delete(staged, digest)
+		used += reserved
+		speculative += reserved
+		plan.Available -= reserved
+	}
 	for digest, info := range staged {
-		if reserved, writing := s.pending[digest]; writing {
-			// Charge the whole object against both budgets, but only its
-			// remaining bytes against current filesystem free space.
-			used += reserved
-			speculative += reserved
-			plan.Available -= max(0, reserved-info.Size())
-			continue
-		}
 		if s.readers[digest] > 0 {
 			account(digest, info, true, true)
 			continue

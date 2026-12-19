@@ -146,9 +146,10 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 	}
 	f.current, f.server, f.received = e, server, now
 	for _, flight := range f.flights {
-		if !f.allowedLocked(flight.asset) {
+		if !f.allowedContentLocked(flight.asset) {
 			flight.cancel()
 		}
+		flight.signalLocked()
 	}
 	for path, g := range f.grants {
 		if !f.allowedLocked(g.asset) {
@@ -170,6 +171,10 @@ func containsDigest(assets []appassets.Asset, digest string) bool {
 func (f *assetFeed) withdraw() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.withdrawLocked()
+}
+
+func (f *assetFeed) withdrawLocked() {
 	f.current = nil
 	for _, flight := range f.flights {
 		flight.cancel()
