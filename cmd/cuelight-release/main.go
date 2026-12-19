@@ -63,6 +63,7 @@ func runManifest(args []string, getenv func(string) string, stdout, stderr io.Wr
 	keyID := flags.String("key-id", "cuelight-2026a", "release signing key id")
 	keyFile := flags.String("key-file", "", "PEM key file (default: $CUELIGHT_RELEASE_SIGNING_KEY)")
 	minimumProtocol := flags.String("minimum-protocol", "1.0", "minimum control protocol version")
+	bases := flags.String("pi-bases", "", "directory of previous signed release directories for arm64 deltas")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -82,6 +83,14 @@ func runManifest(args []string, getenv func(string) string, stdout, stderr io.Wr
 	key, err := updates.ParsePrivateKey(keyPEM)
 	if err != nil {
 		return err
+	}
+	if _, err := updates.ParseVersion(*version); err != nil {
+		return err
+	}
+	if *bases != "" {
+		if err := piDeltas(*dir, *bases, *version, *keyID, key, stdout); err != nil {
+			return err
+		}
 	}
 	artifacts, err := collect(*dir, *version, filepath.Base(*out))
 	if err != nil {
@@ -144,6 +153,22 @@ func runVerify(args []string, trusted map[string]ed25519.PublicKey, stdout, stde
 			if size != artifact.Size || digest != artifact.SHA256 {
 				return fmt.Errorf("%s does not match the signed manifest", artifact.Name)
 			}
+			if strings.HasPrefix(artifact.Format, updates.PiDeltaPrefix) {
+				image, _ := manifest.Find(updates.ComponentDesktop, "linux", "arm64", "appimage")
+				f, err := os.Open(filepath.Join(*dir, artifact.Name))
+				if err != nil {
+					return err
+				}
+				base := strings.TrimPrefix(artifact.Format, updates.PiDeltaPrefix)
+				h, err := updates.ReadPiHeader(f, trusted, manifest.Version, image, base)
+				if err == nil {
+					_, err = h.VerifyPayload(f)
+				}
+				f.Close()
+				if err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if *arch != "" {
@@ -196,6 +221,10 @@ func classifiers(version string) []classifier {
 			func(m []string) (string, string, string, string) {
 				target := updaterYML[m[0]]
 				return updates.ComponentDesktop, target[0], target[1], "yml"
+			}},
+		{regexp.MustCompile(`^pi-delta-([0-9a-f]{64})\.cpb$`),
+			func(m []string) (string, string, string, string) {
+				return updates.ComponentDesktop, "linux", "arm64", updates.PiDeltaPrefix + m[1]
 			}},
 		{regexp.MustCompile(`^Cuelight-` + v + `-android\.apk$`),
 			func([]string) (string, string, string, string) {

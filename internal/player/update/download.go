@@ -22,6 +22,8 @@ const downloadAttemptTimeout = 30 * time.Minute
 // A planned pause keeps the prefix without reporting a failed install.
 var errDeferred = errors.New("waiting for the next software update slot")
 
+var errArtifactMissing = errors.New("HTTP 404")
+
 // download fetches artifact into path, resuming from path+".partial" with a
 // Range request, and installs the file only once its size and sha256 match the
 // signed manifest. An interrupted transfer keeps its partial bytes.
@@ -80,6 +82,8 @@ func download(ctx context.Context, client *http.Client, source string, artifact 
 			if start, ok := contentRangeStart(response.Header.Get("Content-Range")); !ok || start != offset {
 				return errors.New("server resumed at an unexpected offset")
 			}
+		case http.StatusNotFound:
+			return errArtifactMissing
 		case http.StatusTooManyRequests:
 			return errDeferred
 		case http.StatusRequestedRangeNotSatisfiable:

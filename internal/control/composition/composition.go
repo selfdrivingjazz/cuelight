@@ -19,6 +19,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -141,8 +142,9 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	}
 	softwareService := &software.Service{
 		Repository: repository, Blobs: cas, ControlVersion: buildinfo.Version,
-		Feed:      software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
-		PiRollout: piRollout,
+		Feed:       software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
+		PiRollout:  piRollout,
+		PiSetupDir: filepath.Join(config.CASPath, "pi-setup"),
 	}
 	playerService.Software = softwareService
 	runtime.Reporter.Go(errorreport.ComponentUpdates, errorreport.OperationRun, func() { softwareService.RunFeed(context.Background()) })
@@ -539,7 +541,7 @@ func ImportSoftwareRelease(ctx context.Context, config app.Config, dir string) (
 	if err != nil {
 		return software.ImportResult{}, fmt.Errorf("open CAS: %w", err)
 	}
-	service := &software.Service{Repository: repository, Blobs: cas, ControlVersion: buildinfo.Version}
+	service := &software.Service{Repository: repository, Blobs: cas, ControlVersion: buildinfo.Version, PiSetupDir: filepath.Join(config.CASPath, "pi-setup")}
 	return service.ImportDir(ctx, software.SourceCLI, dir)
 }
 func ConfigureTLS(config app.Config) func(*tls.Config) error {

@@ -72,6 +72,23 @@ version.
    refuses unknown file names), verifies it against the files, and runs `gh release
    create v<v>` with everything.
 
+**Linux arm64 kiosks.** The publish job downloads the signed manifests and
+AppImages of the last two stable releases. `cuelight-release manifest --pi-bases DIR`
+expects one previous release per subdirectory; it verifies the signature and
+image before using `zstd --patch-from` and checks reconstruction before signing.
+A patch saving less than 10% is omitted. The signed release still contains
+the full AppImage; older clients ignore the extra `pi-delta-*.cpb` assets.
+Mirror the patches with the release. The Pi checks its exact local base,
+patch signature, chunks and final AppImage before the normal A/B trial.
+
+An operator can place a **separately signed** `pi-setup.cpb` alongside the
+stable release before `cuelight-control updates import DIR`. It contains
+site-specific setup files, not credentials. Keep it off GitHub. Import verifies
+the header against the release's Linux arm64 image and checks every chunk
+before replacing `/updates/<version>/pi-setup.cpb`. Importing a different
+setup for that version replaces the site profile, not the software release.
+The setup route has the same access and Pi bandwidth budget as the installer.
+
 Check a published release locally:
 
 ```sh

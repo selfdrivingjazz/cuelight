@@ -37,6 +37,7 @@ type Service struct {
 	ControlVersion string
 	Feed           Feed
 	PiRollout      *PiRollout
+	PiSetupDir     string
 	Logger         *slog.Logger
 }
 
@@ -165,6 +166,12 @@ func (i *Importer) PutArtifact(ctx context.Context, name string, body io.Reader)
 		i.outcomes[name] = ArtifactImport{Name: name, State: ArtifactRejected, Error: "size does not match the manifest"}
 		return fmt.Errorf("%w: %s", ErrArtifactMismatch, name)
 	}
+	if strings.HasPrefix(artifact.Format, updates.PiDeltaPrefix) {
+		if err := i.verifyDelta(artifact); err != nil {
+			i.outcomes[name] = ArtifactImport{Name: name, State: ArtifactRejected, Error: err.Error()}
+			return fmt.Errorf("%w: %s: %v", ErrArtifactMismatch, name, err)
+		}
+	}
 	if err := i.service.Repository.MarkSoftwareArtifactReady(ctx, i.release.Version, name); err != nil {
 		return err
 	}
@@ -225,7 +232,15 @@ func (s *Service) ImportDir(ctx context.Context, source, dir string) (ImportResu
 			return ImportResult{}, err
 		}
 	}
-	return importer.Finish()
+	result, err := importer.Finish()
+	if err != nil {
+		return result, err
+	}
+	imported, err := importer.importSetup(dir)
+	if imported {
+		result.Artifacts = append(result.Artifacts, ArtifactImport{Name: updates.PiSetupName, State: ArtifactImported})
+	}
+	return result, err
 }
 
 type trackingReader struct {
@@ -296,6 +311,9 @@ func (s *Service) OpenArtifact(ctx context.Context, sha256 string) (*os.File, er
 
 // OpenNamedArtifact opens a ready artifact by release version and file name.
 func (s *Service) OpenNamedArtifact(ctx context.Context, version, name string) (*os.File, Artifact, error) {
+	if name == updates.PiSetupName {
+		return s.openSetup(ctx, version)
+	}
 	artifact, err := s.Repository.SoftwareArtifact(ctx, version, name)
 	if err != nil {
 		return nil, Artifact{}, err
