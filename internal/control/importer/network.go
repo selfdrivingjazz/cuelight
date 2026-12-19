@@ -16,8 +16,11 @@ import (
 	"time"
 )
 
-var errPublic = errors.New("use a public HTTP or HTTPS URL without credentials")
-var errDNS = errors.New("could not resolve the video hostname")
+const (
+	errPublic = publicError("The URL or a redirect is not a public address. Use a public HTTPS URL without credentials.")
+	errDNS    = publicError("Could not resolve the site's hostname.")
+	errHTTPS  = publicError("Use HTTPS for the URL and all page redirects.")
+)
 
 // Exclude special-use ranges that IsGlobalUnicast includes (CGNAT, NAT64,
 // documentation, benchmarking, transition networks and special assignments).
@@ -86,6 +89,9 @@ func resolve(ctx context.Context, host string, dns lookup) ([]netip.Addr, error)
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	ips, err := dns(ctx, "ip", host+".")
+	if timeout(err) {
+		return nil, context.DeadlineExceeded
+	}
 	if err != nil || len(ips) == 0 {
 		return nil, errDNS
 	}
@@ -105,6 +111,15 @@ func ValidateURL(ctx context.Context, raw string) error {
 }
 
 func publicURL(ctx context.Context, raw string) (*url.URL, error) {
+	u, err := parseURL(raw)
+	if err != nil {
+		return nil, err
+	}
+	_, err = resolve(ctx, u.Hostname(), net.DefaultResolver.LookupNetIP)
+	return u, err
+}
+
+func parseURL(raw string) (*url.URL, error) {
 	if len(raw) > 8192 || strings.ContainsAny(raw, "\\\r\n\t ") {
 		return nil, errPublic
 	}
@@ -117,8 +132,7 @@ func publicURL(ctx context.Context, raw string) (*url.URL, error) {
 			return nil, errPublic
 		}
 	}
-	_, err = resolve(ctx, u.Hostname(), net.DefaultResolver.LookupNetIP)
-	return u, err
+	return u, nil
 }
 
 // Each worker gets a short-lived SOCKS5h endpoint. Hostnames, including every
@@ -127,6 +141,10 @@ func publicURL(ctx context.Context, raw string) (*url.URL, error) {
 type gateway struct {
 	dns  lookup
 	dial func(context.Context, string, string) (net.Conn, error)
+}
+
+func newGateway() gateway {
+	return gateway{dns: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{Timeout: 10 * time.Second}).DialContext}
 }
 
 func (g gateway) connect(ctx context.Context, host string, port uint16) (net.Conn, error) {

@@ -272,10 +272,16 @@ On a tailnet, listen on the machine's tailnet address and trust
 Connect a Streamable HTTP client to `https://NAME:8443/mcp` with your operator
 bearer. Network trust, placement tokens and screen credentials don't apply.
 Use `list_nodes` to find screens and `play` with an exact screen name and a
-public URL. `playing: true` means the player reported the assigned generation
+public HTTPS URL. `playing: true` means the player reported the assigned generation
 and release as playing. `import_media` saves a video or web page without
 changing a screen. Imports require `media_read,media_write`; playback also
 requires `node_read,assignment_write`.
+
+If a site blocks the page check with HTTP 401 or 403, the result includes
+a `warning`. The screen browser still has to load the page. `import_media`
+and browser screens reject pages that forbid embedding. Pass the parent
+origin (for example, `frameOrigin: "https://guide.example.org"`) to check
+an allowlist. Native screens open the page directly.
 
 URL imports require Linux with Landlock ABI 4 or later. Set absolute paths
 for `CUELIGHT_CONTROL_YT_DLP` (standalone executable),
