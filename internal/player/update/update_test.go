@@ -298,6 +298,88 @@ func TestKioskStagesOnlyNativeImageAndRemembersRollback(t *testing.T) {
 	}
 }
 
+func TestWithdrawnOfferStopsRequestAndCanBeReoffered(t *testing.T) {
+	key, trusted := testKeys(t)
+	release := desktopRelease(t, key, "1.2.0")
+	control := newFakeControl(t, release)
+	started, stopped := make(chan struct{}), make(chan struct{})
+	var first sync.Once
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		first.Do(func() {
+			close(started)
+			<-r.Context().Done()
+			close(stopped)
+		})
+		if r.Context().Err() == nil {
+			control.server.Config.Handler.ServeHTTP(w, r)
+		}
+	}))
+	defer server.Close()
+	handoff := make(chan string, 1)
+	manager, err := NewManager(Config{
+		Method: MethodDesktop, RunningVersion: "1.1.0", OS: "darwin", Arch: "arm64",
+		Dir: t.TempDir(), HTTP: server.Client(), ControlURL: server.URL, Trusted: trusted,
+		Handoff: func(_ context.Context, version, _ string) error { handoff <- version; return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	done := make(chan struct{})
+	go func() { defer close(done); _ = manager.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+	target := control.target("1.2.0")
+	manager.Offer(target)
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("no update request")
+	}
+	manager.Offer(nil)
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+		t.Fatal("did not stop the withdrawn download")
+	}
+	manager.Offer(target)
+	select {
+	case version := <-handoff:
+		if version != target.Version || hasEvent(EventFailed)(manager.DrainEvents()) {
+			t.Fatalf("withdrawal prevented a clean install of %s", target.Version)
+		}
+	case <-ctx.Done():
+		t.Fatal("did not resume when offered the same version")
+	}
+}
+
+func TestKioskRefusesOtherOriginsAndRedirects(t *testing.T) {
+	_, trusted := testKeys(t)
+	offsite := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("contacted a second origin")
+	}))
+	defer offsite.Close()
+	mirror := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, offsite.URL, http.StatusFound)
+	}))
+	defer mirror.Close()
+	manager, err := NewManager(Config{
+		Method: MethodDesktop, Kiosk: true, RunningVersion: "1.1.0", OS: "linux", Arch: "arm64",
+		Dir: t.TempDir(), HTTP: mirror.Client(), ControlURL: mirror.URL + "/api/v1", Trusted: trusted,
+		Handoff: func(context.Context, string, string) error { return nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, url := range []string{offsite.URL, strings.TrimPrefix(offsite.URL, "https:"), "http://example.org"} {
+		if _, err := manager.resolve(url); err == nil {
+			t.Fatalf("accepted %s", url)
+		}
+	}
+	if _, err := manager.fetchEnvelope(t.Context(), mirror.URL); err == nil || !strings.Contains(err.Error(), "302") {
+		t.Fatalf("expected redirect rejection, got %v", err)
+	}
+}
+
 func TestKioskRefusesTamperedRequest(t *testing.T) {
 	key, trusted := testKeys(t)
 	r := newRelease(t, "1.2.0", key, map[string][]byte{"arm.AppImage": []byte("payload")}, func(string) updates.Artifact {

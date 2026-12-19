@@ -81,7 +81,12 @@ type Manager struct {
 
 	mu     sync.Mutex
 	wanted playerclient.SoftwareTarget
+	cancel context.CancelFunc
 	events []playerruntime.ExternalEvent
+}
+
+func (c Config) mirrorOnly() bool {
+	return c.Kiosk || (c.OS == "linux" && c.Arch == "arm64")
 }
 
 // resolve makes a target URL absolute against the control URL; the result
@@ -91,12 +96,15 @@ func (m *Manager) resolve(raw string) (string, error) {
 	if err != nil || raw == "" {
 		return "", errors.New("software target URL is invalid")
 	}
-	if !reference.IsAbs() {
+	if !reference.IsAbs() || m.config.mirrorOnly() {
 		base, err := url.Parse(m.config.ControlURL)
-		if err != nil || m.config.ControlURL == "" {
-			return "", errors.New("software target URL is relative and no control URL is configured")
+		if err != nil || base.Scheme != "https" || base.Host == "" {
+			return "", errors.New("software updates require an HTTPS controller")
 		}
 		reference = base.ResolveReference(reference)
+		if m.config.mirrorOnly() && (reference.User != nil || !strings.EqualFold(reference.Host, base.Host)) {
+			return "", errors.New("software must come from the enrolled controller")
+		}
 	}
 	if reference.Scheme != "https" || reference.Host == "" {
 		return "", errors.New("software target URLs must be HTTPS")
@@ -143,16 +151,30 @@ func NewManager(config Config) (*Manager, error) {
 	if config.Logf == nil {
 		config.Logf = func(string, ...any) {}
 	}
+	if config.mirrorOnly() {
+		client := *config.HTTP
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		config.HTTP = &client
+	}
 	return &Manager{config: config, wake: make(chan struct{}, 1)}, nil
 }
 
-// Offer records the target control currently wants; nil leaves the last one.
+// Offer records the target control currently wants. A withdrawn offer stops
+// retries while the Pi waits for its next download window.
 func (m *Manager) Offer(target *playerclient.SoftwareTarget) {
-	if target == nil {
-		return
+	var wanted playerclient.SoftwareTarget
+	if target != nil {
+		wanted = *target
 	}
 	m.mu.Lock()
-	m.wanted = *target
+	if m.wanted == wanted {
+		m.mu.Unlock()
+		return
+	}
+	m.wanted = wanted
+	if m.cancel != nil {
+		m.cancel()
+	}
 	m.mu.Unlock()
 	select {
 	case m.wake <- struct{}{}:
@@ -209,7 +231,13 @@ func (m *Manager) Run(ctx context.Context) error {
 			continue
 		}
 		target := m.target()
-		if target.Version == "" || target.Version == handled {
+		if target.Version == "" {
+			attempting = ""
+			retry.Stop()
+			retryPending = false
+			continue
+		}
+		if target.Version == handled {
 			continue
 		}
 		if target.Version != attempting {
@@ -219,14 +247,33 @@ func (m *Manager) Run(ctx context.Context) error {
 		} else if retryPending {
 			continue
 		}
-		err := m.process(ctx, target)
+		m.mu.Lock()
+		if m.wanted != target {
+			m.mu.Unlock()
+			continue
+		}
+		attempt, cancel := context.WithCancel(ctx)
+		m.cancel = cancel
+		m.mu.Unlock()
+		err := m.process(attempt, target)
+		m.mu.Lock()
+		m.cancel = nil
+		m.mu.Unlock()
+		withdrawn := attempt.Err() != nil
+		cancel()
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if withdrawn {
+			continue
 		}
 		var permanentErr *permanentError
 		switch {
 		case err == nil || errors.Is(err, errAlreadyFailed):
 			handled = target.Version
+		case errors.Is(err, errDeferred):
+			retry.Reset(time.Minute)
+			retryPending = true
 		case errors.As(err, &permanentErr):
 			handled = target.Version
 			m.config.Logf("software update %s refused: %v", target.Version, err)
@@ -339,6 +386,9 @@ func (m *Manager) stageDesktop(ctx context.Context, target playerclient.Software
 		return err
 	}
 	if m.config.Kiosk {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		// The request itself is the vendor-signed document. There is no
 		// second, mutable source of the version, filename, or digest.
 		if err := atomicWrite(filepath.Join(m.config.Dir, RequestFileName), envelope, 0o600); err != nil {
@@ -409,6 +459,9 @@ func (m *Manager) fetchEnvelope(ctx context.Context, manifestURL string) ([]byte
 		return nil, fmt.Errorf("fetch release manifest: %w", err)
 	}
 	defer response.Body.Close()
+	if response.StatusCode == http.StatusTooManyRequests {
+		return nil, errDeferred
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("fetch release manifest: HTTP %d", response.StatusCode)
 	}

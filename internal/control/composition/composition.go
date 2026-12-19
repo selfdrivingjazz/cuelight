@@ -135,9 +135,14 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		return nil, fmt.Errorf("construct player service: %w", err)
 	}
 	playerService.Placements = placementService
+	piRollout, err := software.NewPiRollout(config.PiUpdateWindow)
+	if err != nil {
+		return nil, fmt.Errorf("CUELIGHT_CONTROL_PI_UPDATE_WINDOW: %w", err)
+	}
 	softwareService := &software.Service{
 		Repository: repository, Blobs: cas, ControlVersion: buildinfo.Version,
-		Feed: software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
+		Feed:      software.Feed{URL: config.UpdateFeedURL, Enabled: config.UpdateCheck, Interval: config.UpdateCheckInterval},
+		PiRollout: piRollout,
 	}
 	playerService.Software = softwareService
 	runtime.Reporter.Go(errorreport.ComponentUpdates, errorreport.OperationRun, func() { softwareService.RunFeed(context.Background()) })

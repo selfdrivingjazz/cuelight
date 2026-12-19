@@ -78,6 +78,7 @@ type Config struct {
 	// UpdateCheck enables feed polling; CUELIGHT_CONTROL_UPDATE_CHECK=off disables it.
 	UpdateCheck         bool
 	UpdateCheckInterval time.Duration
+	PiUpdateWindow      string
 	// TrustedNetworks admits operator requests without a token when the TCP
 	// peer address is inside one of these prefixes; empty disables it.
 	TrustedNetworks []netip.Prefix
@@ -133,6 +134,7 @@ func LoadConfig(lookup func(string) (string, bool)) (Config, error) {
 		MaxWait:                 defaultMaxWait,
 		UpdateFeedURL:           envOrDefault(lookup, "CUELIGHT_CONTROL_UPDATE_FEED_URL", defaultUpdateFeedURL),
 		UpdateCheckInterval:     defaultUpdateInterval,
+		PiUpdateWindow:          env(lookup, "CUELIGHT_CONTROL_PI_UPDATE_WINDOW"),
 	}
 	var err error
 	if config.DatabaseTimeout, err = durationEnv(lookup, "CUELIGHT_CONTROL_DATABASE_TIMEOUT", config.DatabaseTimeout); err != nil {
