@@ -330,6 +330,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	api.Handle("/", operator)
 	root := http.NewServeMux()
 	tools, err := mcpapi.New(buildinfo.Version, os.Getenv("CUELIGHT_CONTROL_MCP_GRANTS"), repository, authService, mcpapi.Services{
+		EditorOrigin: os.Getenv("CUELIGHT_CONTROL_EDITOR_ORIGIN"), EditorIngress: os.Getenv("CUELIGHT_CONTROL_EDITOR_INGRESS"),
 		Operator: operatorDependencies, Media: mediaDependencies, Usage: usageService,
 		Screenshots: previewService, Software: softwareService,
 	})
@@ -337,6 +338,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 		return nil, fmt.Errorf("configure MCP: %w", err)
 	}
 	root.Handle("/mcp", tools)
+	root.Handle("/control/", tools.Editor)
 	root.Handle("/api/v1/", http.StripPrefix("/api/v1", api))
 	root.Handle("/updates/", software.NewPublicHandler(softwareService))
 	root.Handle("/node/", http.StripPrefix("/node", webui.Handler(webui.WebsiteNode)))

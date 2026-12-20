@@ -46,8 +46,10 @@ var protocolRoutes = map[string]string{
 	"HEAD /api/v1/browser-node/player/artifacts/{digest}/content":        "Browser credential or scoped media token; metadata",
 	"POST /api/v1/browser-node/player/remote-sessions":                   "Browser credential; session issuance",
 	"GET /api/v1/browser-node/player/remote-sessions/{sessionId}/events": "Browser credential; long poll",
-	"* /mcp":  "Authenticated MCP transport; see tools below",
-	"* /node": "Browser player redirect", "* /node/": "Browser player UI", "* /": "Dashboard and phone UI",
+	"* /control/":                 "Loopback editor ingress only; library_edit and unexpired editor bearer for API requests",
+	"GET /control/api/v1/session": "Current editor identity and expiry only",
+	"* /mcp":                      "Authenticated MCP transport; see tools below",
+	"* /node":                     "Browser player redirect", "* /node/": "Browser player UI", "* /": "Dashboard and phone UI",
 }
 
 type entry struct {
@@ -131,7 +133,7 @@ func coverage(data []byte) []byte {
 	fmt.Fprintln(&out, ` 
 Member and organizer rows require operator scopes or a signed delegation within those scopes. Organizer is a minimum role. On dual-auth routes only the operator path is bound; placement credentials never authenticate MCP. Native-only requires the original operator API. Protocol-only routes keep their own authentication, including digest-limited app and browser query tokens. GET implies HEAD unless separately shown. * denotes a transport or UI mount.
 
-Additional MCP workflows: import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), node_signal (member; node_signal; optional pinned launch needs delegated launch_program), get_program_state (member; program_state), audit_events (organizer; scoped history, security_admin for direct operators).
+Additional MCP workflows: create_editor_link (editor_mint; verified requester through the configured service only), import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), node_signal (member; node_signal; optional pinned launch needs delegated launch_program), get_program_state (member; program_state), audit_events (organizer; scoped history, security_admin for direct operators).
 
 Route | Access | MCP tool | HTTP credentials and scopes | Review
 --- | --- | --- | --- | ---`)

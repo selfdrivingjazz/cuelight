@@ -20,6 +20,9 @@ export default defineConfig(({ mode }) => ({
   ...(mode === "remote" ? {
     base: "/remote/",
     build: { outDir: "dist/remote", rollupOptions: { input: "remote.html" } },
+  } : mode === "editor" ? {
+    base: "/control/",
+    build: { outDir: "dist/control", rollupOptions: { input: "editor.html" } },
   } : {}),
   plugins: [react(), {
     name: "phone-entry",

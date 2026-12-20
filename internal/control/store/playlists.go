@@ -3,11 +3,13 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
 	"time"
 
+	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/playlist"
 )
 
@@ -54,6 +56,40 @@ func (s *Store) CreatePlaylist(ctx context.Context, mutation playlist.Mutation, 
 	if mutation.ActorID == "" {
 		return playlist.Playlist{}, fmt.Errorf("%w: actor is required", playlist.ErrInvalidArgument)
 	}
+	if mutation.IdempotencyKey == "" {
+		return s.createPlaylist(ctx, mutation, input)
+	}
+	// The creator may have lost the response and the playlist may already
+	// have been renamed. Preserve the original result, not a name lookup.
+	request, err := json.Marshal(input)
+	if err != nil {
+		return playlist.Playlist{}, err
+	}
+	claim := auth.IdempotencyRecord{
+		ActorID: mutation.ActorID, Operation: "playlist.create", Key: mutation.IdempotencyKey,
+		RequestFingerprint: auth.RequestFingerprint(request),
+		ExpiresAt:          time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC),
+	}
+	var created playlist.Playlist
+	record, executed, err := s.Execute(ctx, claim, playlistTime(mutation), func(ctx context.Context) (auth.IdempotentResponse, error) {
+		created, err = s.createPlaylist(ctx, mutation, input)
+		if err != nil {
+			return auth.IdempotentResponse{}, err
+		}
+		body, err := json.Marshal(created)
+		return auth.IdempotentResponse{Status: 201, Body: body}, err
+	})
+	if err != nil || executed {
+		return created, err
+	}
+	if record.RequestFingerprint != claim.RequestFingerprint {
+		return playlist.Playlist{}, auth.ErrIdempotencyConflict
+	}
+	err = json.Unmarshal(record.ResponseBody, &created)
+	return created, err
+}
+
+func (s *Store) createPlaylist(ctx context.Context, mutation playlist.Mutation, input playlist.Input) (playlist.Playlist, error) {
 	playlistID, err := s.newUUID()
 	if err != nil {
 		return playlist.Playlist{}, err

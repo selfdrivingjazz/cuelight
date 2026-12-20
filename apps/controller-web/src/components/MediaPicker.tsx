@@ -115,7 +115,7 @@ export function MediaPicker({ open, onOpenChange, onConfirm, title = "Choose med
           autoFocus
           aria-label="Search media"
           placeholder="Search by title, artist, or tag"
-          className="h-9 min-w-0 flex-1 rounded-md border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-9 min-w-0 rounded-md border border-input bg-background px-3 text-base focus-visible:ring-2 focus-visible:ring-ring sm:flex-1 sm:text-sm"
           value={search}
           onChange={(event) => setSearch(event.currentTarget.value)}
           onKeyDown={(event) => { if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) { event.preventDefault(); if (multiple) confirm(); else if (results[0]) toggle(results[0]); } }}

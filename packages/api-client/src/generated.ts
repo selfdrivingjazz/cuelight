@@ -2234,6 +2234,8 @@ export interface components {
             prefix: string;
             scopes: string[];
             revoked: boolean;
+            /** Format: date-time */
+            expiresAt?: string;
         };
         EnrollmentTokenCreated: {
             id: components["schemas"]["Id"];

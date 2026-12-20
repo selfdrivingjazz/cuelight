@@ -28,11 +28,13 @@ var invalid = errors.New("Invalid tool arguments.")
 var uuid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var via = regexp.MustCompile(`^(oauth|eval|member-agent|service:[a-zA-Z0-9_-]{1,64})$`)
 var kioskSubject = regexp.MustCompile(`^kiosk:[a-z0-9][a-z0-9-]{0,63}$`)
-var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import", "node_signal", "program_state", "launch_program"}
+var scopes = []string{"node_read", "node_write", "assignment_read", "assignment_write", "media_read", "media_write", "release_read", "import", "node_signal", "program_state", "launch_program", "editor_mint"}
+var discordSubject = regexp.MustCompile(`^[0-9]{17,20}$`)
 
 type grant struct {
 	TokenSHA256, PublicKey, Issuer, Audience, Role string
 	Scopes                                         []string
+	EditorService                                  string   `json:"editorService,omitempty"`
 	KioskSubject                                   string   `json:"kioskSubject,omitempty"`
 	ProgramMediaID                                 string   `json:"programMediaId,omitempty"`
 	NodeIDs                                        []string `json:"nodeIds,omitempty"`
@@ -74,6 +76,10 @@ func parseGrants(raw string) ([]grant, error) {
 			return nil, bad
 		}
 		g.key = pub
+		if slices.Contains(g.Scopes, "editor_mint") != (g.EditorService != "") ||
+			g.EditorService != "" && (!strings.HasPrefix(g.EditorService, "service:") || !via.MatchString(g.EditorService)) {
+			return nil, bad
+		}
 		send := slices.Contains(g.Scopes, "node_signal")
 		program := send || slices.Contains(g.Scopes, "program_state")
 		if g.KioskSubject != "" && (!kioskSubject.MatchString(g.KioskSubject) ||
@@ -118,6 +124,10 @@ type principal struct {
 	signature                 string
 	role, origin, correlation string
 	request                   context.Context
+}
+
+func (p principal) delegated() bool {
+	return p.grant != nil || p.origin == auth.ScopeLibraryEdit
 }
 
 func (s *service) authenticate(r *http.Request) (principal, error) {
@@ -194,6 +204,9 @@ func (s *service) requester(ctx context.Context, p principal, op string, args js
 		}
 		p.role = "kiosk"
 	} else if strings.HasPrefix(c.Sub, "kiosk:") || c.Role != "member" && c.Role != "organizer" {
+		return principal{}, denied
+	}
+	if op == "create_editor_link" && (c.Via != g.EditorService || !discordSubject.MatchString(c.Sub) || c.Role == "kiosk") {
 		return principal{}, denied
 	}
 	id, err := s.store.DelegateMCP(ctx, c.Iss, c.Sub, c.Name, c.JTI, time.Unix(c.Exp, 0))

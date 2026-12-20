@@ -79,10 +79,11 @@ func (p *Problem) UnmarshalJSON(data []byte) error {
 }
 
 type AdminToken struct {
-	ID      string   `json:"id"`
-	Prefix  string   `json:"prefix"`
-	Scopes  []string `json:"scopes"`
-	Revoked bool     `json:"revoked"`
+	ID        string   `json:"id"`
+	Prefix    string   `json:"prefix"`
+	Scopes    []string `json:"scopes"`
+	Revoked   bool     `json:"revoked"`
+	ExpiresAt string   `json:"expiresAt,omitempty"`
 }
 
 type OneTimeToken struct {

@@ -46,6 +46,7 @@ func TestRouteInventory(t *testing.T) {
 		}
 		found[key] = true
 	}
+	editorSubset := false
 	fset := token.NewFileSet()
 	err := filepath.WalkDir("../..", func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
@@ -67,6 +68,12 @@ func TestRouteInventory(t *testing.T) {
 			}
 			receiver, ok := sel.X.(*ast.Ident)
 			lit, literal := call.Args[0].(*ast.BasicLit)
+			// The editor binds a closed subset of the generated operation
+			// inventory. TestEditorRouteInventory reviews every method and path.
+			if ok && pkg == "mcpapi" && receiver.Name == "editor" && filepath.Base(path) == "editor.go" && !literal && sel.Sel.Name == "HandleFunc" && !editorSubset {
+				editorSubset = true
+				return true
+			}
 			if !ok || !literal || lit.Kind != token.STRING {
 				t.Fatalf("review dynamic registration at %s", fset.Position(call.Pos()))
 			}
@@ -86,6 +93,10 @@ func TestRouteInventory(t *testing.T) {
 				return true
 			}
 			route = strings.ReplaceAll(route, "{releaseID}", "{releaseId}")
+			if pkg == "mcpapi" && receiver.Name == "editor" {
+				add(method, "/control/api/v1"+route)
+				return true
+			}
 			if pkg == "app" || strings.HasPrefix(route, "/updates/") {
 				add(method, route)
 				return true

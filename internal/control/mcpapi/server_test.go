@@ -148,6 +148,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 	bearer := randomID() + randomID()
 	g := grant{TokenSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(bearer))), PublicKey: b64(der), Issuer: "https://mount.example", Audience: "https://control.example/mcp", Role: "organizer", Scopes: scopes}
 	g.ProgramMediaID = randomID()
+	g.EditorService = "service:test"
 	g.SignalTypes = []string{"slides.next"}
 	g.NodeIDs = []string{"*"}
 	for _, mutate := range []func(*grant){
@@ -180,10 +181,12 @@ func TestDelegatedWorkflows(t *testing.T) {
 	operator.Profiles = profile.Service{Repository: store.ProfileRepository{Store: st}}
 	list := g
 	list.ProgramMediaID, list.NodeIDs, list.SignalTypes = "", nil, nil
+	list.EditorService = ""
 	list.Scopes = []string{"node_read", "assignment_write", "import", "media_write", "media_read"}
 	list.KioskSubject = "kiosk:lobby"
 	list.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("list-only")))
 	program := g
+	program.EditorService = ""
 	program.KioskSubject = list.KioskSubject
 	program.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("program")))
 	program.Scopes = []string{"node_signal", "launch_program"}

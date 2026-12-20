@@ -2,7 +2,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { components } from "@cuelight/api-client";
 import { Button, Card, CardContent, CardHeader, CardTitle, ErrorState } from "@cuelight/controller-ui";
-import { api, readApiResult, setApiToken } from "./api";
+import { api, controllerBaseUrl, libraryEditor, readApiResult, setApiToken } from "./api";
 
 type Operator = components["schemas"]["OperatorMe"];
 type AuthState = "checking" | "signedOut" | "authenticated" | "invalid";
@@ -20,7 +20,14 @@ interface AuthContextValue {
   signOut: () => Promise<void>;
 }
 const AuthContext = React.createContext<AuthContextValue | null>(null);
-const TOKEN_KEY = "cuelight.controller.operatorToken";
+const TOKEN_KEY = libraryEditor ? "cuelight.library.editorToken" : "cuelight.controller.operatorToken";
+
+export function consumeEditorLink() {
+  if (!location.hash) return;
+  const fragment = location.hash;
+  history.replaceState(null, "", location.pathname + location.search);
+  storeToken(/^#token=cuelight_editor_[a-zA-Z0-9_-]{43}$/.test(fragment) ? fragment.slice(7) : undefined);
+}
 
 function readStoredToken(): string | undefined {
   if (typeof window === "undefined") return undefined;
@@ -44,6 +51,17 @@ async function identify(token: string | undefined): Promise<Operator> {
  * browser's network. `error` explains a stored token that no longer works.
  */
 export async function resolveSession(storedToken: string | undefined): Promise<{ session?: OperatorSession; error?: string }> {
+  if (libraryEditor) {
+    if (!storedToken) return {};
+    const response = await fetch(`${controllerBaseUrl}/session`, {
+      headers: { Authorization: `Bearer ${storedToken}` }, credentials: "omit", redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) return {};
+    const { actorId, scopes, expiresAt } = await response.json();
+    if (scopes.length !== 1 || scopes[0] !== "library_edit" || !(Date.parse(expiresAt) > Date.now())) return {};
+    window.setTimeout(() => window.dispatchEvent(new Event("editor-sign-out")), Date.parse(expiresAt) - Date.now());
+    return { session: { token: storedToken, operator: { id: actorId, scopes, authMethod: "token", capabilities: {} } } };
+  }
   let error: string | undefined;
   if (storedToken) {
     try {
@@ -68,20 +86,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const adopt = React.useCallback((next: OperatorSession | undefined, failure?: string) => {
     current.current = next;
+    if (libraryEditor) setApiToken(next?.token);
     setSession(next);
     setError(failure);
     setState(next ? "authenticated" : failure ? "invalid" : "signedOut");
     storeToken(next?.token);
     // Cached reads belong to the previous identity and its scopes.
-    void queryClient.resetQueries();
+    if (libraryEditor) queryClient.clear();
+    else void queryClient.resetQueries();
   }, [queryClient]);
 
   React.useEffect(() => {
     let cancelled = false;
+    const clear = () => adopt(undefined);
+    if (libraryEditor) window.addEventListener("editor-sign-out", clear);
     void resolveSession(readStoredToken()).then(({ session: resolved, error: failure }) => {
       if (!cancelled) adopt(resolved, failure);
-    });
-    return () => { cancelled = true; };
+    }, () => { if (!cancelled) setState("invalid"); });
+    return () => { cancelled = true; window.removeEventListener("editor-sign-out", clear); };
   }, [adopt]);
 
   const signIn = React.useCallback(async (candidate: string): Promise<boolean> => {

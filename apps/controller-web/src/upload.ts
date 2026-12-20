@@ -1,9 +1,9 @@
 import type { components } from "@cuelight/api-client";
-import { api, readApiResult } from "./api";
+import { api, mutationKey, readApiResult } from "./api";
 
 /** Uploads a file through the resumable upload API and returns the completed asset. */
 export async function uploadSelectedFile(file: File): Promise<components["schemas"]["Asset"]> {
-  const created = readApiResult(await api.POST("/uploads", { params: { header: { "Idempotency-Key": crypto.randomUUID() } }, body: { name: file.name, length: file.size, mediaType: file.type || "application/octet-stream" } }));
+  const created = readApiResult(await api.POST("/uploads", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { name: file.name, length: file.size, mediaType: file.type || "application/octet-stream" } }));
   let offset = created.offset;
   const chunkSize = 1024 * 1024;
   while (offset < file.size) {
@@ -13,5 +13,5 @@ export async function uploadSelectedFile(file: File): Promise<components["schema
     const accepted = response.response?.headers.get("Upload-Offset");
     offset = accepted ? Number(accepted) : offset + chunk.size;
   }
-  return readApiResult(await api.POST("/uploads/{uploadId}/complete", { params: { path: { uploadId: created.id }, header: { "Idempotency-Key": crypto.randomUUID() } } }));
+  return readApiResult(await api.POST("/uploads/{uploadId}/complete", { params: { path: { uploadId: created.id }, header: { "Idempotency-Key": mutationKey() } } }));
 }

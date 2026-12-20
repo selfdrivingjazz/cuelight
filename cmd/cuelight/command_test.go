@@ -104,6 +104,26 @@ func TestSecretsPrintOnlyFromCreationCommands(t *testing.T) {
 	}
 }
 
+func TestEditorRevokeLeavesOtherTokensAlone(t *testing.T) {
+	var revoked []string
+	server := newAPIServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/admin-tokens" {
+			fmt.Fprint(w, `{"items":[{"id":"other","scopes":["security_admin"]},{"id":"old","scopes":["library_edit"],"revoked":true},{"id":"live","scopes":["library_edit"]}]}`)
+			return
+		}
+		revoked = append(revoked, r.Method+" "+r.URL.Path)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	if got := executeCLI(t, server, nil, "editor-links", "revoke", "--id", "other"); got.code != exitNotFound {
+		t.Fatalf("non-editor token was selectable: %+v", got)
+	}
+	got := executeCLI(t, server, nil, "--json", "editor-links", "revoke", "--all")
+	if got.code != exitOK || !strings.Contains(got.stdout, `"revoked": 1`) || fmt.Sprint(revoked) != "[POST /admin-tokens/live/revoke]" {
+		t.Fatalf("unexpected revocations: %v, %+v", revoked, got)
+	}
+}
+
 func TestAppAssetGrantCLI(t *testing.T) {
 	server := newAPIServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {

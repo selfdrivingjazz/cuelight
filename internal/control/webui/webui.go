@@ -49,6 +49,13 @@ func spaHandler(app string, files fs.FS) http.Handler {
 			return
 		}
 		name := strings.TrimPrefix(path.Clean("/"+r.URL.Path), "/")
+		if app == ControllerWeb && strings.HasPrefix(name, "control/") {
+			if strings.HasPrefix(name, "control/library/") {
+				name = "control/editor.html"
+			}
+			serveFile(w, r, files, name)
+			return
+		}
 		if app == ControllerWeb && strings.HasPrefix(name, "remote/") {
 			// Never fall back to the dashboard, including for stale phone assets.
 			w.Header().Set("Referrer-Policy", "no-referrer")

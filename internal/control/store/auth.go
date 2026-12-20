@@ -17,9 +17,9 @@ var _ auth.IdempotencyRepository = (*Store)(nil)
 
 func (s *Store) Create(ctx context.Context, record auth.TokenRecord) error {
 	_, err := s.q(ctx).ExecContext(ctx, `
-		INSERT INTO admin_tokens (id, actor_id, prefix, token_hash, scopes, revoked_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-		record.ID, record.ActorID, record.Prefix, record.Hash[:], record.Scopes, record.RevokedAt, record.CreatedAt)
+		INSERT INTO admin_tokens (id, actor_id, prefix, token_hash, scopes, revoked_at, created_at, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		record.ID, record.ActorID, record.Prefix, record.Hash[:], record.Scopes, record.RevokedAt, record.CreatedAt, record.ExpiresAt)
 	if postgresCode(err) == "23505" {
 		return auth.ErrAlreadyExists
 	}
@@ -28,7 +28,7 @@ func (s *Store) Create(ctx context.Context, record auth.TokenRecord) error {
 
 func (s *Store) FindByPrefix(ctx context.Context, prefix string) ([]auth.TokenRecord, error) {
 	rows, err := s.q(ctx).QueryContext(ctx, `
-		SELECT id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at
+		SELECT id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at, expires_at
 		FROM admin_tokens WHERE prefix = $1 ORDER BY id`, prefix)
 	if err != nil {
 		return nil, wrap("find administrator tokens", err)
@@ -39,7 +39,7 @@ func (s *Store) FindByPrefix(ctx context.Context, prefix string) ([]auth.TokenRe
 
 func (s *Store) List(ctx context.Context) ([]auth.TokenRecord, error) {
 	rows, err := s.q(ctx).QueryContext(ctx, `
-		SELECT id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at
+		SELECT id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at, expires_at
 		FROM admin_tokens ORDER BY created_at, id`)
 	if err != nil {
 		return nil, wrap("list administrator tokens", err)
@@ -49,10 +49,17 @@ func (s *Store) List(ctx context.Context) ([]auth.TokenRecord, error) {
 }
 
 func (s *Store) Revoke(ctx context.Context, id string, at time.Time) (auth.TokenRecord, error) {
+	actor, _ := auth.ActorFromContext(ctx)
 	row := s.q(ctx).QueryRowContext(ctx, `
-		UPDATE admin_tokens SET revoked_at = COALESCE(revoked_at, $2)
-		WHERE id = $1
-		RETURNING id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at`, id, at)
+		WITH revoked AS (
+		  UPDATE admin_tokens SET revoked_at = COALESCE(revoked_at, $2)
+		  WHERE id = $1 RETURNING *
+		), receipt AS (
+		  INSERT INTO audit_events(id, actor_id, action, result, correlation_id)
+		  SELECT gen_random_uuid(), NULLIF($3,'')::uuid, 'editor.revoke', jsonb_build_object('tokenId',id,'member',actor_id), gen_random_uuid()
+		  FROM revoked WHERE scopes = ARRAY['library_edit'] AND revoked_at = $2
+		)
+		SELECT id::text, actor_id::text, prefix, token_hash, array_to_json(scopes), created_at, revoked_at, expires_at FROM revoked`, id, at, actor.ID)
 	record, err := scanAdminToken(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return auth.TokenRecord{}, auth.ErrNotFound
@@ -68,7 +75,7 @@ func scanAdminToken(row rowScanner) (auth.TokenRecord, error) {
 	var record auth.TokenRecord
 	var hash []byte
 	var scopesJSON []byte
-	if err := row.Scan(&record.ID, &record.ActorID, &record.Prefix, &hash, &scopesJSON, &record.CreatedAt, &record.RevokedAt); err != nil {
+	if err := row.Scan(&record.ID, &record.ActorID, &record.Prefix, &hash, &scopesJSON, &record.CreatedAt, &record.RevokedAt, &record.ExpiresAt); err != nil {
 		return auth.TokenRecord{}, err
 	}
 	if len(hash) != sha256.Size {

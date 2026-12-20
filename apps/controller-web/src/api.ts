@@ -1,13 +1,25 @@
 import { createApiClient, type ApiClient, type components } from "@cuelight/api-client";
 
-export const controllerBaseUrl = import.meta.env.VITE_CONTROLLER_API_URL ?? (typeof window === "undefined" ? "http://localhost/api/v1" : "/api/v1");
+export const libraryEditor = import.meta.env.MODE === "editor";
+export const controllerBaseUrl = libraryEditor ? "/control/api/v1" : import.meta.env.VITE_CONTROLLER_API_URL ?? (typeof window === "undefined" ? "http://localhost/api/v1" : "/api/v1");
+
+// randomUUID is unavailable over HTTP; getRandomValues works on a LAN origin.
+export function mutationKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const controllerFetch: typeof fetch = async (input, init) => {
+  const response = await fetch(input, libraryEditor ? { ...init, credentials: "omit", redirect: "error", cache: "no-store" } : init);
+  if (libraryEditor && response.status === 401) window.dispatchEvent(new Event("editor-sign-out"));
+  return response;
+};
 let currentToken: string | undefined;
 
 export let api: ApiClient = createApiClient({ baseUrl: controllerBaseUrl });
 
 export function setApiToken(token: string | undefined): ApiClient {
   currentToken = token;
-  api = createApiClient({ baseUrl: controllerBaseUrl, token });
+  api = createApiClient({ baseUrl: controllerBaseUrl, token, fetch: controllerFetch });
   return api;
 }
 

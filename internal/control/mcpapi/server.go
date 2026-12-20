@@ -40,6 +40,9 @@ type operation struct {
 }
 
 func (o *operation) allowed(p principal) bool {
+	if o.Name == "create_editor_link" && (p.grant == nil || p.grant.EditorService == "") {
+		return false
+	}
 	if p.role == "kiosk" {
 		if p.grant == nil || p.grant.KioskSubject == "" {
 			return false
@@ -61,7 +64,7 @@ func (o *operation) allowed(p principal) bool {
 			return slices.Contains(p.actor.Scopes, auth.ScopeSecurityAdmin)
 		}
 		return slices.ContainsFunc(p.actor.Scopes, func(scope string) bool {
-			return scope != "import" && scope != "node_signal" && scope != "program_state" && scope != "launch_program"
+			return scope != "import" && scope != "node_signal" && scope != "program_state" && scope != "launch_program" && scope != "editor_mint"
 		})
 	}
 	for _, scope := range o.Scopes {
@@ -100,6 +103,9 @@ func operations(deps Services) (map[string]*operation, error) {
 		return nil, errors.New("unclassified MCP handler")
 	}
 	ops["listNodes"].Description = "List Cuelight screens by name. Follow page.nextCursor for more screens."
+	if deps.EditorOrigin != "" {
+		ops["createEditorLink"] = &operation{Name: "create_editor_link", Role: "member", Effect: "credential", Scopes: []string{"editor_mint"}, Description: "Create a 12-hour library link for the verified requester. Private delivery only.", InputSchema: json.RawMessage(`{"type":"object","properties":{"playlistId":{"type":"string","format":"uuid"}},"additionalProperties":false,"required":["playlistId"]}`)}
+	}
 	ops["nodeSignal"] = signalOperation(true)
 	ops["getProgramState"] = signalOperation(false)
 	ops["importMedia"] = &operation{Name: "import_media", Role: "member", Effect: "create", Scopes: []string{"import"}, Description: "Import a public HTTPS video (up to 900 seconds and 256 MiB) or embeddable page. Set frameOrigin to the embedding site's origin. A warning means the site blocked the import check.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"frameOrigin":{"type":"string","minLength":1,"maxLength":2048}},"additionalProperties":false,"required":["url"]}`)}
@@ -120,18 +126,27 @@ func operations(deps Services) (map[string]*operation, error) {
 }
 
 type service struct {
-	ops     map[string]*operation
-	grants  []grant
-	auth    *auth.Service
-	store   *store.Store
-	replay  *auth.IdempotencyService
-	version string
-	servers sync.Map
+	ops          map[string]*operation
+	grants       []grant
+	auth         *auth.Service
+	store        *store.Store
+	replay       *auth.IdempotencyService
+	version      string
+	servers      sync.Map
+	editorOrigin string
 }
 
 type principalKey struct{}
 
-func New(version, config string, repository *store.Store, authn *auth.Service, deps Services) (http.Handler, error) {
+type Server struct {
+	http.Handler
+	Editor http.Handler
+}
+
+func New(version, config string, repository *store.Store, authn *auth.Service, deps Services) (*Server, error) {
+	if err := validateEditorConfig(deps); err != nil {
+		return nil, err
+	}
 	grants, err := parseGrants(config)
 	if err != nil {
 		return nil, err
@@ -142,6 +157,7 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 		return nil, err
 	}
 	s := &service{grants: grants, ops: ops, store: repository, auth: authn, replay: auth.NewIdempotencyService(repository, pki.SystemClock(), 24*time.Hour), version: version}
+	s.editorOrigin = deps.EditorOrigin
 	// For a loopback TLS tunnel only the administrator-pinned audience may use
 	// its real DNS Host. All other requests retain the SDK's localhost checks.
 	opts := &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 2 << 20, PropagateRequestCancellation: true}
@@ -149,7 +165,7 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 	pinnedOpts := *opts
 	pinnedOpts.DisableLocalhostProtection = true
 	pinned := mcp.NewStreamableHTTPHandler(s.catalog, &pinnedOpts)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("Origin") != "" {
 			http.Error(w, "Origin not allowed", http.StatusForbidden)
@@ -175,7 +191,8 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 			}
 		}
 		standard.ServeHTTP(w, r)
-	}), nil
+	})
+	return &Server{Handler: handler, Editor: s.editorHandler(deps.EditorIngress)}, nil
 }
 func (s *service) catalog(r *http.Request) *mcp.Server {
 	p := r.Context().Value(principalKey{}).(principal)
@@ -236,7 +253,7 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	e := newEvent(p, op.Name, args)
 	// Mutations record success in their own DB transaction. Refusals and
 	// failures have a separate receipt, even if the request was cancelled.
-	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "nodeSignal"
+	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "nodeSignal" || id == "createEditorLink"
 	defer func() {
 		if err != nil || !ownReceipt && (!op.ReadOnlyHint || p.role == "kiosk") {
 			if failure := s.receipt(ctx, e, err); failure != nil {
@@ -255,6 +272,8 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	// grant's ceiling from catalog discovery.
 	ctx = context.WithValue(ctx, principalKey{}, p)
 	switch id {
+	case "createEditorLink":
+		return s.mintEditor(ctx, p, e)
 	case "nodeSignal", "getProgramState":
 		return s.program(ctx, p, args, e, id == "nodeSignal", raw)
 	case "auditEvents":

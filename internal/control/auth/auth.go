@@ -15,6 +15,8 @@ import (
 
 const (
 	SecretPrefix       = "cuelight_admin_"
+	EditorPrefix       = "cuelight_editor_"
+	ScopeLibraryEdit   = "library_edit"
 	ScopeSecurityAdmin = "security_admin"
 
 	secretBytes       = 32
@@ -51,6 +53,7 @@ type TokenRecord struct {
 	Scopes    []string
 	CreatedAt time.Time
 	RevokedAt *time.Time
+	ExpiresAt *time.Time
 }
 
 // TokenMetadata is safe to return from list and mutation operations.
@@ -61,6 +64,7 @@ type TokenMetadata struct {
 	Scopes    []string
 	CreatedAt time.Time
 	RevokedAt *time.Time
+	ExpiresAt *time.Time
 	Revoked   bool
 }
 
@@ -105,7 +109,19 @@ func (s *Service) Create(ctx context.Context, actorID string, scopes []string) (
 		return CreatedToken{}, err
 	}
 
-	secret, prefix, hash, err := generateSecret(s.random)
+	if slices.Contains(normalizedScopes, ScopeLibraryEdit) || slices.Contains(normalizedScopes, "editor_mint") {
+		return CreatedToken{}, ErrInvalidArgument
+	}
+	return s.create(ctx, actorID, normalizedScopes, SecretPrefix)
+}
+
+// CreateEditor is only called inside the verified mount's mint transaction.
+func (s *Service) CreateEditor(ctx context.Context, actorID string) (CreatedToken, error) {
+	return s.create(ctx, actorID, []string{ScopeLibraryEdit}, EditorPrefix)
+}
+
+func (s *Service) create(ctx context.Context, actorID string, normalizedScopes []string, kind string) (CreatedToken, error) {
+	secret, prefix, hash, err := generateSecret(s.random, kind)
 	if err != nil {
 		return CreatedToken{}, fmt.Errorf("generate administrator token: %w", err)
 	}
@@ -121,6 +137,10 @@ func (s *Service) Create(ctx context.Context, actorID string, scopes []string) (
 		Scopes:    normalizedScopes,
 		CreatedAt: s.clock.Now().UTC(),
 	}
+	if kind == EditorPrefix {
+		expiry := record.CreatedAt.Add(12 * time.Hour)
+		record.ExpiresAt = &expiry
+	}
 	if err := s.repository.Create(ctx, cloneRecord(record)); err != nil {
 		return CreatedToken{}, fmt.Errorf("create administrator token: %w", err)
 	}
@@ -130,30 +150,9 @@ func (s *Service) Create(ctx context.Context, actorID string, scopes []string) (
 // Authenticate checks every record sharing the lookup prefix. Hash comparison
 // is constant time and does not stop at the first prefix collision.
 func (s *Service) Authenticate(ctx context.Context, secret string, requiredScopes ...string) (Actor, error) {
-	prefix, hash, err := parseSecret(secret)
+	record, err := s.authenticate(ctx, secret, SecretPrefix)
 	if err != nil {
-		return Actor{}, ErrInvalidCredential
-	}
-	records, err := s.repository.FindByPrefix(ctx, prefix)
-	if err != nil {
-		if errors.Is(err, ErrNotFound) {
-			return Actor{}, ErrInvalidCredential
-		}
-		return Actor{}, fmt.Errorf("find administrator token: %w", err)
-	}
-
-	matched := -1
-	for index := range records {
-		if subtle.ConstantTimeCompare(hash[:], records[index].Hash[:]) == 1 {
-			matched = index
-		}
-	}
-	if matched < 0 {
-		return Actor{}, ErrInvalidCredential
-	}
-	record := records[matched]
-	if record.RevokedAt != nil {
-		return Actor{}, ErrTokenRevoked
+		return Actor{}, err
 	}
 	for _, required := range requiredScopes {
 		if required == "" {
@@ -164,6 +163,48 @@ func (s *Service) Authenticate(ctx context.Context, secret string, requiredScope
 		}
 	}
 	return Actor{ID: record.ActorID, TokenID: record.ID, Scopes: slices.Clone(record.Scopes)}, nil
+}
+
+// AuthenticateEditor never accepts an operator secret, and vice versa.
+func (s *Service) AuthenticateEditor(ctx context.Context, secret string) (TokenMetadata, error) {
+	record, err := s.authenticate(ctx, secret, EditorPrefix)
+	if err != nil {
+		return TokenMetadata{}, err
+	}
+	if len(record.Scopes) != 1 || record.Scopes[0] != ScopeLibraryEdit || record.ExpiresAt == nil ||
+		record.ExpiresAt.After(record.CreatedAt.Add(12*time.Hour)) {
+		return TokenMetadata{}, ErrInvalidCredential
+	}
+	return metadata(record), nil
+}
+
+func (s *Service) authenticate(ctx context.Context, secret, kind string) (TokenRecord, error) {
+	prefix, hash, err := parseSecret(secret, kind)
+	if err != nil {
+		return TokenRecord{}, ErrInvalidCredential
+	}
+	records, err := s.repository.FindByPrefix(ctx, prefix)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return TokenRecord{}, ErrInvalidCredential
+		}
+		return TokenRecord{}, fmt.Errorf("find administrator token: %w", err)
+	}
+
+	matched := -1
+	for index := range records {
+		if subtle.ConstantTimeCompare(hash[:], records[index].Hash[:]) == 1 {
+			matched = index
+		}
+	}
+	if matched < 0 {
+		return TokenRecord{}, ErrInvalidCredential
+	}
+	record := records[matched]
+	if record.RevokedAt != nil || record.ExpiresAt != nil && !s.clock.Now().Before(*record.ExpiresAt) {
+		return TokenRecord{}, ErrTokenRevoked
+	}
+	return record, nil
 }
 
 // List returns safe metadata and requires a security_admin actor in ctx.
@@ -229,21 +270,21 @@ func RequireScope(ctx context.Context, scope string) (Actor, error) {
 	return actor, nil
 }
 
-func generateSecret(random RandomSource) (string, string, [sha256.Size]byte, error) {
+func generateSecret(random RandomSource, kind string) (string, string, [sha256.Size]byte, error) {
 	var raw [secretBytes]byte
 	if _, err := io.ReadFull(random, raw[:]); err != nil {
 		return "", "", [sha256.Size]byte{}, err
 	}
 	encoded := base64.RawURLEncoding.EncodeToString(raw[:])
-	secret := SecretPrefix + encoded
-	return secret, SecretPrefix + encoded[:lookupPrefixSize], sha256.Sum256([]byte(secret)), nil
+	secret := kind + encoded
+	return secret, kind + encoded[:lookupPrefixSize], sha256.Sum256([]byte(secret)), nil
 }
 
-func parseSecret(secret string) (string, [sha256.Size]byte, error) {
-	if !strings.HasPrefix(secret, SecretPrefix) {
+func parseSecret(secret, kind string) (string, [sha256.Size]byte, error) {
+	if !strings.HasPrefix(secret, kind) {
 		return "", [sha256.Size]byte{}, ErrInvalidCredential
 	}
-	encoded := strings.TrimPrefix(secret, SecretPrefix)
+	encoded := strings.TrimPrefix(secret, kind)
 	if len(encoded) != encodedSecretSize {
 		return "", [sha256.Size]byte{}, ErrInvalidCredential
 	}
@@ -251,7 +292,7 @@ func parseSecret(secret string) (string, [sha256.Size]byte, error) {
 	if err != nil || len(decoded) != secretBytes {
 		return "", [sha256.Size]byte{}, ErrInvalidCredential
 	}
-	return SecretPrefix + encoded[:lookupPrefixSize], sha256.Sum256([]byte(secret)), nil
+	return kind + encoded[:lookupPrefixSize], sha256.Sum256([]byte(secret)), nil
 }
 
 func randomUUID(random RandomSource) (string, error) {
@@ -292,12 +333,17 @@ func metadata(record TokenRecord) TokenMetadata {
 		Scopes:    slices.Clone(record.Scopes),
 		CreatedAt: record.CreatedAt,
 		RevokedAt: revokedAt,
+		ExpiresAt: record.ExpiresAt,
 		Revoked:   revokedAt != nil,
 	}
 }
 
 func cloneRecord(record TokenRecord) TokenRecord {
 	record.Scopes = slices.Clone(record.Scopes)
+	if record.ExpiresAt != nil {
+		value := *record.ExpiresAt
+		record.ExpiresAt = &value
+	}
 	if record.RevokedAt != nil {
 		value := *record.RevokedAt
 		record.RevokedAt = &value

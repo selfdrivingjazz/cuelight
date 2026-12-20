@@ -121,6 +121,8 @@ func dispatch(ctx context.Context, remaining []string, options globalOptions, st
 		return runLogin(remaining[1:], options, streams)
 	case "config":
 		return runConfig(remaining[1:], options, streams)
+	case "editor-links":
+		return runEditorLinks(ctx, remaining[1:], options, streams)
 	case "token":
 		return runToken(ctx, remaining[1:], options, streams)
 	case "app-assets":
@@ -262,6 +264,58 @@ func runConfig(args []string, options globalOptions, streams commandIO) int {
 		if result.CAPath != "" {
 			fmt.Fprintf(streams.stdout, "CA: %s\n", result.CAPath)
 		}
+	}
+	return exitOK
+}
+
+func runEditorLinks(ctx context.Context, args []string, options globalOptions, streams commandIO) int {
+	const usage = "usage: cuelight editor-links revoke (--id TOKEN_ID | --all)"
+	if len(args) == 0 || args[0] != "revoke" {
+		return usageError(streams.stderr, usage)
+	}
+	flags := commandFlags("editor-links revoke")
+	all := flags.Bool("all", false, "revoke all editor links")
+	id := flags.String("id", "", "editor token ID")
+	if code := parseCommand(flags, args[1:], streams); code != exitOK {
+		return code
+	}
+	if flags.NArg() != 0 || *all == (*id != "") {
+		return usageError(streams.stderr, usage)
+	}
+	api, code := configuredClient(options, streams)
+	if code != exitOK {
+		return code
+	}
+	items, err := api.ListTokens(ctx)
+	if err != nil {
+		return renderAPIError(streams, options.json, err)
+	}
+	count := 0
+	found := false
+	for _, item := range items {
+		if len(item.Scopes) != 1 || item.Scopes[0] != "library_edit" || !*all && item.ID != *id {
+			continue
+		}
+		found = true
+		if item.Revoked {
+			continue
+		}
+		key, err := mutationKey("")
+		if err != nil {
+			return renderFailure(streams, options.json, exitIO, err)
+		}
+		if err := api.RevokeToken(ctx, item.ID, key); err != nil {
+			return renderAPIError(streams, options.json, err)
+		}
+		count++
+	}
+	if !*all && !found {
+		return renderFailure(streams, options.json, exitNotFound, errors.New("editor link not found"))
+	}
+	if options.json {
+		writeJSON(streams.stdout, map[string]int{"revoked": count})
+	} else {
+		fmt.Fprintf(streams.stdout, "Revoked editor links: %d\n", count)
 	}
 	return exitOK
 }
@@ -1623,6 +1677,7 @@ var commandUsage = map[string][]string{
 	"login":            {"cuelight login --server URL [--token TOKEN] [--ca PATH]"},
 	"config":           {"cuelight config [show]"},
 	"token":            {"cuelight token list", "cuelight token revoke [--idempotency-key KEY] TOKEN_ID"},
+	"editor-links":     {"cuelight editor-links revoke (--id TOKEN_ID | --all)"},
 	"app-assets":       {"cuelight app-assets grant --app-media-id ID --app-origin ORIGIN --deployment-id ID --media-ids ID,ID", "cuelight app-assets list", "cuelight app-assets revoke GRANT_ID"},
 	"enrollment-token": {"cuelight enrollment-token create [--idempotency-key KEY]"},
 	"recovery-token":   {"cuelight recovery-token create [--idempotency-key KEY] NODE_ID"},

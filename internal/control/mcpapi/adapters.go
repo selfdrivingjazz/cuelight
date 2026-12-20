@@ -25,12 +25,13 @@ import (
 // loopback HTTP client or an operator token. Project sensitive results before
 // encoding: raw envelopes, settings, diagnostic payloads and QR images stay out.
 type Services struct {
-	Operator    operatorapi.Dependencies
-	Media       media.OperatorDependencies
-	Usage       *usage.Service
-	Screenshots *preview.Service
-	store       *store.Store
-	Software    *software.Service
+	EditorOrigin, EditorIngress string
+	Operator                    operatorapi.Dependencies
+	Media                       media.OperatorDependencies
+	Usage                       *usage.Service
+	Screenshots                 *preview.Service
+	store                       *store.Store
+	Software                    *software.Service
 }
 
 type fields = map[string]any

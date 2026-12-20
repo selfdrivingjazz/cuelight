@@ -23,7 +23,7 @@ import {
   type NavigationLink,
   type PixelDimensions,
 } from "@cuelight/controller-ui";
-import { api, ApiRequestError, controllerBaseUrl, getApiToken, hasCapability, readApiResult } from "./api";
+import { api, ApiRequestError, controllerBaseUrl, controllerFetch, getApiToken, hasCapability, libraryEditor, mutationKey, readApiResult } from "./api";
 import { useAuth } from "./auth";
 import { MediaDropzone } from "./components/MediaDropzone";
 import { NodeAssignmentComposer } from "./assignment";
@@ -107,7 +107,7 @@ function useOriginalMedia(media: Media, artifact: MediaArtifact, enabled: boolea
       const headers = new Headers({ Accept: artifact.mediaType });
       const token = getApiToken();
       if (token) headers.set("Authorization", `Bearer ${token}`);
-      const response = await fetch(`${controllerBaseUrl.replace(/\/$/, "")}/media/${encodeURIComponent(media.id)}/content`, { headers, credentials: "omit", signal });
+      const response = await controllerFetch(`${controllerBaseUrl.replace(/\/$/, "")}/media/${encodeURIComponent(media.id)}/content`, { headers, credentials: "omit", signal });
       if (!response.ok) throw new ApiRequestError(response.status, "The original could not be fetched.");
       const blob = await response.blob();
       return URL.createObjectURL(blob.type === artifact.mediaType ? blob : blob.slice(0, blob.size, artifact.mediaType));
@@ -197,7 +197,7 @@ function MediaLibraryCard({ media }: { media: Media }) {
     artist={media.kind === "web" ? webHost(media.url) : media.artist}
     preview={<MediaThumbnail media={media} />}
     metadata={media.kind === "web"
-      ? <span className="inline-flex items-center gap-1.5">{media.faviconUrl && <img src={media.faviconUrl} alt="" className="h-3.5 w-3.5 rounded-sm" loading="lazy" referrerPolicy="no-referrer" />}{mediaKindLabel(media)}</span>
+      ? <span className="inline-flex items-center gap-1.5">{!libraryEditor && media.faviconUrl && <img src={media.faviconUrl} alt="" className="h-3.5 w-3.5 rounded-sm" loading="lazy" referrerPolicy="no-referrer" />}{mediaKindLabel(media)}</span>
       : <><span>{mediaKindLabel(media)}</span>{media.artifact && <span>{formatBytes(media.artifact.size)}</span>}</>}
     status={media.artifact?.state && media.artifact.state !== "ready" ? media.artifact.state : undefined}
     titleHref={`/library/media/${media.id}`}
@@ -221,7 +221,7 @@ function AddWebPageForm({ onAdded }: { onAdded: (media: Media) => void }) {
     mutationFn: async () => {
       const value = url.trim();
       if (!/^https?:\/\//i.test(value)) throw new Error("Enter a web page URL starting with http:// or https://.");
-      return readApiResult(await api.POST("/media", { params: { header: { "Idempotency-Key": crypto.randomUUID() } }, body: { kind: "web", url: value, title: title.trim() || undefined, appAccess } }));
+      return readApiResult(await api.POST("/media", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { kind: "web", url: value, title: title.trim() || undefined, appAccess } }));
     },
     onSuccess: onAdded,
   });
@@ -229,7 +229,7 @@ function AddWebPageForm({ onAdded }: { onAdded: (media: Media) => void }) {
     <label className="block text-sm font-medium">Page URL<input className={fieldClass} type="url" inputMode="url" required placeholder="https://example.com" value={url} onChange={(event) => setUrl(event.currentTarget.value)} /></label>
     <label className="block text-sm font-medium">Title <span className="font-normal text-muted-foreground">(optional)</span><input className={fieldClass} value={title} maxLength={300} placeholder="Uses the page title" onChange={(event) => setTitle(event.currentTarget.value)} /></label>
     <Button type="submit" disabled={mutation.isPending || !url.trim()}>{mutation.isPending ? "Adding…" : "Add web page"}</Button>
-    <div className="sm:col-span-3"><AppAccessToggle checked={appAccess} disabled={mutation.isPending} onChange={setAppAccess} /></div>
+    {!libraryEditor && <div className="sm:col-span-3"><AppAccessToggle checked={appAccess} disabled={mutation.isPending} onChange={setAppAccess} /></div>}
     {mutation.error instanceof Error && <p role="alert" className="text-sm text-destructive sm:col-span-3">{mutation.error.message}</p>}
   </form>;
 }
@@ -249,9 +249,9 @@ export function MediaLibraryPage() {
     queryFn: () => listMedia(search),
     placeholderData: keepPreviousData,
     // Web pages still being captured poll until their thumbnail lands.
-    refetchInterval: (current) => current.state.data?.items.some((item) => item.kind === "web" && !item.thumbnail && !item.thumbnailError) ? 3000 : false,
+    refetchInterval: (current) => !libraryEditor && current.state.data?.items.some((item) => item.kind === "web" && !item.thumbnail && !item.thumbnailError) ? 3000 : false,
   });
-  const canAdd = Boolean(auth.operator && hasCapability(auth.operator, "media_write", "media_write"));
+  const canAdd = Boolean(auth.operator && (libraryEditor || hasCapability(auth.operator, "media_write", "media_write")));
   const adding = search.add;
   const setAdding = (add: MediaLibrarySearch["add"]) => void navigate({ to: "/library/media", search: { ...search, add } });
 
@@ -378,7 +378,7 @@ function MediaEditor({ media, etag }: { media: Media; etag: string }) {
   const mutation = useMutation({
     mutationFn: async (body: MediaPatch) => {
       const result = await api.PATCH("/media/{mediaId}", {
-        params: { path: { mediaId: media.id }, header: { "If-Match": etag, "Idempotency-Key": crypto.randomUUID() } },
+        params: { path: { mediaId: media.id }, header: { "If-Match": etag, "Idempotency-Key": mutationKey() } },
         body,
       });
       const updated = readApiResult(result);
@@ -517,7 +517,7 @@ export function MediaDetailPage() {
   const mediaQuery = useQuery({
     queryKey: ["controller", "media-detail", mediaId],
     queryFn: () => getMedia(mediaId),
-    refetchInterval: (current) => { const media = current.state.data?.media; return media?.kind === "web" && !media.thumbnail && !media.thumbnailError ? 3000 : false; },
+    refetchInterval: (current) => { const media = current.state.data?.media; return !libraryEditor && media?.kind === "web" && !media.thumbnail && !media.thumbnailError ? 3000 : false; },
   });
   if (mediaQuery.isPending) return <PageFrame><Skeleton className="h-8 w-48" /><Skeleton className="aspect-video w-full" /></PageFrame>;
   if (mediaQuery.isError) return <PageFrame><QueryError error={mediaQuery.error} retry={() => void mediaQuery.refetch()} /></PageFrame>;
@@ -542,7 +542,7 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const toast = useToast();
-  const canWrite = Boolean(auth.operator && hasCapability(auth.operator, "media_write", "media_write"));
+  const canWrite = Boolean(auth.operator && (libraryEditor ? !media.appAccess : hasCapability(auth.operator, "media_write", "media_write")));
   const canAssign = Boolean(auth.operator && hasCapability(auth.operator, "assignment_write", "assignment_write"));
   const [title, setTitle] = React.useState(media.title);
   const [appAccess, setAppAccess] = React.useState(media.appAccess);
@@ -558,7 +558,7 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
   });
   const rename = useMutation({
     mutationFn: async () => {
-      const result = await api.PATCH("/media/{mediaId}", { params: { path: { mediaId: media.id }, header: { "If-Match": etag, "Idempotency-Key": crypto.randomUUID() } }, body: { title: title.trim(), appAccess } });
+      const result = await api.PATCH("/media/{mediaId}", { params: { path: { mediaId: media.id }, header: { "If-Match": etag, "Idempotency-Key": mutationKey() } }, body: { title: title.trim(), appAccess: libraryEditor ? undefined : appAccess } });
       return { media: readApiResult(result), etag: result.response.headers.get("ETag") ?? undefined };
     },
     onSuccess: (updated) => { store(updated.media, updated.etag); toast.success("Changes saved."); },
@@ -579,13 +579,13 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
   return <PageFrame>
     <PageHeader title={media.title} description={media.url} meta={<p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">{media.appAccess && <StatusBadge tone="info">Cuelight app</StatusBadge>}<span>{mediaKindLabel(media)} · Added {new Date(media.createdAt).toLocaleDateString(undefined, { dateStyle: "medium" })}</span></p>}>
       {media.url && <Button type="button" variant="secondary" onClick={() => window.open(media.url, "_blank", "noopener,noreferrer")}>Open page</Button>}
-      {canWrite && <Button type="button" variant="secondary" disabled={refresh.isPending} onClick={() => refresh.mutate()}>{refresh.isPending ? "Capturing…" : "Recapture"}</Button>}
+      {canWrite && !libraryEditor && <Button type="button" variant="secondary" disabled={refresh.isPending} onClick={() => refresh.mutate()}>{refresh.isPending ? "Capturing…" : "Recapture"}</Button>}
     </PageHeader>
     <MediaThumbnail media={media} label={`${media.title} page capture`} className="max-h-[70vh]" />
     <p className="text-xs text-muted-foreground">
       {media.thumbnail
         ? <>Captured {media.thumbnail.capturedAt ? relativeTime(media.thumbnail.capturedAt) : ""} {media.thumbnail.source === "node" ? "from a screen playing this page" : "by the controller at 1920×1080"}.</>
-        : media.thumbnailError ? <>Last capture failed: {media.thumbnailError}</> : "Capturing the page…"}
+        : libraryEditor ? null : media.thumbnailError ? <>Last capture failed: {media.thumbnailError}</> : "Capturing the page…"}
     </p>
     <div className="grid items-start gap-4 lg:grid-cols-2">
       {canAssign && <NodeAssignmentComposer title="Show on a screen" fixedMedia={media} />}
@@ -598,10 +598,10 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
           </dl>
           {canWrite && <form className="space-y-2" onSubmit={(event) => { event.preventDefault(); rename.mutate(); }}>
             <label className="block text-sm font-medium">Title<input className={fieldClass} value={title} maxLength={300} required onChange={(event) => setTitle(event.currentTarget.value)} /></label>
-            <AppAccessToggle checked={appAccess} disabled={rename.isPending} onChange={setAppAccess} />
+            {!libraryEditor && <AppAccessToggle checked={appAccess} disabled={rename.isPending} onChange={setAppAccess} />}
             <div className="flex flex-wrap gap-2">
               <Button type="submit" variant="secondary" disabled={rename.isPending || !title.trim() || (title.trim() === media.title && appAccess === media.appAccess)}>{rename.isPending ? "Saving…" : "Save changes"}</Button>
-              <Button type="button" variant="ghost" disabled={remove.isPending} onClick={() => { if (window.confirm("Remove this web page from the library? Screens already showing it keep playing.")) remove.mutate(); }}>Remove from library</Button>
+              {(!libraryEditor || auth.operator?.id === media.createdBy) && <Button type="button" variant="ghost" disabled={remove.isPending} onClick={() => { if (window.confirm("Remove this web page from the library? Screens already showing it keep playing.")) remove.mutate(); }}>Remove from library</Button>}
             </div>
           </form>}
           {error instanceof Error && <p role="alert" className="text-sm text-destructive">{error.message}</p>}
@@ -613,11 +613,11 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
 
 function FileMediaDetail({ media, artifact, playback, etag }: { media: Media; artifact: MediaArtifact; playback: MediaPlayback; etag: string }) {
   const auth = useAuth();
-  const usageQuery = useQuery({ queryKey: ["controller", "media-usage", media.id], queryFn: () => getMediaUsage(media.id) });
+  const usageQuery = useQuery({ queryKey: ["controller", "media-usage", media.id], queryFn: () => getMediaUsage(media.id), enabled: !libraryEditor });
   const [measured, setMeasured] = React.useState<PixelDimensions>();
   const [assigning, setAssigning] = React.useState(false);
   const [addingToPlaylist, setAddingToPlaylist] = React.useState(false);
-  const canEdit = Boolean(auth.operator && hasCapability(auth.operator, "media_write", "media_write"));
+  const canEdit = Boolean(auth.operator && (libraryEditor || hasCapability(auth.operator, "media_write", "media_write")));
   const kind = previewKind(artifact.mediaType);
   const dimensions = measured;
   const format = artifact.mediaType.split("/")[1]?.toUpperCase() ?? artifact.mediaType;
@@ -629,7 +629,7 @@ function FileMediaDetail({ media, artifact, playback, etag }: { media: Media; ar
       meta={<p className="text-sm text-muted-foreground">{summary.join(" · ")}</p>}
     >
       {canEdit && <Button type="button" variant="secondary" aria-expanded={addingToPlaylist} aria-controls="media-playlist-picker" onClick={() => { setAddingToPlaylist((value) => !value); setAssigning(false); }}>{addingToPlaylist ? "Close playlist picker" : "Add to playlist"}</Button>}
-      <Button type="button" variant={assigning ? "secondary" : "primary"} aria-expanded={assigning} aria-controls="media-assignment" onClick={() => { setAssigning((value) => !value); setAddingToPlaylist(false); }}>{assigning ? "Close assignment" : "Assign to display"}</Button>
+      {!libraryEditor && <Button type="button" variant={assigning ? "secondary" : "primary"} aria-expanded={assigning} aria-controls="media-assignment" onClick={() => { setAssigning((value) => !value); setAddingToPlaylist(false); }}>{assigning ? "Close assignment" : "Assign to display"}</Button>}
     </PageHeader>
     {addingToPlaylist && <div id="media-playlist-picker"><MediaPlaylistAdder media={media} /></div>}
     {assigning && <div id="media-assignment"><NodeAssignmentComposer fixedMedia={media} title="Assign media" /></div>}
@@ -648,7 +648,7 @@ function FileMediaDetail({ media, artifact, playback, etag }: { media: Media; ar
         </Card>}
       </div>
       <aside className="min-w-0 space-y-4 lg:sticky lg:top-6" aria-label="Media context">
-        <UsageSummary usage={usageQuery.data} pending={usageQuery.isPending} error={usageQuery.error ?? undefined} retry={() => void usageQuery.refetch()} />
+        {!libraryEditor && <UsageSummary usage={usageQuery.data} pending={usageQuery.isPending} error={usageQuery.error ?? undefined} retry={() => void usageQuery.refetch()} />}
         <TechnicalDetails items={[
           { label: "MIME type", value: artifact.mediaType },
           { label: "Size", value: `${formatBytes(artifact.size)} (${artifact.size.toLocaleString()} bytes)` },

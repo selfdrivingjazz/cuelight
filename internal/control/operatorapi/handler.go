@@ -318,14 +318,15 @@ func (h *Handler) listAdminTokens(w http.ResponseWriter, r *http.Request) {
 	// TokenMetadata contains no secret by construction. Keep the response shape
 	// explicit to prevent a future persistence field from crossing this boundary.
 	type item struct {
-		ID      string   `json:"id"`
-		Prefix  string   `json:"prefix"`
-		Scopes  []string `json:"scopes"`
-		Revoked bool     `json:"revoked"`
+		ID        string     `json:"id"`
+		Prefix    string     `json:"prefix"`
+		Scopes    []string   `json:"scopes"`
+		Revoked   bool       `json:"revoked"`
+		ExpiresAt *time.Time `json:"expiresAt,omitempty"`
 	}
 	out := make([]item, len(items))
 	for i, v := range items {
-		out[i] = item{v.ID, v.Prefix, append([]string(nil), v.Scopes...), v.Revoked}
+		out[i] = item{v.ID, v.Prefix, append([]string(nil), v.Scopes...), v.Revoked, v.ExpiresAt}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }
@@ -996,7 +997,7 @@ func statusFor(err error) int {
 		errors.Is(err, compositions.ErrInvalid), errors.Is(err, compositions.ErrMediaUnavailable),
 		errors.Is(err, placement.ErrInvalid), errors.Is(err, placement.ErrRejected):
 		return http.StatusBadRequest
-	case errors.Is(err, assignment.ErrIdempotencyConflict), errors.Is(err, release.ErrIdempotencyConflict), errors.Is(err, pki.ErrIdempotencyConflict), errors.Is(err, profile.ErrNameConflict):
+	case errors.Is(err, auth.ErrIdempotencyConflict), errors.Is(err, assignment.ErrIdempotencyConflict), errors.Is(err, release.ErrIdempotencyConflict), errors.Is(err, pki.ErrIdempotencyConflict), errors.Is(err, profile.ErrNameConflict):
 		return http.StatusConflict
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return 499

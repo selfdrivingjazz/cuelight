@@ -129,7 +129,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 	case "updateMedia", "deleteMedia":
 		var app bool
 		err = tx.QueryRowContext(ctx, `SELECT created_by::text,version,app_access,to_jsonb(m) FROM media m WHERE id=$1 FOR UPDATE`, e.Resource).Scan(&owner, &e.Previous, &app, &e.revision)
-		if err == nil && p.grant != nil && app {
+		if err == nil && p.delegated() && app {
 			return denied
 		}
 		if err == nil && id == "deleteMedia" {
@@ -273,7 +273,7 @@ func (e *event) before(ctx context.Context, tx *sql.Tx, p principal, id string, 
 	if restricted && e.Destructive && owner != "" && owner != p.actor.ID {
 		return denied
 	}
-	if e.Destructive && p.grant != nil {
+	if e.Destructive && p.delegated() {
 		if _, err := tx.ExecContext(ctx, `SELECT id FROM actors WHERE id=$1 FOR NO KEY UPDATE`, p.actor.ID); err != nil {
 			return err
 		}
@@ -296,7 +296,7 @@ func (e *event) after(ctx context.Context, tx *sql.Tx, id string, result json.Ra
 	if err := json.Unmarshal(result, &out); err != nil {
 		return err
 	}
-	if id == "createMedia" && p.grant != nil && out.AppAccess {
+	if id == "createMedia" && p.delegated() && out.AppAccess {
 		return denied
 	}
 	if out.ID != "" {

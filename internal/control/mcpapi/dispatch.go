@@ -105,7 +105,7 @@ func (s *service) run(ctx context.Context, p principal, id string, op *operation
 	if op.ReadOnlyHint {
 		return op.execute(r)
 	}
-	if p.grant != nil {
+	if p.delegated() {
 		if body["appAccess"] == true || id == "updateMedia" && body["appAccess"] != nil {
 			return nil, denied
 		}

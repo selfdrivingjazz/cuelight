@@ -2,7 +2,7 @@ import * as React from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { components } from "@cuelight/api-client";
 import { PreviewSurface } from "@cuelight/controller-ui";
-import { ApiRequestError, controllerBaseUrl, getApiToken, hasCapability } from "./api";
+import { ApiRequestError, controllerBaseUrl, controllerFetch, getApiToken, hasCapability, libraryEditor } from "./api";
 import { useAuth } from "./auth";
 
 type Media = components["schemas"]["Media"];
@@ -43,7 +43,7 @@ async function fetchThumbnailObjectUrl(media: Media, signal: AbortSignal): Promi
 async function capturePoster(media: Media, queryClient: QueryClient, signal: AbortSignal): Promise<null> {
   const artifact = media.artifact!;
   const kind = previewKind(artifact.mediaType);
-  const response = await fetch(mediaUrl(media, "content"), { headers: authHeaders(artifact.mediaType), credentials: "omit", signal });
+  const response = await controllerFetch(mediaUrl(media, "content"), { headers: authHeaders(artifact.mediaType), credentials: "omit", signal });
   if (!response.ok) throw new ApiRequestError(response.status, "The original could not be fetched to build a thumbnail.");
   const source = URL.createObjectURL(await response.blob());
   try {
@@ -80,7 +80,7 @@ async function capturePoster(media: Media, queryClient: QueryClient, signal: Abo
     canvas.height = Math.max(1, Math.round(height * scale));
     canvas.getContext("2d")?.drawImage(element, 0, 0, canvas.width, canvas.height);
     const poster = await new Promise<Blob>((resolve, reject) => canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("The poster could not be encoded.")), "image/jpeg", 0.85));
-    const upload = await fetch(mediaUrl(media, "thumbnail"), { method: "PUT", headers: (() => { const headers = authHeaders(); headers.set("Content-Type", "image/jpeg"); return headers; })(), body: poster, credentials: "omit", signal });
+    const upload = await controllerFetch(mediaUrl(media, "thumbnail"), { method: "PUT", headers: (() => { const headers = authHeaders(); headers.set("Content-Type", "image/jpeg"); return headers; })(), body: poster, credentials: "omit", signal });
     if (!upload.ok) throw new ApiRequestError(upload.status, "The captured thumbnail could not be saved.");
     await queryClient.invalidateQueries({ queryKey: ["controller", "media"] });
     await queryClient.invalidateQueries({ queryKey: ["controller", "media-detail", media.id] });
@@ -124,7 +124,7 @@ export function useMediaThumbnail(media?: Media): MediaThumbnailState {
   });
   if (!media || (media.kind !== "web" && !fileKind)) return { status: "empty" };
   if (digest) return thumbnail.data ? { status: "ready", url: thumbnail.data } : { status: thumbnail.isError ? "error" : "loading" };
-  if (media.kind === "web") return { status: media.thumbnailError ? "empty" : "loading" };
+  if (media.kind === "web") return { status: libraryEditor || media.thumbnailError ? "empty" : "loading" };
   if (!canCapture || capture.isError) return { status: "empty" };
   return { status: "loading" };
 }

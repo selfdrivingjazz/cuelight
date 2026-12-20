@@ -205,7 +205,7 @@ func TestListRequiresActorScopeAndReturnsOnlyMetadata(t *testing.T) {
 }
 
 func tokenRecord(id, actorID, secret string, scopes ...string) TokenRecord {
-	prefix, hash, err := parseSecret(secret)
+	prefix, hash, err := parseSecret(secret, SecretPrefix)
 	if err != nil {
 		panic(err)
 	}

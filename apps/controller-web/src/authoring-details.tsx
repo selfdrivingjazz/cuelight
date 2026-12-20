@@ -20,7 +20,7 @@ import {
   TechnicalDetails,
   useToast,
 } from "@cuelight/controller-ui";
-import { ApiRequestError, api, readApiResult } from "./api";
+import { ApiRequestError, api, libraryEditor, readApiResult } from "./api";
 import { AuthoringMediaPreview } from "./components/AuthoringMediaPreview";
 import { MediaPicker } from "./components/MediaPicker";
 import { DragHandleIcon, SortableList } from "./components/SortableList";
@@ -68,7 +68,7 @@ export function AuthoringQueryProvider({ seam, children }: { seam: AuthoringQuer
 /** Stable links shared by authoring cards and by callers composing these pages. */
 export const authoringLinks = {
   asset: (id: string): LinkIntent => ({ href: `/library/assets/${encodeURIComponent(id)}`, label: "View asset" }),
-  playlist: (id: string): LinkIntent => ({ href: `/library/playlists/${encodeURIComponent(id)}`, label: "View playlist" }),
+  playlist: (id: string): LinkIntent => ({ href: `${libraryEditor ? "/control" : ""}/library/playlists/${encodeURIComponent(id)}`, label: "View playlist" }),
   release: (id: string): LinkIntent => ({ href: `/releases/${encodeURIComponent(id)}`, label: "View release" }),
 };
 
@@ -192,7 +192,7 @@ export function PlaylistAuthoringListPage() {
   const resolved = new Map((mediaQuery.data?.items ?? []).flatMap((media) => media.assetId ? [[media.assetId, media] as const] : []));
 
   return <QueryBoundary query={query}>
-    <PageFrame title="Playlists" description="Ordered media ready to assign to a screen.">
+    <PageFrame title="Playlists">
       {playlists.length
         ? <PreviewMosaic label="Playlists" columns={3}>
             {playlists.map((playlist) => {
@@ -254,7 +254,7 @@ export function PlaylistInspector({ playlist, visuals, visualState, mutating = f
       description={`Select one or more items. Ctrl+Enter adds the selection. ${webPlaylistHint}`}
       excludeAssetIds={playlist.items.flatMap((item) => item.assetId ? [item.assetId] : [])}
       kinds={["image", "video", "web"]}
-      filter={(media) => !webMediaIds.has(media.id)}
+      filter={(media) => !webMediaIds.has(media.id) && (!libraryEditor || !media.appAccess)}
       onConfirm={(media) => onAdd(media, newDuration)}
       footerStart={<label className="inline-flex items-center gap-2 text-foreground">Seconds each<input aria-label="Duration for added media (seconds)" className="h-8 w-20 rounded-md border border-border bg-background px-2" type="number" min={1} max={86400} value={newDuration} onChange={(event) => setNewDuration(Math.min(86400, Math.max(1, Number(event.currentTarget.value) || 1)))} /></label>}
     />}
@@ -275,7 +275,15 @@ export function PlaylistInspector({ playlist, visuals, visualState, mutating = f
             {onReorder ? <button {...handleProps} className="inline-flex h-9 w-9 cursor-grab touch-none items-center justify-center self-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:cursor-grabbing disabled:cursor-not-allowed disabled:opacity-40 aria-pressed:bg-primary aria-pressed:text-primary-foreground"><DragHandleIcon /></button> : <span />}
             <span className="hidden text-sm font-semibold tabular-nums text-muted-foreground sm:inline" aria-label={`Position ${index + 1}`}>{index + 1}</span>
             <div><PlaylistItemPreview item={item} media={media} compact /></div>
-            <div className="min-w-0"><h3 className="truncate font-medium">{name}</h3>{item.subtitle && <p className="truncate text-sm text-muted-foreground">{item.subtitle}</p>}<label className="mt-1 inline-flex items-center gap-2 text-xs text-muted-foreground">Duration<input key={`${item.id}:${item.durationSeconds}`} aria-label={`Duration for ${name}`} className="h-8 w-20 rounded-md border border-border bg-background px-2 text-foreground" type="number" min={1} max={86400} defaultValue={item.durationSeconds} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} onBlur={(event) => { const value = Math.min(86400, Math.max(1, Number(event.currentTarget.value) || 1)); if (value !== item.durationSeconds) onDurationChange?.(item.id, value); }} disabled={mutating || !onDurationChange} /><span>seconds</span></label></div>
+            <div className="min-w-0">
+              <h3 className="truncate font-medium">{name}</h3>
+              {item.subtitle && <p className="truncate text-sm text-muted-foreground">{item.subtitle}</p>}
+              <label className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                <span className="sr-only sm:not-sr-only">Duration</span>
+                <input key={`${item.id}:${item.durationSeconds}`} aria-label={`Duration for ${name}`} className="h-9 w-20 max-w-full rounded-md border border-border bg-background px-2 text-base text-foreground sm:h-8 sm:text-xs" type="number" min={1} max={86400} defaultValue={item.durationSeconds} onKeyDown={(event) => { if (event.key === "Enter") event.currentTarget.blur(); }} onBlur={(event) => { const value = Math.min(86400, Math.max(1, Number(event.currentTarget.value) || 1)); if (value !== item.durationSeconds) onDurationChange?.(item.id, value); }} disabled={mutating || !onDurationChange} />
+                <span>seconds</span>
+              </label>
+            </div>
             {onRemove && <div className="col-start-3 flex justify-end sm:col-start-auto"><Button type="button" variant="secondary" size="sm" aria-label={`Remove ${name}`} disabled={mutating} onClick={() => onRemove(item.id)}>Remove</Button></div>}
           </>;
         }}

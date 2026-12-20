@@ -3209,6 +3209,7 @@ components:
         prefix: {type: string}
         scopes: {type: array, items: {type: string}}
         revoked: {type: boolean}
+        expiresAt: {type: string, format: date-time}
     EnrollmentTokenCreated:
       type: object
       required: [id, secret, expiresAt]

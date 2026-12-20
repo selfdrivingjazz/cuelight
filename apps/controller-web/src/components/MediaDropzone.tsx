@@ -2,7 +2,7 @@ import * as React from "react";
 import { useMutation } from "@tanstack/react-query";
 import { type components } from "@cuelight/api-client";
 import { Button, ErrorState } from "@cuelight/controller-ui";
-import { api, readApiResult } from "../api";
+import { api, mutationKey, readApiResult } from "../api";
 import { uploadSelectedFile } from "../upload";
 
 const acceptedMediaTypes: Record<string, true> = { "image/jpeg": true, "image/png": true, "image/webp": true, "video/mp4": true };
@@ -19,7 +19,7 @@ type Media = components["schemas"]["Media"];
 async function uploadMedia(file: File): Promise<Media> {
   const asset = await uploadSelectedFile(file);
   return readApiResult(await api.POST("/media", {
-    params: { header: { "Idempotency-Key": crypto.randomUUID() } },
+    params: { header: { "Idempotency-Key": mutationKey() } },
     body: {
       kind: "file",
       appAccess: false,

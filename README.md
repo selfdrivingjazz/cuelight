@@ -385,6 +385,25 @@ software updates, release publication, host access, pairing, revocation and
 credential management also require the native API. Player, browser, app,
 placement and phone credentials never authorize MCP.
 
+### Library editor links
+
+To enable private editor links, set `CUELIGHT_CONTROL_EDITOR_ORIGIN` to the
+public-facing editor origin (no trailing slash), and `CUELIGHT_CONTROL_EDITOR_INGRESS`
+to a random secret of at least 32 characters shared only with the local reverse
+proxy. Restrict `/control/` to the intended network; the proxy must replace
+`X-Cuelight-Editor-Ingress`, disable logging of headers and URLs, and verify the
+controller's TLS certificate. Use HTTPS for the browser whenever possible:
+HTTP exposes the bearer to observers on the network.
+
+Give only the trusted mount `editor_mint` and `editorService: "service:<id>"`.
+`create_editor_link` requires a signed Discord requester through that service.
+Deliver the URL privately. The linked playlist is the starting page, not an
+ownership boundary: members can edit shared media and playlists, not screens
+or compositions. Links expire after 12 hours (five issues per member per hour).
+Use `cuelight token list` for the inventory, then
+`cuelight editor-links revoke --id TOKEN_ID` or `cuelight editor-links revoke --all`
+with `security_admin`. Removing the grant stops new links, not existing ones.
+
 See [endpoint coverage](internal/control/mcpapi/coverage.md) for each route,
 minimum role and scope. After changing `api/openapi.yaml`, run
 `go generate ./internal/control/mcpapi`. CI checks route registrations,
