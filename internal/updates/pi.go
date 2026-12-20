@@ -32,20 +32,25 @@ func (a Artifact) IsPiDelta() bool {
 // PiHeader binds a standalone setup or a patch to one signed arm64 image.
 // For a patch Base is the full SHA-256 of the previous AppImage.
 type PiHeader struct {
-	KeyID      string   `json:"keyId"`
-	Kind       string   `json:"kind"`
-	Version    string   `json:"version"`
-	Platform   string   `json:"platform"`
-	Base       string   `json:"base,omitempty"`
-	Target     string   `json:"target"`
-	TargetSize int64    `json:"targetSize"`
-	Size       int64    `json:"size"`
-	Chunks     []string `json:"chunks"`
+	KeyID        string   `json:"keyId"`
+	Kind         string   `json:"kind"`
+	Version      string   `json:"version"`
+	Platform     string   `json:"platform"`
+	Base         string   `json:"base,omitempty"`
+	Target       string   `json:"target"`
+	TargetSize   int64    `json:"targetSize"`
+	UnpackedSize int64    `json:"unpackedSize,omitempty"`
+	RuntimeSize  int64    `json:"runtimeSize,omitempty"`
+	Size         int64    `json:"size"`
+	Chunks       []string `json:"chunks"`
 }
 
 func (h PiHeader) validate() error {
 	if h.Platform != "linux-arm64" || h.KeyID == "" || h.TargetSize <= 0 || h.TargetSize > maxPiPayload || h.Size <= 0 || h.Size > maxPiPayload || int64(len(h.Chunks)) != (h.Size+PiChunkSize-1)/PiChunkSize {
 		return errors.New("invalid Pi bundle dimensions")
+	}
+	if h.Kind == "setup" && (h.UnpackedSize < h.TargetSize || h.UnpackedSize > maxPiPayload || h.RuntimeSize <= 0) {
+		return errors.New("invalid Pi setup installation sizes")
 	}
 	if _, err := ParseVersion(h.Version); err != nil {
 		return err

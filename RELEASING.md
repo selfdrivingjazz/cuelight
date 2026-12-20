@@ -90,6 +90,14 @@ before replacing `/updates/<version>/pi-setup.cpb`. Importing a different
 setup for that version replaces the site profile, not the software release.
 The setup route has the same access and Pi bandwidth budget as the installer.
 
+Upgrade control before using the setup route. Back up its state and database
+together, restart only control, check health and import the signed release.
+A range request for bytes 0–3 of the setup must return 206 and four bytes.
+Check existing assignments and playback before targeting any kiosk. Players
+on 0.6 and 0.7.0 use the full installer; patches take effect on a later upgrade
+from a patch-capable player. To revert control, use the rollback procedure
+above. The older controller will not serve the setup archive.
+
 Check a published release locally:
 
 ```sh

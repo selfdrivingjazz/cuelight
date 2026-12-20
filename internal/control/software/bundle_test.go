@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -61,7 +62,11 @@ func TestPiSetupImportAndRange(t *testing.T) {
 	digest := func(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 	image := []byte("arm64 AppImage")
 	payload := []byte("the entire setup payload")
-	h := updates.PiHeader{KeyID: "test", Version: "1.0.0", Kind: "setup", Target: digest(image), TargetSize: int64(len(image)), Platform: "linux-arm64", Size: int64(len(payload)), Chunks: []string{digest(payload)}}
+	h := updates.PiHeader{
+		KeyID: "test", Version: "1.0.0", Kind: "setup", Platform: "linux-arm64",
+		Target: digest(image), TargetSize: int64(len(image)), Size: int64(len(payload)),
+		UnpackedSize: 128, RuntimeSize: 256, Chunks: []string{digest(payload)},
+	}
 	var buf bytes.Buffer
 	if err := updates.WritePiHeader(&buf, h, key); err != nil {
 		t.Fatal(err)
@@ -81,6 +86,24 @@ func TestPiSetupImportAndRange(t *testing.T) {
 	write(updates.PiSetupName, buf.Bytes())
 	if _, err := s.ImportDir(t.Context(), SourceCLI, dir); err != nil {
 		t.Fatal(err)
+	}
+	// Recreate the old wire format without the current signer's guard.
+	// Even an authentic old bundle must not replace a usable setup.
+	for _, sizes := range [][2]int64{{0, 0}, {h.UnpackedSize, 0}, {0, h.RuntimeSize}, {h.TargetSize - 1, 1}, {512<<20 + 1, 1}, {h.TargetSize, -1}} {
+		invalid := h
+		invalid.UnpackedSize, invalid.RuntimeSize = sizes[0], sizes[1]
+		header, err := json.Marshal(invalid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig := ed25519.Sign(key, append([]byte("cuelight-pi-bundle-v1\n"), header...))
+		wire := binary.BigEndian.AppendUint32(nil, uint32(len(header)))
+		wire = append(wire, header...)
+		wire = append(wire, sig...)
+		write(updates.PiSetupName, append(wire, payload...))
+		if _, err := s.ImportDir(t.Context(), SourceCLI, dir); err == nil {
+			t.Fatalf("imported signed setup with invalid unpacked/runtime sizes %v", sizes)
+		}
 	}
 	for _, pos := range []int{0, buf.Len() - len(payload) - 1, buf.Len() - 1} {
 		bad := bytes.Clone(buf.Bytes())
