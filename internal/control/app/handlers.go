@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
+
+	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 )
 
 var ErrNotReady = errors.New("control plane is not ready")
@@ -80,7 +83,19 @@ func NewHandler(version string, readiness *Readiness, product http.Handler) http
 		writeStatus(writer, http.StatusOK, "ok", version)
 	})
 	mux.Handle("/", product)
-	return mux
+	// Reject editor credentials before any native, public, or protocol handler
+	// can interpret the request (including anonymous and network access).
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasPrefix(r.URL.Path, "/control/api/v1/") {
+			for _, value := range r.Header.Values("Authorization") {
+				if strings.Contains(value, auth.EditorPrefix) {
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
+			}
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 type statusResponse struct {

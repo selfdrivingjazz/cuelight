@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/selfdrivingjazz/cuelight/internal/control/mcpapi/internal/inventory"
 )
 
 // Walk production registrations independently of OpenAPI. New methodless
@@ -23,7 +25,7 @@ func TestRouteInventory(t *testing.T) {
 	for _, e := range ops {
 		wanted[e.route()] = true
 	}
-	for route := range protocolRoutes {
+	for route := range inventory.ProtocolRoutes {
 		wanted[route] = true
 	}
 	mounts := map[string]bool{}

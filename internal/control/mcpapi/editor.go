@@ -100,7 +100,7 @@ func (s *service) editorHandler(ingress string) http.Handler {
 		local, _ := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
 		peer := net.ParseIP(host)
 		if err != nil || peer == nil || !peer.IsLoopback() && (local == nil || !peer.Equal(local.IP)) || len(r.Header.Values(field)) != 1 || subtle.ConstantTimeCompare([]byte(r.Header.Get(field)), []byte(ingress)) != 1 || r.URL.RawPath != "" {
-			http.NotFound(w, r)
+			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		r.Header.Del(field)

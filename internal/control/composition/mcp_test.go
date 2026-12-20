@@ -10,6 +10,7 @@ import (
 	"image/png"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -22,6 +23,10 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
+
+type editorClock struct{ now time.Time }
+
+func (c *editorClock) Now() time.Time { return c.now }
 
 func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	ctx := t.Context()
@@ -123,6 +128,75 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	file := call("create_media", args{"idempotencyKey": randomID(), "body": args{
 		"kind": "file", "title": "Poster", "assetId": asset["id"], "playback": args{"fit": "fit", "loop": true, "muted": true, "volume": 0, "orientation": 0},
 	}}, false)
+	for _, reason := range []string{"expired", "revoked"} {
+		t.Run("editor_next_chunk_"+reason, func(t *testing.T) {
+			clock := &editorClock{time.Now().UTC().Truncate(time.Microsecond)}
+			tokens := auth.NewService(repo, clock, rand.Reader)
+			link, err := tokens.CreateEditor(ctx, actor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ingress := rand.Text() + rand.Text()
+			server, err := mcpapi.New("test", "", repo, tokens, mcpapi.Services{
+				EditorOrigin: "https://editor.example", EditorIngress: ingress,
+				Operator: operatorapi.Dependencies{Auth: tokens, Media: svc, Assets: repo},
+				Media:    media.OperatorDependencies{Service: library, Content: media.NewLocalCASContent(cas), MaxJSONBytes: 1 << 20},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := func(method, path string, body []byte, offset int, want int) *httptest.ResponseRecorder {
+				t.Helper()
+				r := httptest.NewRequest(method, "/control/api/v1"+path, bytes.NewReader(body))
+				r.RemoteAddr = "127.0.0.1:8080"
+				r.Header.Set("Authorization", "Bearer "+link.Secret)
+				r.Header.Set("X-Cuelight-Editor-Ingress", ingress)
+				switch method {
+				case "POST":
+					r.Header.Set("Idempotency-Key", randomID())
+					r.Header.Set("Content-Type", "application/json")
+				case "PATCH":
+					r.Header.Set("Upload-Offset", strconv.Itoa(offset))
+					r.Header.Set("Content-Type", "application/octet-stream")
+				case "GET":
+					r.Header.Set("Range", "bytes="+strconv.Itoa(offset)+"-"+strconv.Itoa(offset+3))
+				}
+				w := httptest.NewRecorder()
+				server.Editor.ServeHTTP(w, r)
+				if w.Code != want {
+					t.Fatalf("%s %s: got %d, want %d", method, path, w.Code, want)
+				}
+				return w
+			}
+			body, _ := json.Marshal(args{"name": "partial.png", "length": data.Len(), "mediaType": "image/png"})
+			w := request("POST", "/uploads", body, 0, 201)
+			var upload struct{ ID string }
+			if err := json.Unmarshal(w.Body.Bytes(), &upload); err != nil {
+				t.Fatal(err)
+			}
+			path := "/uploads/" + upload.ID
+			if request("PATCH", path, data.Bytes()[:4], 0, 204).Header().Get("Upload-Offset") != "4" {
+				t.Fatal("first chunk not recorded")
+			}
+			content := "/media/" + file["id"].(string) + "/content"
+			if !bytes.Equal(request("GET", content, nil, 0, 206).Body.Bytes(), data.Bytes()[:4]) {
+				t.Fatal("wrong initial range")
+			}
+			if reason == "expired" {
+				clock.now = *link.ExpiresAt
+			} else if _, err = tokens.Revoke(auth.WithActor(ctx, auth.Actor{ID: actor, Scopes: []string{auth.ScopeSecurityAdmin}}), link.ID); err != nil {
+				t.Fatal(err)
+			}
+			if request("GET", content, nil, 4, 401).Body.Len() != 0 {
+				t.Fatal("read after cutoff")
+			}
+			request("PATCH", path, data.Bytes()[4:8], 4, 401)
+			request("HEAD", path, nil, 0, 401)
+			if partial, err := os.ReadFile(tmp.path(upload.ID)); err != nil || !bytes.Equal(partial, data.Bytes()[:4]) {
+				t.Fatalf("upload changed after cutoff: %v", err)
+			}
+		})
+	}
 	head := call("head_media_content", args{"mediaId": file["id"]}, false)
 	if head["length"] != float64(data.Len()) || head["data"] != nil || head["etag"] == nil {
 		t.Fatalf("unexpected HEAD: %v", head)

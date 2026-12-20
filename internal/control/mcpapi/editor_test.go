@@ -95,17 +95,17 @@ func TestEditorDelegationAndExpiry(t *testing.T) {
 		URL, TokenID string
 		ExpiresAt    time.Time
 	}
-	issue := func(subject, via, role string, extra bool) (link, error) {
-		a := fields{"playlistId": list.ID}
-		if extra {
-			a["scopes"] = []string{"security_admin"}
-		}
+	signed := func(subject, via, role string, a fields) (principal, []byte) {
 		raw, _ := json.Marshal(a)
 		now := time.Now().Unix()
 		msg, _ := json.Marshal(claims{Type: "mcp-delegation-v1", Iss: g.Issuer, Aud: g.Audience, Sub: subject, Name: "Test Member", Via: via, Role: role, JTI: randomID(), Op: op.Name, Hash: fmt.Sprintf("%x", sha256.Sum256(raw)), Iat: now, Exp: now + 45})
 		encode := base64.RawURLEncoding.EncodeToString
 		payload := encode(msg)
 		p := principal{grant: g, role: "member", actor: auth.Actor{Scopes: g.Scopes}, signature: payload + "." + encode(ed25519.Sign(key, []byte(payload)))}
+		return p, raw
+	}
+	issue := func(subject, via, role string) (link, error) {
+		p, raw := signed(subject, via, role, fields{"playlistId": list.ID})
 		result, err := s.invoke(ctx, p, "createEditorLink", op, raw)
 		var l link
 		if err == nil {
@@ -114,15 +114,33 @@ func TestEditorDelegationAndExpiry(t *testing.T) {
 		return l, err
 	}
 	const sub = "123456789012345678"
-	for _, bad := range [][3]string{{sub, "oauth", "member"}, {sub, "service:voice", "member"}, {"kiosk:lobby", g.EditorService, "kiosk"}, {"eval:someone", g.EditorService, "member"}} {
-		if _, err := issue(bad[0], bad[1], bad[2], false); !errors.Is(err, denied) {
-			t.Fatalf("accepted %v: %v", bad, err)
+	for name, bad := range map[string][3]string{
+		"OAuth": {sub, "oauth", "member"}, "remote voice": {sub, "service:voice", "member"},
+		"character": {sub, "service:character", "member"}, "kiosk": {"kiosk:lobby", g.EditorService, "kiosk"},
+		"non-member": {sub, g.EditorService, "guest"}, "synthetic": {"eval:someone", g.EditorService, "member"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := issue(bad[0], bad[1], bad[2]); !errors.Is(err, denied) {
+				t.Fatalf("mint: %v", err)
+			}
+		})
+	}
+	t.Run("operator token", func(t *testing.T) {
+		admin, err := tokens.Create(ctx, owner, []string{auth.ScopeSecurityAdmin})
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if _, err := issue(sub, g.EditorService, "member", true); !errors.Is(err, invalid) {
-		t.Fatalf("mint accepted extra scopes: %v", err)
-	}
-	l, err := issue(sub, g.EditorService, "member", false)
+		r := httptest.NewRequest("POST", "/mcp", nil)
+		r.Header.Set("Authorization", "Bearer "+admin.Secret)
+		p, err := s.authenticate(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.invoke(ctx, p, "createEditorLink", op, enc(fields{"playlistId": list.ID})); !errors.Is(err, denied) {
+			t.Fatalf("mint: %v", err)
+		}
+	})
+	l, err := issue(sub, g.EditorService, "member")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +149,21 @@ func TestEditorDelegationAndExpiry(t *testing.T) {
 		t.Fatal("wrong editor link")
 	}
 	secret := strings.TrimPrefix(u.Fragment, "token=")
+	t.Log("Chiba + member: issued a 12-hour link")
+	for name, extra := range map[string]any{"scopes": []string{"security_admin"}, "ttlSeconds": 43201, "expiresAt": l.ExpiresAt.Add(time.Hour), "tokenId": l.TokenID} {
+		t.Run("reject_"+name, func(t *testing.T) {
+			p, raw := signed(sub, g.EditorService, "member", fields{"playlistId": list.ID, name: extra})
+			if _, err := s.invoke(ctx, p, "createEditorLink", op, raw); !errors.Is(err, invalid) {
+				t.Fatalf("mint: %v", err)
+			}
+		})
+	}
+	t.Run("mismatched playlist", func(t *testing.T) {
+		p, _ := signed(sub, g.EditorService, "member", fields{"playlistId": randomID()})
+		if _, err := s.invoke(ctx, p, "createEditorLink", op, enc(fields{"playlistId": list.ID})); !errors.Is(err, denied) {
+			t.Fatalf("mint: %v", err)
+		}
+	})
 	if _, err = tokens.Authenticate(ctx, secret); !errors.Is(err, auth.ErrInvalidCredential) {
 		t.Fatal("editor accepted as operator")
 	}
@@ -150,7 +183,7 @@ func TestEditorDelegationAndExpiry(t *testing.T) {
 	for _, test := range []struct {
 		peer, key string
 		status    int
-	}{{"127.0.0.1", ingress, 200}, {"192.0.2.1", ingress, 200}, {"127.0.0.1", "", 404}, {"192.0.2.2", ingress, 404}} {
+	}{{"127.0.0.1", ingress, 200}, {"192.0.2.1", ingress, 200}, {"127.0.0.1", "", 403}, {"192.0.2.2", ingress, 403}} {
 		if got := call("GET", "/session", test.peer, test.key, nil); got != test.status {
 			t.Errorf("ingress %s got %d", test.peer, got)
 		}
@@ -186,15 +219,27 @@ func TestEditorDelegationAndExpiry(t *testing.T) {
 	if err = db.QueryRow(`SELECT count(*) FROM audit_events a JOIN actors m ON m.id=a.actor_id WHERE m.mcp_subject=$1 AND a.action IN ('mcp.create_editor_link','mcp.update_playlist') AND result->>'outcome'='ok' AND result->>'resource'=$2 AND NOT result::text LIKE '%cuelight_editor_%'`, sub, list.ID).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("missing attributed audit: %d %v", count, err)
 	}
-	for range 4 {
-		if _, err = issue(sub, g.EditorService, "member", false); err != nil {
+	t.Run("replayed proof", func(t *testing.T) {
+		p, raw := signed(sub, g.EditorService, "member", fields{"playlistId": list.ID})
+		if _, err := s.invoke(ctx, p, "createEditorLink", op, raw); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.invoke(ctx, p, "createEditorLink", op, raw); !errors.Is(err, denied) {
+			t.Fatalf("replay: %v", err)
+		}
+	})
+	for range 3 {
+		if _, err = issue(sub, g.EditorService, "member"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err = issue(sub, g.EditorService, "member", false); !errors.Is(err, denied) {
+	// A new service instance against the same database must retain the quota.
+	s = service{auth: auth.NewService(st, clock, rand.Reader), ops: ops, store: st, editorOrigin: origin}
+	if _, err = issue(sub, g.EditorService, "member"); !errors.Is(err, denied) {
 		t.Fatalf("sixth mint: %v", err)
 	}
-	if _, err = issue("123456789012345679", g.EditorService, "member", false); err != nil {
+	t.Log("5/h enforced after rebuilding the service")
+	if _, err = issue("123456789012345679", g.EditorService, "member"); err != nil {
 		t.Fatal(err)
 	}
 	clock.now = l.ExpiresAt
