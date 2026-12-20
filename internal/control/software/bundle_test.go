@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/updates"
 )
 
@@ -100,7 +101,8 @@ func TestPiSetupImportAndRange(t *testing.T) {
 	// A correctly signed outer release must not launder a malformed delta header.
 	badDelta := bytes.Clone(buf.Bytes())
 	badDelta[9] ^= 1
-	write("bad.cpb", badDelta)
+	doc.Artifacts = append(doc.Artifacts, updates.Artifact{Name: "latest-linux-arm64.yml", Component: updates.ComponentDesktop, OS: "linux", Arch: "arm64", Format: "yml", Size: 4, SHA256: digest([]byte("feed"))})
+	write("latest-linux-arm64.yml", []byte("feed"))
 	doc.Artifacts = append(doc.Artifacts, updates.Artifact{Name: "bad.cpb", Component: updates.ComponentDesktop, OS: "linux", Arch: "arm64", Format: updates.PiDeltaPrefix + digest([]byte("older")), Size: int64(len(badDelta)), SHA256: digest(badDelta)})
 	env, err = updates.Sign(doc, "test", key)
 	if err != nil {
@@ -112,6 +114,19 @@ func TestPiSetupImportAndRange(t *testing.T) {
 	}
 	write(updates.ManifestFileName, data)
 	write(updates.PiSetupName, buf.Bytes())
+	if _, err := s.ImportDir(t.Context(), SourceCLI, dir); err != nil {
+		t.Fatal(err)
+	}
+	desktop := &client.CapabilityReport{Platform: "linux", Architecture: "arm64", UpdateMethod: MethodDesktop}
+	release := s.Repository.(*setupRepository).release
+	if !installable(release, desktop) {
+		t.Fatal("a missing patch blocked the full installer")
+	}
+	release.Artifacts[0].Ready = false
+	if installable(release, desktop) {
+		t.Fatal("allowed rollout without the full AppImage")
+	}
+	write("bad.cpb", badDelta)
 	if _, err := s.ImportDir(t.Context(), SourceCLI, dir); err == nil {
 		t.Fatal("accepted invalid delta header")
 	}

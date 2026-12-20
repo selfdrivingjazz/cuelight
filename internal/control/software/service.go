@@ -388,10 +388,10 @@ func installable(release Release, report *client.CapabilityReport) bool {
 		if _, ok := findReady(release, updates.ComponentDesktop, report.Platform, ymlArch, "yml"); !ok {
 			return false
 		}
-		// The updater feed references the platform's installers; all of them
-		// must be mirrored.
+		// The updater feed needs its installers, not the kiosk's optional
+		// patches. A kiosk can always fetch the signed full AppImage.
 		for _, artifact := range release.Artifacts {
-			if artifact.Component != updates.ComponentDesktop || artifact.OS != report.Platform {
+			if artifact.Component != updates.ComponentDesktop || artifact.OS != report.Platform || artifact.IsPiDelta() {
 				continue
 			}
 			if report.Platform == "linux" && artifact.Arch != report.Architecture && artifact.Arch != "any" {

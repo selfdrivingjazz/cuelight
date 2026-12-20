@@ -147,6 +147,9 @@ func runVerify(args []string, trusted map[string]ed25519.PublicKey, stdout, stde
 	if *dir != "" {
 		for _, artifact := range manifest.Artifacts {
 			size, digest, err := hashFile(filepath.Join(*dir, artifact.Name))
+			if errors.Is(err, os.ErrNotExist) && artifact.IsPiDelta() {
+				continue
+			}
 			if err != nil {
 				return err
 			}

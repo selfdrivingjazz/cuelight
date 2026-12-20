@@ -87,6 +87,14 @@ func TestPiDeltaHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			if mode == "resume" {
+				m.config.FreeBytes = func(path string) (int64, error) {
+					if _, err := os.Stat(filepath.Join(path, "arm.AppImage.rebuilding")); err == nil {
+						return diskReserve + 1<<20, nil // feed fits, reconstruction doesn't
+					}
+					return diskReserve + h.TargetSize + 1<<20, nil
+				}
+			}
 			err = m.process(t.Context(), *control.target(h.Version))
 			requests := strings.Join(control.artifactRequests(), "\n")
 			if mode == "bad-signature" {

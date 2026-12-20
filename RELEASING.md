@@ -78,7 +78,8 @@ expects one previous release per subdirectory; it verifies the signature and
 image before using `zstd --patch-from` and checks reconstruction before signing.
 A patch saving less than 10% is omitted. The signed release still contains
 the full AppImage; older clients ignore the extra `pi-delta-*.cpb` assets.
-Mirror the patches with the release. The Pi checks its exact local base,
+Mirror the patches where available. An absent patch is optional; a present
+one must verify. The Pi checks its exact local base,
 patch signature, chunks and final AppImage before the normal A/B trial.
 
 An operator can place a **separately signed** `pi-setup.cpb` alongside the

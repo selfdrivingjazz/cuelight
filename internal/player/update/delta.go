@@ -18,11 +18,16 @@ import (
 // The running slot is unpacked, not byte-identical to the signed AppImage.
 // Keep the verified seed/staged image under updates/<running version>.
 func (m *Manager) fetchKiosk(ctx context.Context, origin, dir string, manifest updates.Manifest, image updates.Artifact) error {
+	out := filepath.Join(dir, image.Name)
+	// A power cut can leave most of an AppImage here. Reclaim those blocks
+	// before either the delta or full download checks available space.
+	if err := os.Remove(out + ".rebuilding"); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	full := func() error { return m.fetchAll(ctx, origin, dir, []updates.Artifact{image}) }
 	if image.Arch != "arm64" || !hasDelta(manifest) {
 		return full()
 	}
-	out := filepath.Join(dir, image.Name)
 	if ok, err := fileMatches(out, image); err != nil || ok {
 		return err
 	}
@@ -81,7 +86,7 @@ func (m *Manager) fetchKiosk(ctx context.Context, origin, dir string, manifest u
 
 func hasDelta(manifest updates.Manifest) bool {
 	for _, a := range manifest.Artifacts {
-		if strings.HasPrefix(a.Format, updates.PiDeltaPrefix) {
+		if a.IsPiDelta() {
 			return true
 		}
 	}
@@ -146,9 +151,8 @@ func (m *Manager) applyDelta(ctx context.Context, decoder, base, path, out, vers
 	if _, err := f.Seek(start, io.SeekStart); err != nil {
 		return err
 	}
-	// A power cut may have left this file. Never write into either A/B slot.
 	tmp := out + ".rebuilding"
-	result, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	result, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}

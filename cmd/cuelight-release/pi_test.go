@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math/rand/v2"
@@ -11,9 +12,61 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/updates"
 )
+
+func TestPiMirrorWithMissingOrUntrustedPatch(t *testing.T) {
+	pub, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	write := func(name string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Cuelight-1.2.3-linux-arm64.AppImage", []byte("full"))
+	delta := "pi-delta-" + strings.Repeat("a", 64) + ".cpb"
+	bad := []byte("not a signed patch")
+	write(delta, bad)
+	artifacts, err := collect(dir, "1.2.3", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := updates.Sign(updates.Manifest{Schema: 1, Product: updates.Product, Version: "1.2.3",
+		Channel: updates.ChannelStable, MinimumProtocolVersion: "1.0", PublishedAt: time.Now(), Artifacts: artifacts}, "test", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(updates.ManifestFileName, raw)
+	verify := func() error {
+		return runVerify([]string{"--dir", dir, "--manifest", filepath.Join(dir, updates.ManifestFileName)},
+			map[string]ed25519.PublicKey{"test": pub}, io.Discard, io.Discard)
+	}
+	if err := verify(); err == nil {
+		t.Fatal("accepted unsigned patch with a matching signed outer digest")
+	}
+	if err := os.Remove(filepath.Join(dir, delta)); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "Cuelight-1.2.3-linux-arm64.AppImage")); err != nil {
+		t.Fatal(err)
+	}
+	if err := verify(); err == nil {
+		t.Fatal("accepted missing full installer")
+	}
+}
 
 func TestPiPatchBeforeSigning(t *testing.T) {
 	if _, err := exec.LookPath("zstd"); err != nil {

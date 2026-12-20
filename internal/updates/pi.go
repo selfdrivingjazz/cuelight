@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 )
 
 // A CPB is a big-endian uint32 length, that many JSON bytes, the detached
@@ -21,6 +22,12 @@ const (
 	maxPiHeader   = 64 << 10
 	maxPiPayload  = 512 << 20
 )
+
+// IsPiDelta identifies an optional patch, never an installer required by the feed.
+func (a Artifact) IsPiDelta() bool {
+	base, ok := strings.CutPrefix(a.Format, PiDeltaPrefix)
+	return ok && a.Component == ComponentDesktop && a.OS == "linux" && a.Arch == "arm64" && validDigest(base)
+}
 
 // PiHeader binds a standalone setup or a patch to one signed arm64 image.
 // For a patch Base is the full SHA-256 of the previous AppImage.
