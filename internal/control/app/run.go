@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 
 	"github.com/selfdrivingjazz/cuelight/internal/buildinfo"
 	"github.com/selfdrivingjazz/cuelight/internal/control/persistence"
@@ -104,10 +105,26 @@ func Run(ctx context.Context, config Config, options Options) (resultErr error) 
 	}
 	tlsListener := tls.NewListener(listener, tlsConfig)
 	server := &http.Server{
-		Handler:           options.Reporter.Middleware(errorreport.ComponentHTTP, NewHandler(buildinfo.Version, readiness, product)),
+		Handler:           options.Reporter.Middleware(errorreport.ComponentHTTP, drainPolls(ctx, NewHandler(buildinfo.Version, readiness, product))),
 		ReadHeaderTimeout: config.ReadHeaderTimeout,
 		IdleTimeout:       config.IdleTimeout,
 		MaxHeaderBytes:    config.MaxHeaderBytes,
 	}
 	return Serve(ctx, server, tlsListener, readiness, config.ShutdownTimeout)
+}
+
+// Cancel the long-lived reads, not uploads and assignment writes. The latter
+// still have the graceful shutdown interval to commit or roll back normally.
+func drainPolls(lifetime context.Context, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Has("waitSeconds") ||
+			r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/signals:exchange") {
+			ctx, cancel := context.WithCancel(r.Context())
+			stop := context.AfterFunc(lifetime, cancel)
+			defer stop()
+			defer cancel()
+			r = r.WithContext(ctx)
+		}
+		next.ServeHTTP(w, r)
+	})
 }

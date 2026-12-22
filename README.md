@@ -295,15 +295,20 @@ require `media_read,media_write`; playback also requires `node_read,assignment_w
   `desiredGeneration` and `choiceRevision` before uploading. Pass them to
   `play` as `node`, `nodeId`, `expectedGeneration` and `expectedChoiceRevision`
   alongside `mediaId`. If the screen changed, leave the newer choice in place.
-  URL plays capture the revision before importing. Phone channel keys and
-  Back to TV use the revision from the displayed controls.
+  URL plays capture the revision before importing. For direct assignment
+  requests, include `expectedChoiceRevision` alongside `expectedGeneration`.
+  Phone channel keys, keyboard navigation and Back to TV use the revision
+  from the displayed controls.
+- Tuning within a temporary guide keeps that guide on screen and cancels
+  its return timer. An app or phone cannot discard active zone placements.
 - A non-looping video reports `ended` when it finishes. This ends its playback
   record, not its interruption; the selected return policy still applies.
 - **Library → Uploads** lists completed uploads and imports. Control keeps
   import metadata and observed direct playback history indefinitely.
 - To convert an existing direct assignment without changing what is on
-  screen, an operator with `security_admin` can POST `baseMediaId` and
-  `expectedGeneration` to `/api/v1/nodes/{nodeId}/override/adopt`. The base
+  screen, an operator with `security_admin` can POST `baseMediaId`,
+  `expectedGeneration` and `expectedChoiceRevision` to
+  `/api/v1/nodes/{nodeId}/override/adopt`. The base
   must be an app previously assigned to that screen.
 
 If a site blocks the page check with HTTP 401 or 403, the result includes

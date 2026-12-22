@@ -262,7 +262,7 @@ func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	}
 	press := func(sessionID, token string) int {
 		t.Helper()
-		request := httptest.NewRequest(http.MethodPost, "/remote/sessions/"+sessionID+"/events", strings.NewReader(`{"sequence":1,"type":"key","key":"Enter"}`))
+		request := httptest.NewRequest(http.MethodPost, "/remote/sessions/"+sessionID+"/events", strings.NewReader(`{"sequence":1,"type":"key","key":"Enter","choiceRevision":1}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		recorder := httptest.NewRecorder()
 		phone.ServeHTTP(recorder, request)

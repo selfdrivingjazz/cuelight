@@ -41,8 +41,8 @@ func newAssignmentTransactionFixture(envelopes ...canonical.EnvelopeV1) *assignm
 	}
 }
 
-func (t *assignmentTransactionFixture) CurrentGeneration() (int64, error) {
-	return t.generation, nil
+func (t *assignmentTransactionFixture) CurrentChoice() (int64, int64, error) {
+	return t.generation, t.generation, nil
 }
 
 func (t *assignmentTransactionFixture) CurrentAssignment() (Assignment, bool, error) {

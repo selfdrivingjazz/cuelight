@@ -573,6 +573,7 @@ func (h *Handler) putNodeAssignment(w http.ResponseWriter, r *http.Request) {
 	result, err := h.deps.Assigner.AssignTarget(r.Context(), assignment.Mutation{ActorID: actor.ID, IdempotencyKey: key}, r.PathValue("nodeId"), assignment.Target{
 		MediaID: in.MediaID, PlaylistID: in.PlaylistID, CompositionID: in.CompositionID, DeliveryMode: in.DeliveryMode,
 		RemoteInput: in.RemoteInput, ShowQR: in.ShowQR, ExpectedGeneration: &in.ExpectedGeneration,
+		ExpectedChoiceRevision: in.ExpectedChoiceRevision,
 	})
 	if err != nil {
 		writeError(w, err)

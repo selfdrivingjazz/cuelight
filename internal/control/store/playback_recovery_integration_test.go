@@ -152,7 +152,7 @@ func TestPlaybackGenerationFences(t *testing.T) {
 				returned()
 			}
 		case 10: // retry or adopt a stranded direct assignment without changing display
-			err := repo.AdoptOverride(ctx, node, guide.ID, generation)
+			err := repo.AdoptOverride(ctx, node, guide.ID, generation, revision)
 			if adopted || override == "" && base != guide.ID {
 				if err != nil {
 					t.Fatal(step, err)
@@ -262,7 +262,7 @@ func TestPlaybackGenerationFences(t *testing.T) {
 					t.Fatal("stale return", step, reason, err)
 				}
 			}
-			if err := repo.AdoptOverride(ctx, node, guide.ID, old); !errors.Is(err, assignment.ErrGenerationConflict) {
+			if err := repo.AdoptOverride(ctx, node, guide.ID, old, revision); !errors.Is(err, assignment.ErrGenerationConflict) {
 				t.Fatal("stale adoption", step, err)
 			}
 		}
@@ -299,7 +299,7 @@ func TestAdoptionMatchesSignedAssignmentAndBase(t *testing.T) {
 	if _, err := db.Exec(`UPDATE media SET app_access=false WHERE id=$1`, other); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.AdoptOverride(ctx, node, guide.ID, 2); !errors.Is(err, assignment.ErrGenerationConflict) {
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 2, 2); !errors.Is(err, assignment.ErrGenerationConflict) {
 		t.Fatal("classified signed app as direct after opt-out", err)
 	}
 	if _, err := db.Exec(`UPDATE media SET app_access=true WHERE id=$1`, other); err != nil {
@@ -308,11 +308,11 @@ func TestAdoptionMatchesSignedAssignmentAndBase(t *testing.T) {
 	poster := web("00000000-0000-4000-8000-000000000316", false)
 	put("direct-page-0123456", `{"mediaId":"`+poster+`","expectedGeneration":2}`)
 	for range 2 {
-		if err := repo.AdoptOverride(ctx, node, guide.ID, 3); err != nil {
+		if err := repo.AdoptOverride(ctx, node, guide.ID, 3, 3); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := repo.AdoptOverride(ctx, node, other, 3); !errors.Is(err, assignment.ErrGenerationConflict) {
+	if err := repo.AdoptOverride(ctx, node, other, 3, 3); !errors.Is(err, assignment.ErrGenerationConflict) {
 		t.Fatal("different valid guide silently replaced the base", err)
 	}
 	if restored, changed, err := repo.ClearOverride(ctx, node, 3, guide.CreatedBy, "cleared", ""); err != nil || !changed || restored.MediaID != guide.ID {

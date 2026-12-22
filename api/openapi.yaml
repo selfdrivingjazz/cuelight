@@ -478,10 +478,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [baseMediaId, expectedGeneration]
+              required: [baseMediaId, expectedGeneration, expectedChoiceRevision]
               properties:
                 baseMediaId: {$ref: "#/components/schemas/Id"}
                 expectedGeneration: {type: integer, minimum: 1}
+                expectedChoiceRevision: {type: integer, minimum: 1}
       responses:
         "204": {description: Attached the screen's previous app assignment without interrupting playback.}
         default: {$ref: "#/components/responses/Problem"}
@@ -3833,6 +3834,7 @@ components:
         compositionId: {$ref: "#/components/schemas/Id"}
         deliveryMode: {type: string, enum: [stream, cache_then_play], description: "Defaults to cache_then_play when the release allows it, otherwise stream."}
         expectedGeneration: {type: integer, format: int64, minimum: 0}
+        expectedChoiceRevision: {type: integer, format: int64, minimum: 0, description: "Pass the displayed screen's choiceRevision to reject changes within the current assignment."}
         remoteInput:
           type: boolean
           description: >-
@@ -3940,7 +3942,7 @@ components:
       properties:
         sequence: {type: integer, format: int64, minimum: 1}
         type: {type: string, enum: [key, text, pointer, wheel, control, clear_override]}
-        choiceRevision: {type: integer, minimum: 1, description: Required for channel keys and Back to TV. Use the displayed control snapshot.}
+        choiceRevision: {type: integer, minimum: 1, description: "Required for channel keys, app navigation (Enter, Escape, Backspace) and Back to TV. Use the displayed control snapshot."}
         revision: {type: string, pattern: '^[a-zA-Z0-9_-]{16,64}$'}
         controlId: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
         value: {type: [boolean, number, string]}

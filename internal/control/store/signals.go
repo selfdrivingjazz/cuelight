@@ -15,14 +15,27 @@ import (
 // A local choice withdraws the unconsumed command it superseded atomically.
 // Comparing both numbers prevents a delayed action from following a restart,
 // another tune or an interruption replacement.
+// If the signed app itself is temporary, keep its exact release and grant
+// alive: reassigning would reload the guide before the local choice applies.
+// An anonymous app/phone cannot discard another actor's placements or promote
+// a non-app assignment. The original request stays in the rate/audit ledger.
 func (s *Store) AdvanceChoice(ctx context.Context, node string, generation, expected int64) error {
 	var next int64
 	err := s.q(ctx).QueryRowContext(ctx, `WITH choice AS (
- UPDATE nodes SET choice_revision=choice_revision+1
- WHERE id=$1 AND desired_generation=$2 AND choice_revision=$3 AND credential_state='active'
+ UPDATE nodes n SET choice_revision=choice_revision+1
+ WHERE n.id=$1 AND n.desired_generation=$2 AND n.choice_revision=$3 AND n.credential_state='active'
+ AND (NOT EXISTS(SELECT FROM node_overrides WHERE node_id=n.id) OR (
+   EXISTS(SELECT FROM node_overrides o JOIN assignments a ON a.id=o.assignment_id
+          JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
+          WHERE o.node_id=n.id AND a.desired_generation=n.desired_generation AND m.app_access AND `+signedAppSQL+`
+          FOR SHARE OF m)
+   AND NOT EXISTS(SELECT FROM node_placements WHERE node_id=n.id AND expires_at>clock_timestamp())))
  RETURNING id,choice_revision
+), promoted AS (
+ DELETE FROM node_overrides o USING choice c WHERE o.node_id=c.id
 ), withdrawn AS (
  DELETE FROM node_signals cmd USING choice c WHERE cmd.node_id=c.id AND cmd.result IS NULL
+ AND cmd.type IN ('remote.tune.v1','cable.tune.v1')
 )
 SELECT choice_revision FROM choice`, node, generation, expected).Scan(&next)
 	if errors.Is(err, sql.ErrNoRows) {

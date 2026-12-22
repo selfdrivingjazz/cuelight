@@ -102,7 +102,8 @@ func TestDashboardPlayback(t *testing.T) {
 	request(write, "DELETE", play+"?expectedGeneration=2&expectedChoiceRevision=1", "", 409)
 	request(write, "DELETE", play+"?expectedGeneration=2&expectedChoiceRevision=2", "", 204)
 	assign(item)
-	adopt := `{"baseMediaId":"` + guide + `","expectedGeneration":4}`
+	adopt := `{"baseMediaId":"` + guide + `","expectedGeneration":4,"expectedChoiceRevision":4}`
+	request(admin, "POST", play+"/adopt", `{"baseMediaId":"`+guide+`","expectedGeneration":4,"expectedChoiceRevision":3}`, 409)
 	request(write, "POST", play+"/adopt", adopt, 403)
 	request(admin, "POST", play+"/adopt", adopt, 204)
 	request(write, "DELETE", play+"?expectedGeneration=4&expectedChoiceRevision=4", "", 204)

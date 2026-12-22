@@ -66,6 +66,10 @@
               "format": "uuid",
               "type": "string"
             },
+            "expectedChoiceRevision": {
+              "minimum": 1,
+              "type": "integer"
+            },
             "expectedGeneration": {
               "minimum": 1,
               "type": "integer"
@@ -73,7 +77,8 @@
           },
           "required": [
             "baseMediaId",
-            "expectedGeneration"
+            "expectedGeneration",
+            "expectedChoiceRevision"
           ],
           "type": "object"
         },
@@ -4540,6 +4545,12 @@
                 "cache_then_play"
               ],
               "type": "string"
+            },
+            "expectedChoiceRevision": {
+              "description": "Pass the displayed screen's choiceRevision to reject changes within the current assignment.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
             },
             "expectedGeneration": {
               "format": "int64",

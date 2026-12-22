@@ -70,14 +70,15 @@ func mountPlayback(api *http.ServeMux, repo *store.Store, d operatorapi.Dependen
 	})))
 	api.Handle("POST /nodes/{nodeId}/override/adopt", d.MiddlewareForScope(operatorapi.ScopeSecurityAdmin, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
-			BaseMediaID        string
-			ExpectedGeneration int64
+			BaseMediaID            string
+			ExpectedGeneration     int64
+			ExpectedChoiceRevision int64
 		}
-		if !readPlayback(w, r, &in) || in.BaseMediaID == "" || in.ExpectedGeneration <= 0 {
+		if !readPlayback(w, r, &in) || in.BaseMediaID == "" || in.ExpectedGeneration <= 0 || in.ExpectedChoiceRevision <= 0 {
 			playbackResponse(w, nil, assignment.ErrInvalidAssignment)
 			return
 		}
-		playbackResponse(w, nil, repo.AdoptOverride(r.Context(), r.PathValue("nodeId"), in.BaseMediaID, in.ExpectedGeneration))
+		playbackResponse(w, nil, repo.AdoptOverride(r.Context(), r.PathValue("nodeId"), in.BaseMediaID, in.ExpectedGeneration, in.ExpectedChoiceRevision))
 	})))
 }
 

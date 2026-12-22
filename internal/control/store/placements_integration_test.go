@@ -14,7 +14,9 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/compositions"
+	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/placement"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
@@ -162,8 +164,8 @@ func TestPostgresCompositionPlacements(t *testing.T) {
 	if _, err := service.Post(ctx, nodeID, "ticker", operator, "placement-post-0001", placement.PostInput{Content: text.Content, TTLSeconds: 61}); !errors.Is(err, placement.ErrIdempotencyConflict) {
 		t.Fatalf("reused key with another body = %v", err)
 	}
-	media := placement.PostInput{Content: canonical.CompositionContent{Kind: canonical.CompositionContentMedia, MediaID: clipMedia}, TTLSeconds: 120}
-	successor, err := service.Post(ctx, nodeID, "ticker", operator, "placement-post-0002", media)
+	clip := placement.PostInput{Content: canonical.CompositionContent{Kind: canonical.CompositionContentMedia, MediaID: clipMedia}, TTLSeconds: 120}
+	successor, err := service.Post(ctx, nodeID, "ticker", operator, "placement-post-0002", clip)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +242,7 @@ func TestPostgresCompositionPlacements(t *testing.T) {
 		input placement.PostInput
 		want  error
 	}{
-		"kind outside grant": {media, placement.ErrForbidden},
+		"kind outside grant": {clip, placement.ErrForbidden},
 		"ttl over token":     {placement.PostInput{Content: text.Content, TTLSeconds: 31}, placement.ErrRejected},
 	} {
 		if _, err := service.Post(ctx, nodeID, "ticker", principal, "agent-reject-"+name, attempt.input); !errors.Is(err, attempt.want) {
@@ -379,8 +381,28 @@ func TestPostgresCompositionPlacements(t *testing.T) {
 	if err := db.QueryRow(`SELECT deadline IS NOT NULL AND NOT EXISTS(SELECT FROM playback_intervals WHERE assignment_id=o.assignment_id) FROM node_overrides o WHERE node_id=$1`, nodeID).Scan(&armed); err != nil || !armed {
 		t.Fatal("legacy fallback", err)
 	}
+	// A signed guide may promote its current release, but it has no
+	// placement owner credential. It cannot strand the paused composition.
+	guide, _, err := repository.CreateWebMedia(ctx, media.Mutation{ActorID: actorID}, media.Media{ID: "00000000-0000-4000-8000-000000000313", Title: "Guide", URL: "https://apps.example/guide", AppAccess: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	temporary, err := assigner.AssignTarget(WithPlayback(ctx, PlaybackRequest{Policy: &ReturnPolicy{}}), assignment.Mutation{ActorID: actorID, IdempotencyKey: "protected-guide-0001"}, nodeID, assignment.Target{MediaID: guide.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen = temporary.Assignment.DesiredGeneration
+	if err := repository.AdvanceChoice(ctx, nodeID, gen, gen); !errors.Is(err, signals.ErrStale) {
+		t.Fatal("app discarded an active placement", err)
+	}
+	if _, changed, err := repository.ClearOverride(ctx, nodeID, gen, actorID, "cleared", ""); err != nil || !changed {
+		t.Fatal("lost protected composition", err)
+	}
+	if back, err := service.Snapshot(ctx, nodeID, operator); err != nil || len(back.Placements) != len(beforePause.Placements) || back.Placements[0].ID != beforePause.Placements[0].ID {
+		t.Fatal("lost protected placement", err)
+	}
 	beforeReassign := revision()
-	second := assign("assign-composition-0002", gen)
+	second := assign("assign-composition-0002", gen+1)
 	after, err := service.Snapshot(ctx, nodeID, operator)
 	if err != nil || after.AssignmentID != second.ID || len(after.Placements) != 0 || revision() <= beforeReassign {
 		t.Fatalf("reassignment must end placements and advance the revision: %#v, %v", after, err)

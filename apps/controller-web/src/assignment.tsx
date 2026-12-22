@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { components } from "@cuelight/api-client";
 import { Button, Card, CardContent, CardHeader, CardTitle, ErrorState, useToast } from "@cuelight/controller-ui";
 import { api, readApiResult } from "./api";
-import { getOptionalAssignment, queryKeys } from "./kit";
+import { getNode, getOptionalAssignment, queryKeys } from "./kit";
 import { MediaTargetField, mediaKindLabel } from "./components/MediaPicker";
 import { CompositionField } from "./components/CompositionField";
 import type { Composition } from "./composition-model";
@@ -74,22 +74,24 @@ export function NodeAssignmentComposer({ fixedNodeId, fixedMedia, fixedCompositi
   const media = kind === "media" ? fixedMedia ?? picked : undefined;
   const composition = kind === "composition" ? fixedComposition ?? pickedComposition : undefined;
   const currentQuery = useQuery({ queryKey: queryKeys.nodeAssignment(nodeId), queryFn: () => getOptionalAssignment(nodeId), enabled: nodeId !== "" });
+  const selected = useQuery({ queryKey: queryKeys.node(nodeId), queryFn: () => getNode(nodeId), enabled: nodeId !== "" });
   const edited = changedRemote?.nodeId === nodeId ? changedRemote : undefined;
   const remote = edited ?? currentRemote(currentQuery.data);
   const remoteLoading = nodeId !== "" && currentQuery.isPending;
 
   const mutation = useMutation({
     mutationFn: async () => {
-      if (!nodeId || (!media && !composition)) throw new Error("Choose both content and a screen.");
-      const node = readApiResult(await api.GET("/nodes/{nodeId}", { params: { path: { nodeId } } }));
+      const node = selected.data;
+      if (!nodeId || !node || (!media && !composition)) throw new Error("Choose both content and a screen.");
       const target = composition
         ? { compositionId: composition.id }
         : { mediaId: media!.id, deliveryMode: media!.kind === "web" || !deliveryMode ? undefined : deliveryMode };
       return readApiResult(await api.PUT("/nodes/{nodeId}/assignment", {
         params: { path: { nodeId }, header: { "If-Match": "*", "Idempotency-Key": crypto.randomUUID() } },
-        body: { ...target, expectedGeneration: node.desiredGeneration ?? 0, ...remoteBody(edited) },
+        body: { ...target, expectedGeneration: node.desiredGeneration ?? 0, expectedChoiceRevision: node.choiceRevision, ...remoteBody(edited) },
       }));
     },
+    onSettled: () => { void client.invalidateQueries({ queryKey: queryKeys.node(nodeId) }); },
     onSuccess: () => {
       void client.invalidateQueries({ queryKey: ["controller", "node-assignment", nodeId] });
       void client.invalidateQueries({ queryKey: ["controller", "node-status", nodeId] });
@@ -105,6 +107,7 @@ export function NodeAssignmentComposer({ fixedNodeId, fixedMedia, fixedCompositi
   const pending = nodeQuery.isPending;
   return <Card className="w-full">{title && <CardHeader><CardTitle>{title}</CardTitle></CardHeader>}<CardContent className={title ? "space-y-5" : "space-y-5 pt-5"}>
     {nodeQuery.error instanceof Error && <ErrorState title="Assignment options unavailable" description={nodeQuery.error.message} onRetry={() => void nodeQuery.refetch()} />}
+    {selected.error instanceof Error && <ErrorState title="Screen unavailable" description={selected.error.message} onRetry={() => void selected.refetch()} />}
     {fixedMedia && <p className="text-sm text-muted-foreground">{mediaKindLabel(fixedMedia)}: <strong className="text-foreground">{fixedMedia.title}</strong></p>}
     {fixedComposition && <p className="text-sm text-muted-foreground">Composition: <strong className="text-foreground">{fixedComposition.name}</strong></p>}
     {!fixed && <TargetKindField value={targetKind} onChange={setTargetKind} disabled={mutation.isPending} />}
@@ -121,6 +124,6 @@ export function NodeAssignmentComposer({ fixedNodeId, fixedMedia, fixedCompositi
       {currentQuery.isError && !edited && <p className="text-sm text-muted-foreground">This screen's remote settings could not be loaded; they stay as they are unless you change them.</p>}
     </div>
     {mutation.error instanceof Error && <p role="alert" className="text-sm text-destructive">{mutation.error.message}</p>}
-    <Button onClick={() => mutation.mutate()} disabled={pending || mutation.isPending || !nodeId || (!media && !composition)}>{mutation.isPending ? "Assigning…" : "Assign to screen"}</Button>
+    <Button onClick={() => mutation.mutate()} disabled={pending || mutation.isPending || !selected.data || (!media && !composition)}>{mutation.isPending ? "Assigning…" : "Assign to screen"}</Button>
   </CardContent></Card>;
 }

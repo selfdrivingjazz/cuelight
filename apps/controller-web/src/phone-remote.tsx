@@ -271,7 +271,8 @@ function useControls(sessionId: string, token: string, setStatus: (status: Remot
     async function poll() {
       while (!abort.signal.aborted) {
         try {
-          const response = await fetch(`/api/v1/remote/sessions/${encodeURIComponent(sessionId)}/controls?after=${encodeURIComponent(revision ?? "")}&waitSeconds=${revision === undefined ? 0 : 20}`, {
+          const query = revision === undefined ? "" : `?after=${encodeURIComponent(revision)}&waitSeconds=20`;
+          const response = await fetch(`/api/v1/remote/sessions/${encodeURIComponent(sessionId)}/controls${query}`, {
             headers: { Authorization: `Bearer ${token}` }, credentials: "omit", cache: "no-store", signal: abort.signal,
           });
           if (!response.ok) {
@@ -371,7 +372,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
           {controls.widgets.map(widget => <Control key={widget.id} widget={widget} emit={value => sendEvent({ type: "control", controlId: widget.id, revision: snapshot.revision, value })} />)}
         </section>
         <div className="remote-actions">{button("CH DOWN", "ChannelDown")}{button("Guide", "Guide")}{button("CH UP", "ChannelUp")}</div>
-      </> : mode === "trackpad" ? <><Trackpad send={sendEvent} /><RemoteKeyboard send={sendEvent} /></> : <>
+      </> : mode === "trackpad" ? <><Trackpad send={sendEvent} /><RemoteKeyboard send={event => event.type === "key" ? send(event.key) : sendEvent(event)} /></> : <>
       {snapshot?.override ? <div className="remote-actions">{button("CH DOWN", "ChannelDown")}{button("Guide", "Guide")}{button("CH UP", "ChannelUp")}</div> : <>
       <div className="remote-rockers">
         <div className="remote-rocker">{button("CH UP", "ChannelUp")}<span>CH</span>{button("CH DOWN", "ChannelDown")}</div>

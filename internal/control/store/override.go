@@ -236,7 +236,7 @@ func (s *Store) RunOverrides(ctx context.Context) {
 
 // AdoptOverride attaches a known previous app assignment to a stranded direct
 // assignment without touching the generation, authorizations, or player.
-func (s *Store) AdoptOverride(ctx context.Context, node, media string, generation int64) error {
+func (s *Store) AdoptOverride(ctx context.Context, node, media string, generation, revision int64) error {
 	return s.Transact(ctx, node, func(tx assignment.Transaction) error {
 		t := tx.(*assignmentTransaction)
 		result, err := t.tx.ExecContext(t.ctx, `INSERT INTO node_overrides(node_id,assignment_id,media_id,base_id,base_media,policy,resume_label,adopted)
@@ -245,12 +245,12 @@ func (s *Store) AdoptOverride(ctx context.Context, node, media string, generatio
  JOIN assignments a ON a.node_id=n.id AND a.desired_generation<c.desired_generation
  JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id AND m.app_access
  LEFT JOIN node_program_state s ON s.assignment_id=a.id AND s.event_epoch=n.event_epoch
- WHERE n.id=$1 AND n.desired_generation=$2 AND a.media_id=$3 AND `+signedAppSQL+`
+ WHERE n.id=$1 AND n.desired_generation=$2 AND n.choice_revision=$4 AND a.media_id=$3 AND `+signedAppSQL+`
  AND c.media_id IS NOT NULL AND NOT EXISTS (
    SELECT FROM assignments a JOIN releases r ON r.id=a.release_id WHERE a.id=c.id AND `+signedAppSQL+`)
  ORDER BY a.desired_generation DESC LIMIT 1 FOR SHARE OF m
  ON CONFLICT (node_id) DO UPDATE SET adopted=true
- WHERE node_overrides.adopted AND node_overrides.assignment_id=excluded.assignment_id AND node_overrides.base_id=excluded.base_id`, node, generation, media)
+ WHERE node_overrides.adopted AND node_overrides.assignment_id=excluded.assignment_id AND node_overrides.base_id=excluded.base_id`, node, generation, media, revision)
 		if err != nil {
 			return err
 		}

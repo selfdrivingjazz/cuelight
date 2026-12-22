@@ -233,19 +233,23 @@ func TestOnDemand(t *testing.T) {
 	current(12, web.ID)
 	check(`SELECT count(*)=0 FROM node_overrides`)
 	exec(`UPDATE media SET app_access=false WHERE id=$1`, guide.ID)
-	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); !errors.Is(err, assignment.ErrGenerationConflict) {
+	policy, _, err := repo.CurrentRemotePolicy(ctx, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 12, policy.ChoiceRevision); !errors.Is(err, assignment.ErrGenerationConflict) {
 		t.Fatal("adopted disabled app", err)
 	}
 	exec(`UPDATE media SET app_access=true WHERE id IN ($1,$2)`, guide.ID, web.ID)
 	// The current release is still a direct page despite the mutable opt-in.
-	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); err != nil {
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 12, policy.ChoiceRevision); err != nil {
 		t.Fatal(err)
 	}
-	if err := repo.AdoptOverride(ctx, node, web.ID, 12); !errors.Is(err, assignment.ErrGenerationConflict) {
+	if err := repo.AdoptOverride(ctx, node, web.ID, 12, policy.ChoiceRevision); !errors.Is(err, assignment.ErrGenerationConflict) {
 		t.Fatal("different adoption succeeded", err)
 	}
 	exec(`UPDATE media SET app_access=false WHERE id=$1`, web.ID)
-	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); err != nil {
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 12, policy.ChoiceRevision); err != nil {
 		t.Fatal(err)
 	}
 	current(12, web.ID)

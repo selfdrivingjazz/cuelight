@@ -37,10 +37,10 @@ type assignmentTransaction struct {
 	nodeID string
 }
 
-func (t *assignmentTransaction) CurrentGeneration() (int64, error) {
-	var generation int64
-	err := t.tx.QueryRowContext(t.ctx, `SELECT desired_generation FROM nodes WHERE id = $1`, t.nodeID).Scan(&generation)
-	return generation, wrap("read desired generation", err)
+func (t *assignmentTransaction) CurrentChoice() (int64, int64, error) {
+	var generation, revision int64
+	err := t.tx.QueryRowContext(t.ctx, `SELECT desired_generation,choice_revision FROM nodes WHERE id = $1`, t.nodeID).Scan(&generation, &revision)
+	return generation, revision, wrap("read screen choice", err)
 }
 
 func (t *assignmentTransaction) CurrentAssignment() (assignment.Assignment, bool, error) {

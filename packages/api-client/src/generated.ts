@@ -2780,6 +2780,11 @@ export interface components {
             deliveryMode?: "stream" | "cache_then_play";
             /** Format: int64 */
             expectedGeneration: number;
+            /**
+             * Format: int64
+             * @description Pass the displayed screen's choiceRevision to reject changes within the current assignment.
+             */
+            expectedChoiceRevision?: number;
             /** @description Omitted keeps the node's current assignment value (false when it has none), so a screen's phone remote survives reassignment. false also turns off an inherited showQr. */
             remoteInput?: boolean;
             /** @description Omitted keeps the node's current assignment value (false when it has none). Requires remoteInput to be true after inheritance. */
@@ -2854,7 +2859,7 @@ export interface components {
             sequence: number;
             /** @enum {string} */
             type: "key" | "text" | "pointer" | "wheel" | "control" | "clear_override";
-            /** @description Required for channel keys and Back to TV. Use the displayed control snapshot. */
+            /** @description Required for channel keys, app navigation (Enter, Escape, Backspace) and Back to TV. Use the displayed control snapshot. */
             choiceRevision?: number;
             revision?: string;
             controlId?: string;
@@ -3750,6 +3755,7 @@ export interface operations {
                 "application/json": {
                     baseMediaId: components["schemas"]["Id"];
                     expectedGeneration: number;
+                    expectedChoiceRevision: number;
                 };
             };
         };

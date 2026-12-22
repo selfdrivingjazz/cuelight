@@ -89,13 +89,14 @@ type Assignment struct {
 // the server publishes or reuses the release that presents it. Omitted
 // RemoteInput and ShowQR keep the node's current assignment values.
 type AssignmentInput struct {
-	MediaID            string `json:"mediaId,omitempty"`
-	PlaylistID         string `json:"playlistId,omitempty"`
-	CompositionID      string `json:"compositionId,omitempty"`
-	DeliveryMode       string `json:"deliveryMode,omitempty"`
-	ExpectedGeneration int64  `json:"expectedGeneration"`
-	RemoteInput        *bool  `json:"remoteInput,omitempty"`
-	ShowQR             *bool  `json:"showQr,omitempty"`
+	MediaID                string `json:"mediaId,omitempty"`
+	PlaylistID             string `json:"playlistId,omitempty"`
+	CompositionID          string `json:"compositionId,omitempty"`
+	DeliveryMode           string `json:"deliveryMode,omitempty"`
+	ExpectedGeneration     int64  `json:"expectedGeneration"`
+	ExpectedChoiceRevision *int64 `json:"expectedChoiceRevision,omitempty"`
+	RemoteInput            *bool  `json:"remoteInput,omitempty"`
+	ShowQR                 *bool  `json:"showQr,omitempty"`
 }
 
 type Upload struct {

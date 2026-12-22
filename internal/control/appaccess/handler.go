@@ -378,6 +378,9 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 		switch {
 		case err == nil:
 			response.Events, response.NextSequence = events.Events, events.NextSequence
+			if events.ChoiceRevision > 0 {
+				response.ChoiceRevision = events.ChoiceRevision
+			}
 		case errors.Is(err, remote.ErrSessionMissing), errors.Is(err, remote.ErrExpired):
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 			return
@@ -406,7 +409,9 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 			writeError(w, ErrUnauthorized)
 			return
 		}
-		response.ChoiceRevision = current.ChoiceRevision
+		if len(response.Events) == 0 {
+			response.ChoiceRevision = current.ChoiceRevision
+		}
 	}
 	response.Remote = h.remote(r.Context(), grant.NodeID)
 	writeJSON(w, http.StatusOK, response)

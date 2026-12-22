@@ -55,11 +55,12 @@ type Target struct {
 	PlaylistID string
 	// CompositionID is omitted from RequestDigest when empty so digests of
 	// media and playlist requests recorded before compositions stay stable.
-	CompositionID      string `json:",omitempty"`
-	DeliveryMode       string
-	RemoteInput        *bool
-	ShowQR             *bool
-	ExpectedGeneration *int64
+	CompositionID          string `json:",omitempty"`
+	DeliveryMode           string
+	RemoteInput            *bool
+	ShowQR                 *bool
+	ExpectedGeneration     *int64
+	ExpectedChoiceRevision *int64 `json:",omitempty"`
 }
 
 // Publisher publishes, or reuses by digest, the signed release presenting a
@@ -123,7 +124,7 @@ type Repository interface {
 // history remains append-only while the five authorization role slots are
 // replaced atomically with the desired generation change.
 type Transaction interface {
-	CurrentGeneration() (int64, error)
+	CurrentChoice() (generation, revision int64, err error)
 	CurrentAssignment() (Assignment, bool, error)
 	ReleaseByID(string) (canonical.EnvelopeV1, bool, error)
 	AssignedRelease(releaseDigest string, atMostGeneration int64) (Assignment, bool, error)
@@ -202,7 +203,7 @@ func (s Service) AssignTarget(ctx context.Context, mutation Mutation, nodeID str
 			return nil
 		}
 
-		currentGeneration, err := tx.CurrentGeneration()
+		currentGeneration, revision, err := tx.CurrentChoice()
 		if err != nil {
 			return err
 		}
@@ -212,6 +213,9 @@ func (s Service) AssignTarget(ctx context.Context, mutation Mutation, nodeID str
 		}
 		if expected != currentGeneration {
 			return &GenerationConflictError{Expected: expected, Actual: currentGeneration}
+		}
+		if target.ExpectedChoiceRevision != nil && *target.ExpectedChoiceRevision != revision {
+			return ErrGenerationConflict
 		}
 		if currentGeneration == math.MaxInt64 {
 			return ErrGenerationExhausted
@@ -340,7 +344,8 @@ func (e *GenerationConflictError) Error() string {
 func (e *GenerationConflictError) Unwrap() error { return ErrGenerationConflict }
 
 func validateTarget(nodeID string, target Target) error {
-	if nodeID == "" || (target.ExpectedGeneration != nil && *target.ExpectedGeneration < 0) {
+	if nodeID == "" || (target.ExpectedGeneration != nil && *target.ExpectedGeneration < 0) ||
+		(target.ExpectedChoiceRevision != nil && *target.ExpectedChoiceRevision < 0) {
 		return ErrInvalidAssignment
 	}
 	targets := 0

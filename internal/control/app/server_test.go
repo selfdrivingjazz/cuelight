@@ -4,9 +4,41 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 )
+
+func TestDrainPollsPreservesWrites(t *testing.T) {
+	for _, target := range []struct {
+		method, path string
+		poll         bool
+	}{
+		{"GET", "/api/v1/browser-node/player/assignment?waitSeconds=25", true},
+		{"GET", "/api/v1/app/remote/events?after=5&waitSeconds=25", true},
+		{"GET", "/api/v1/remote/sessions/id/controls?after=&waitSeconds=20", true},
+		{"POST", "/api/v1/app/signals:exchange", true},
+		{"PUT", "/api/v1/nodes/id/assignment", false},
+	} {
+		lifetime, stop := context.WithCancel(t.Context())
+		r := httptest.NewRequest(target.method, target.path, nil)
+		h := drainPolls(lifetime, http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+			stop()
+			if !target.poll {
+				if req.Context() != r.Context() {
+					t.Fatal("assignment inherited the shutdown signal")
+				}
+				return
+			}
+			select {
+			case <-req.Context().Done():
+			case <-time.After(time.Second):
+				t.Fatal("long poll blocked shutdown:", target.path)
+			}
+		}))
+		h.ServeHTTP(httptest.NewRecorder(), r)
+	}
+}
 
 func TestServeMarksUnreadyBeforeGracefulShutdown(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

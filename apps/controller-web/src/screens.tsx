@@ -281,7 +281,7 @@ function BulkAssignmentComposer({ nodes, onClose }: { nodes: readonly Node[]; on
         readApiResult(await api.PUT("/nodes/{nodeId}/assignment", {
           params: { path: { nodeId: node.id }, header: { "If-Match": etag, "Idempotency-Key": crypto.randomUUID() } },
           // Remote settings are omitted so each screen keeps its own.
-          body: { ...target, expectedGeneration: node.desiredGeneration ?? 0 },
+          body: { ...target, expectedGeneration: node.desiredGeneration ?? 0, expectedChoiceRevision: node.choiceRevision },
         }));
       }
     },

@@ -29,7 +29,7 @@ type Policy struct {
 	ChoiceRevision int64
 	LineupReady    bool
 	Override       bool
-	ResumedApp     bool
+	SignedApp      bool
 	SignalPending  bool
 	Enabled        bool
 	ShowQR         bool
@@ -73,8 +73,9 @@ type SessionCreated struct {
 }
 
 type EventPage struct {
-	Events       []Event `json:"events"`
-	NextSequence int64   `json:"nextSequence"`
+	ChoiceRevision int64   `json:"-"`
+	Events         []Event `json:"events"`
+	NextSequence   int64   `json:"nextSequence"`
 }
 
 type session struct {
@@ -450,6 +451,10 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 	}
 	value.windowCount++
 	tune := event.isTune()
+	if event.Type == "key" && (event.Key == "Enter" || event.Key == "Escape" || event.Key == "Backspace") &&
+		(policy.SignedApp || event.ChoiceRevision != 0) && event.ChoiceRevision != policy.ChoiceRevision {
+		return ErrStale
+	}
 	if event.Type == "clear_override" && (!policy.Override || event.Revision != interruptionRevision(current)) {
 		return ErrStale
 	}
@@ -468,7 +473,7 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		}
 		// A cursor poll doesn't imply that the channel list has loaded.
 		// A pending durable command must also be superseded durably.
-		durable := policy.Override || policy.ResumedApp && (!policy.LineupReady || value.generation != current || value.appListening != current || policy.SignalPending)
+		durable := policy.Override || policy.SignedApp && (!policy.LineupReady || value.generation != current || value.appListening != current || policy.SignalPending)
 		if err := choices.PhoneChoice(ctx, value.nodeID, current, event.ChoiceRevision, event.Key, durable); err != nil {
 			return err
 		}
@@ -541,6 +546,17 @@ func (s *Service) poll(ctx context.Context, nodeID, id string, appGeneration, af
 				page.Events = append(page.Events, event)
 				page.NextSequence = event.Sequence
 			}
+		}
+		// Sample the fence while still excluding phone posts. A second
+		// relative key may arrive between this page and reauthentication.
+		// Its revision belongs to the next page, not this one.
+		if appGeneration != 0 && len(page.Events) != 0 {
+			policy, generation, err := s.Policies.CurrentRemotePolicy(ctx, nodeID)
+			if err != nil || generation != appGeneration || !policy.Enabled {
+				s.mutex.Unlock()
+				return EventPage{}, ErrDisabled
+			}
+			page.ChoiceRevision = policy.ChoiceRevision
 		}
 		wake := value.wake
 		s.mutex.Unlock()

@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Page, type Route } from "@playwright/test";
 
 const pageInfo = { nextCursor: null, previousCursor: null, hasMore: false };
-const node = { id: "11111111-1111-1111-1111-111111111111", name: "Lobby display", credentialState: "active", desiredGeneration: 4, observedGeneration: 4 };
+const node = { id: "11111111-1111-1111-1111-111111111111", name: "Lobby display", credentialState: "active", desiredGeneration: 4, observedGeneration: 4, choiceRevision: 12 };
 const uploadedAsset = { id: "55555555-5555-5555-5555-555555555555", name: "poster.webp", artifact: { digest: "a".repeat(64), size: 68, mediaType: "image/png", state: "ready" } };
 const videoAsset = { id: "66666666-6666-6666-6666-666666666666", name: "lobby-loop.mp4", artifact: { digest: "b".repeat(64), size: 697_200, mediaType: "video/mp4", state: "ready" } };
 const createdMedia = {
@@ -466,11 +466,11 @@ test("operator adds a web page as media and assigns it to a screen by media id",
   await expect(page.getByLabel("Allow remote control")).toBeChecked();
   await page.getByRole("button", { name: "Assign to screen" }).click();
   await expect(page.getByRole("region", { name: "Notifications" }).getByRole("status").filter({ hasText: "Assignment updated." })).toBeVisible();
-  expect(capture.assignmentBodies).toEqual([{ mediaId: webMedia.id, expectedGeneration: 4 }]);
+  expect(capture.assignmentBodies).toEqual([{ mediaId: webMedia.id, expectedGeneration: 4, expectedChoiceRevision: 12 }]);
   await page.getByLabel("Allow remote control").uncheck();
   await page.getByRole("button", { name: "Assign to screen" }).click();
   await expect.poll(() => capture.assignmentBodies.length).toBe(2);
-  expect(capture.assignmentBodies[1]).toEqual({ mediaId: webMedia.id, expectedGeneration: 4, remoteInput: false, showQr: false });
+  expect(capture.assignmentBodies[1]).toEqual({ mediaId: webMedia.id, expectedGeneration: 4, expectedChoiceRevision: 12, remoteInput: false, showQr: false });
 });
 
 test("assignment composer picks any media kind from one picker", async ({ page }) => {
@@ -588,13 +588,16 @@ test("phone remote preserves legacy controls and orders rapid input", async ({ p
 });
 
 test("phone trackpad taps click at the virtual cursor and keyboard posts text", async ({ page }) => {
-  await installControllerApi(page);
+  const remote = await installFakeControls(page);
+  remote.set({ revision: "current_controls_1", choiceRevision: 23, controls: null });
+  const initial = page.waitForRequest("**/api/v1/remote/sessions/session/controls**");
   const events: Array<Record<string, unknown>> = [];
   await page.route("**/api/v1/remote/sessions/session/events", async (route) => {
     events.push(route.request().postDataJSON() as Record<string, unknown>);
     await route.fulfill({ status: 202, body: "" });
   });
   await page.goto("/remote/session#token=remote-token");
+  expect(new URL((await initial).url()).search).toBe("");
   await page.getByRole("tab", { name: "Trackpad" }).click();
   await page.getByRole("application", { name: "Trackpad" }).click();
   await expect.poll(() => events.length).toBe(1);
@@ -603,8 +606,14 @@ test("phone trackpad taps click at the virtual cursor and keyboard posts text", 
   await expect(page.getByLabel("Type on screen")).toBeFocused();
   await page.keyboard.type("hi");
   await page.keyboard.press("Enter");
-  await expect.poll(() => events.length).toBe(4);
-  expect(events.slice(1)).toMatchObject([{ type: "text", text: "h" }, { type: "text", text: "i" }, { type: "key", key: "Enter" }]);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Backspace");
+  await page.getByRole("button", { name: "Esc", exact: true }).click();
+  await expect.poll(() => events.length).toBe(7);
+  expect(events.slice(1)).toMatchObject([
+    { type: "text", text: "h" }, { type: "text", text: "i" },
+    ...["Enter", "Escape", "Backspace", "Escape"].map(key => ({ type: "key", key, choiceRevision: 23 })),
+  ]);
   const sequences = events.map((event) => event.sequence as number);
   expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
 });
