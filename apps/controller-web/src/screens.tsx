@@ -262,7 +262,7 @@ export function ScreenWall({ nodes, selectedIds, onSelectedChange }: { nodes: re
   </div>)}</div>;
 }
 
-function BulkAssignmentComposer({ nodes, onClose }: { nodes: readonly Node[]; onClose: () => void }) {
+function BulkAssignmentComposer({ nodes, onAssigned, onClose }: { nodes: readonly Node[]; onAssigned: (id: string) => void; onClose: () => void }) {
   const client = useQueryClient();
   const [targetKind, setTargetKind] = React.useState<TargetKind>("media");
   const [media, setMedia] = React.useState<components["schemas"]["Media"]>();
@@ -283,14 +283,17 @@ function BulkAssignmentComposer({ nodes, onClose }: { nodes: readonly Node[]; on
           // Remote settings are omitted so each screen keeps its own.
           body: { ...target, expectedGeneration: node.desiredGeneration ?? 0, expectedChoiceRevision: node.choiceRevision },
         }));
+        // Remove only confirmed writes. A retry starts with the failed
+        // screen, not a new generation on every earlier screen.
+        onAssigned(node.id);
       }
     },
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: ["controller", "node-assignment"] });
-      void client.invalidateQueries({ queryKey: ["controller", "node-expected"] });
-      void client.invalidateQueries({ queryKey: ["controller", "node-placements"] });
-      onClose();
+    onSettled: async () => {
+      await Promise.all(["nodes", "node", "node-assignment", "node-expected", "node-placements"].map(
+        key => client.invalidateQueries({ queryKey: ["controller", key] }),
+      ));
     },
+    onSuccess: onClose,
   });
   return <Card className="border-primary/50"><CardHeader><CardTitle>Assign content to {nodes.length} {nodes.length === 1 ? "screen" : "screens"}</CardTitle></CardHeader><CardContent className="space-y-4">
     <TargetKindField value={targetKind} onChange={setTargetKind} disabled={mutation.isPending} />
@@ -329,7 +332,9 @@ export function ScreensPage() {
         {visibleSelection.length > 0 && <Button size="sm" variant="secondary" aria-expanded={bulkOpen} onClick={() => setBulkOpen((open) => !open)}>Assign selected</Button>}
       </div>}
     </Toolbar>
-    {bulkOpen && selectedNodes.length > 0 && <BulkAssignmentComposer nodes={selectedNodes} onClose={() => setBulkOpen(false)} />}
+    {bulkOpen && selectedNodes.length > 0 && <BulkAssignmentComposer nodes={selectedNodes}
+      onAssigned={id => setSelectedIds(previous => nextNodeSelection(previous, id, false))}
+      onClose={() => setBulkOpen(false)} />}
     {items.length
       ? <ScreenWall nodes={items} selectedIds={visibleSelection} onSelectedChange={(nodeId, selected) => setSelectedIds((previous) => nextNodeSelection(previous, nodeId, selected))} />
       : <EmptyState title={search.search ? "No matching screens" : "No screens yet"} description={search.search ? "Try a different name." : "Pair a TV browser with a code, or enroll the desktop node app."} action={<Button asChild><Link to="/pair">Pair a screen</Link></Button>} />}

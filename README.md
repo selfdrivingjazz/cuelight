@@ -283,8 +283,9 @@ require `media_read,media_write`; playback also requires `node_read,assignment_w
   time. In MCP pass one of `for_seconds`, `until_time` (RFC 3339), or
   `until_end: true`. Current players use a timer for the last option: the
   file's measured duration from first confirmed playback. An offline screen
-  picks up the return on reconnect. Four plays per screen or requester are
-  allowed in ten seconds.
+  picks up the return on reconnect. The limit is four temporary plays per
+  screen or requester in ten seconds. Permanent assignments (`override: false`)
+  do not count toward this limit.
 - **Back to TV** (`clear_override` with `node`, `node_read,assignment_write`)
   restores the original signed content, delivery settings and any unexpired
   placements. A pinned tune to the base app also ends the interruption.
@@ -299,8 +300,11 @@ require `media_read,media_write`; playback also requires `node_read,assignment_w
   requests, include `expectedChoiceRevision` alongside `expectedGeneration`.
   Phone channel keys, keyboard navigation and Back to TV use the revision
   from the displayed controls.
-- Tuning within a temporary guide keeps that guide on screen and cancels
-  its return timer. An app or phone cannot discard active zone placements.
+- Tuning within a temporary Cable guide keeps that guide on screen and
+  cancels its return timer. If another app interrupts Cable, a phone channel
+  key restores Cable and tunes there. Already-open Cable 0.4.5 guides keep
+  receiving ordinary phone keys. An app or phone cannot discard active zone
+  placements.
 - A non-looping video reports `ended` when it finishes. This ends its playback
   record, not its interruption; the selected return policy still applies.
 - **Library → Uploads** lists completed uploads and imports. Control keeps

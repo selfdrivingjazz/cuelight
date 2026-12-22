@@ -27,7 +27,7 @@ func (s *Store) AdvanceChoice(ctx context.Context, node string, generation, expe
  AND (NOT EXISTS(SELECT FROM node_overrides WHERE node_id=n.id) OR (
    EXISTS(SELECT FROM node_overrides o JOIN assignments a ON a.id=o.assignment_id
           JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id
-          WHERE o.node_id=n.id AND a.desired_generation=n.desired_generation AND m.app_access AND `+signedAppSQL+`
+          WHERE o.node_id=n.id AND a.desired_generation=n.desired_generation AND m.app_access AND `+signedCableSQL+`
           FOR SHARE OF m)
    AND NOT EXISTS(SELECT FROM node_placements WHERE node_id=n.id AND expires_at>clock_timestamp())))
  RETURNING id,choice_revision

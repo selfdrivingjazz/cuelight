@@ -29,7 +29,8 @@ type Policy struct {
 	ChoiceRevision int64
 	LineupReady    bool
 	Override       bool
-	SignedApp      bool
+	Cable          bool
+	LegacyReport   bool
 	SignalPending  bool
 	Enabled        bool
 	ShowQR         bool
@@ -452,7 +453,7 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 	value.windowCount++
 	tune := event.isTune()
 	if event.Type == "key" && (event.Key == "Enter" || event.Key == "Escape" || event.Key == "Backspace") &&
-		(policy.SignedApp || event.ChoiceRevision != 0) && event.ChoiceRevision != policy.ChoiceRevision {
+		(policy.Cable || event.ChoiceRevision != 0) && event.ChoiceRevision != policy.ChoiceRevision {
 		return ErrStale
 	}
 	if event.Type == "clear_override" && (!policy.Override || event.Revision != interruptionRevision(current)) {
@@ -473,7 +474,11 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		}
 		// A cursor poll doesn't imply that the channel list has loaded.
 		// A pending durable command must also be superseded durably.
-		durable := policy.Override || policy.SignedApp && (!policy.LineupReady || value.generation != current || value.appListening != current || policy.SignalPending)
+		// A running 0.4.5 document reports state but does not declare
+		// lineupReady or understand remote.tune.v1. Keep using key events
+		// for that document. A new assignment never inherits this report.
+		legacy := policy.Cable && policy.LegacyReport
+		durable := !tune || !legacy && (policy.Override || policy.Cable && (!policy.LineupReady || value.generation != current || value.appListening != current || policy.SignalPending))
 		if err := choices.PhoneChoice(ctx, value.nodeID, current, event.ChoiceRevision, event.Key, durable); err != nil {
 			return err
 		}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -28,6 +29,12 @@ func TestChoiceInputMatrix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ordinary, _, err := repo.CreateWebMedia(t.Context(), media.Mutation{ActorID: guide.CreatedBy}, media.Media{
+		ID: "00000000-0000-4000-8000-000000000315", Title: guide.Title, URL: "https://apps.example/game/?deployment=campus", AppAccess: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	type input struct{ name, kind string }
 	inputs := []input{
 		{"ChannelUp", "channel"}, {"ChannelDown", "channel"}, {"Guide", "channel"}, {"ChannelNumber:66", "channel"}, {"phone-back", "phone-back"},
@@ -37,7 +44,7 @@ func TestChoiceInputMatrix(t *testing.T) {
 		{"operator-assignment", "permanent"},
 		{"mcp-clear", "clear"}, {"kiosk-back", "clear"}, {"dashboard-back", "clear"}, {"expiry", "expiry"}, {"failure", "failure"}, {"adopt", "adopt"}, {"restore", "restore"},
 	}
-	for _, phase := range []string{"ready", "launching", "interrupted", "temporary-guide", "stranded"} {
+	for _, phase := range []string{"ready", "launching", "interrupted", "temporary-guide", "stranded", "legacy-guide", "ordinary-app", "app-over-cable", "empty", "off-air", "watching"} {
 		t.Run(phase, func(t *testing.T) {
 			tx, err := db.BeginTx(t.Context(), nil)
 			if err != nil {
@@ -110,17 +117,50 @@ func TestChoiceInputMatrix(t *testing.T) {
 				if err := assign(read(), guide.ID, "setup", true); err != nil {
 					t.Fatal(err)
 				}
-			}
-			start := read()
-			if phase == "temporary-guide" {
 				openGuide()
 			}
-			if phase == "ready" {
-				exec(`INSERT INTO node_program_state(node_id,assignment_id,event_epoch,seq,state,seen_at) VALUES($1,$2,$1,1,'{"lineupReady":true}',now())`, node, start.assignment)
+			if phase == "ordinary-app" || phase == "app-over-cable" {
+				if err := assign(read(), ordinary.ID, "setup", phase == "app-over-cable"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			start := read()
+			var state string
+			switch phase {
+			case "ready", "empty", "off-air":
+				state = `{"state":"guide","lineupReady":true}`
+			case "watching":
+				state = `{"state":"playing","channel":{"id":"00000000-0000-4000-8000-000000000067","name":"Weather","number":67},"lineupReady":true}`
+			case "legacy-guide":
+				state = `{"state":"guide"}`
+			case "ordinary-app", "app-over-cable":
+				// A signed game's own report is not a Cable capability.
+				state = `{"state":"playing","level":3}`
+			}
+			if state != "" {
+				exec(`INSERT INTO node_program_state(node_id,assignment_id,event_epoch,seq,state,seen_at) VALUES($1,$2,$1,1,$3,now())`, node, start.assignment, state)
+			}
+			// Local input is resolved by the document before claiming. Enter
+			// selects from a populated grid; Back exits the player. A legacy
+			// document never claims a revision for a local gesture.
+			claims := func(in input) bool {
+				if in.kind == "navigation" {
+					if in.name == "Enter" {
+						return phase == "ready"
+					}
+					return phase == "watching"
+				}
+				if start.media != guide.ID || phase == "launching" || phase == "legacy-guide" {
+					return false
+				}
+				if phase == "empty" || phase == "off-air" {
+					return in.name == "local-guide"
+				}
+				return true
 			}
 			signedCommand := func() {
 				exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at)
- SELECT id,event_epoch,$2,gen_random_uuid(),'cable.tune.v1','{"channel":67}',clock_timestamp()+interval '45 seconds' FROM nodes WHERE id=$1
+ SELECT id,event_epoch,$2,gen_random_uuid(),'cable.tune.v1','{"key":"ChannelNumber:67","channelId":"00000000-0000-4000-8000-000000000067"}',clock_timestamp()+interval '45 seconds' FROM nodes WHERE id=$1
  ON CONFLICT(node_id) DO UPDATE SET id=excluded.id,assignment_id=excluded.assignment_id,type=excluded.type,payload=excluded.payload`, node, read().assignment)
 			}
 			if phase == "launching" {
@@ -153,7 +193,7 @@ func TestChoiceInputMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if phase == "ready" {
+				if state != "" {
 					if _, err := sessions.PollApp(ctx, node, phone.ID, start.generation, 0, time.Millisecond); err != nil {
 						t.Fatal(err)
 					}
@@ -176,11 +216,11 @@ func TestChoiceInputMatrix(t *testing.T) {
 						if err := sessions.Post(ctx, phone.ID, phone.Token, e); err != nil || in.kind != "navigation" {
 							return err
 						}
-						if s.media != guide.ID || phase != "ready" {
-							return nil
-						}
 						fallthrough
 					case "local":
+						if !claims(in) {
+							return nil
+						}
 						return repo.AppChoice(ctx, grant, s.revision, func(c context.Context) bool { _, err := apps.Authenticate(c, token.Token); return err == nil })
 					case "signed":
 						_, restored, err := repo.ClearOverride(req, node, s.generation, guide.CreatedBy, "tuned", guide.ID)
@@ -227,10 +267,8 @@ func TestChoiceInputMatrix(t *testing.T) {
 					switch in.kind {
 					case "phone-back", "clear", "expiry", "failure":
 						return start.base != ""
-					case "local":
-						return start.media == guide.ID
-					case "navigation":
-						return phase == "ready"
+					case "local", "navigation":
+						return claims(in)
 					case "volume", "adopt":
 						return false
 					default:
@@ -251,8 +289,23 @@ func TestChoiceInputMatrix(t *testing.T) {
 				if changes(winner) && winner.kind != "restore" && winner.kind != "play" && after.base != "" {
 					t.Fatal("timer survived", winner.name)
 				}
-				if winner.kind == "channel" && phase != "ready" && after.media == guide.ID && (after.mail == "" || after.mail == start.mail) {
-					t.Fatal("startup command lost", winner.name)
+				if winner.kind == "channel" {
+					switch phase {
+					case "interrupted", "app-over-cable", "launching", "temporary-guide":
+						if after.media != guide.ID || after.mail == "" || after.mail == start.mail {
+							t.Fatal("phone did not target Cable", winner.name, after)
+						}
+						cmd, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: after.generation}, nil)
+						var payload struct{ Key string }
+						if err != nil || cmd == nil || cmd.Type != "remote.tune.v1" || cmd.ChoiceRevision != after.revision || json.Unmarshal(cmd.Payload, &payload) != nil || payload.Key != winner.name {
+							t.Fatal("missing restored channel command", winner.name, cmd, err)
+						}
+					default:
+						page, err := sessions.Poll(ctx, node, phone.ID, 0, 0)
+						if err != nil || after.mail != "" || len(page.Events) != 1 || page.Events[0].Key != winner.name {
+							t.Fatal("expected ordinary phone event", winner.name, page, err)
+						}
+					}
 				}
 				if winner.kind == "adopt" && phase == "stranded" && after.base == "" {
 					t.Fatal("missing adopted base")

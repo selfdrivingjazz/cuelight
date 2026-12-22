@@ -77,7 +77,7 @@ func TestNewGuideStartupMailbox(t *testing.T) {
 	ctx := t.Context()
 	repo, db, node, guide, put := remoteGuide(t)
 	assigned := put("new-launch-guide-00001", `{"mediaId":"`+guide.ID+`","expectedGeneration":0,"remoteInput":true}`)
-	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'cable.tune.v1','{}',now()+interval '1 minute')`, node, assigned.ID); err != nil {
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'cable.tune.v1','{"key":"Guide"}',now()+interval '1 minute')`, node, assigned.ID); err != nil {
 		t.Fatal(err)
 	}
 	sessions := remote.Service{Policies: repo, PublicURL: "https://control.example"}

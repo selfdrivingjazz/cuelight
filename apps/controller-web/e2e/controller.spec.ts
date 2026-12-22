@@ -473,6 +473,39 @@ test("operator adds a web page as media and assigns it to a screen by media id",
   expect(capture.assignmentBodies[1]).toEqual({ mediaId: webMedia.id, expectedGeneration: 4, expectedChoiceRevision: 12, remoteInput: false, showQr: false });
 });
 
+test("bulk assignment refreshes after a tune and retries only unfinished screens", async ({ page }) => {
+  const capture = await installControllerApi(page);
+  const second = { ...node, id: "00000000-0000-4000-8000-000000000002", name: "Side display" };
+  const attempts: number[] = [];
+  await page.route(/\/api\/v1\/nodes(?:\?.*)?$/, route => route.fulfill({ json: { items: [node, second], page: pageInfo } }));
+  await page.route(`**/api/v1/nodes/${second.id}/status`, route => route.fulfill({ json: {
+    eventEpoch: second.id, sequence: 4, desiredGenerationSeen: 4, observedGeneration: 4, presentationKind: "web", conditions: [],
+  } }));
+  await page.route(`**/api/v1/nodes/${second.id}/assignment`, async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: {}, headers: { ETag: '"generation:4"' } });
+    attempts.push(route.request().postDataJSON().expectedChoiceRevision);
+    if (attempts.length === 1) {
+      second.choiceRevision++;
+      return route.fulfill({ status: 409, json: { title: "Screen changed", status: 409 } });
+    }
+    return route.fulfill({ status: 201, json: { nodeId: second.id, desiredGeneration: 5 } });
+  });
+  await page.goto("/screens");
+  await page.getByLabel("Select all screens").check();
+  await page.getByRole("button", { name: "Assign selected" }).click();
+  await page.getByRole("button", { name: "Choose content" }).click();
+  const picker = page.getByRole("dialog", { name: "Choose content" });
+  await picker.getByRole("radio", { name: "Web" }).click();
+  await picker.getByRole("button", { name: "Remote app, Cuelight app" }).click();
+  const assign = page.getByRole("button", { name: "Assign", exact: true });
+  await assign.click();
+  await expect(page.getByText("Assign content to 1 screen", { exact: true })).toBeVisible();
+  await assign.click();
+  await expect(page.getByRole("button", { name: "Assign selected" })).toHaveCount(0);
+  expect(capture.assignmentBodies).toHaveLength(1);
+  expect(attempts).toEqual([12, 13]);
+});
+
 test("assignment composer picks any media kind from one picker", async ({ page }) => {
   const capture = await installControllerApi(page, true);
   await authenticate(page);

@@ -38,7 +38,7 @@ func remoteGuide(t *testing.T) (*Store, *sql.DB, string, media.Media, func(strin
 	if _, err := db.ExecContext(ctx, `INSERT INTO node_credentials (node_id, serial, not_after) VALUES ($1, 'serial', now() + interval '1 day')`, nodeID); err != nil {
 		t.Fatal(err)
 	}
-	guide, _, err := repository.CreateWebMedia(ctx, media.Mutation{ActorID: actorID}, media.Media{ID: "00000000-0000-4000-8000-000000000313", URL: "https://apps.example/guide", Title: "Guide", AppAccess: true})
+	guide, _, err := repository.CreateWebMedia(ctx, media.Mutation{ActorID: actorID}, media.Media{ID: "00000000-0000-4000-8000-000000000313", URL: "https://apps.example/guide/?deployment=campus", Title: "Guide", AppAccess: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +170,7 @@ func TestAppChoiceWinsOverDelayedPlayback(t *testing.T) {
 			t.Fatal(w.Code, w.Body.String())
 		}
 	}
-	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'cable.tune.v1','{}',now()+interval '1 minute')`, node, assigned.ID); err != nil {
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'cable.tune.v1','{"key":"Guide"}',now()+interval '1 minute')`, node, assigned.ID); err != nil {
 		t.Fatal(err)
 	}
 	post(`{}`, 400)

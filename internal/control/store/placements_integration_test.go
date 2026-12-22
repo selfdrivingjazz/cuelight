@@ -383,7 +383,7 @@ func TestPostgresCompositionPlacements(t *testing.T) {
 	}
 	// A signed guide may promote its current release, but it has no
 	// placement owner credential. It cannot strand the paused composition.
-	guide, _, err := repository.CreateWebMedia(ctx, media.Mutation{ActorID: actorID}, media.Media{ID: "00000000-0000-4000-8000-000000000313", Title: "Guide", URL: "https://apps.example/guide", AppAccess: true})
+	guide, _, err := repository.CreateWebMedia(ctx, media.Mutation{ActorID: actorID}, media.Media{ID: "00000000-0000-4000-8000-000000000313", Title: "Guide", URL: "https://apps.example/guide/?deployment=campus", AppAccess: true})
 	if err != nil {
 		t.Fatal(err)
 	}
