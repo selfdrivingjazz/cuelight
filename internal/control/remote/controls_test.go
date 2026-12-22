@@ -46,6 +46,53 @@ func TestControlSchemaAndValues(t *testing.T) {
 	}
 }
 
+func TestPhoneControlsDuringInterruption(t *testing.T) {
+	ctx := t.Context()
+	s := &Service{Policies: policies{Policy{Enabled: true, Override: true, ChoiceRevision: 3}}, PublicURL: "https://control.example"}
+	phone, err := s.Create(ctx, "screen", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := ControlSnapshot{Revision: "scoreboard-action-1", Controls: &ControlSet{Version: 1, Title: "Score", Widgets: []Widget{{ID: "goal", Label: "Goal", Type: "button"}}}}
+	if err := s.SetControls(ctx, "screen", 2, app); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := s.ReadControls(ctx, phone.ID, phone.Token, "", 0)
+	if err != nil || !snapshot.Override || snapshot.ChoiceRevision != 3 || snapshot.Controls != app.Controls || snapshot.Revision != app.Revision {
+		t.Fatal("missing app controls or return action", snapshot, err)
+	}
+	inputs := []Event{
+		{Type: "key", Key: "Mute"}, {Type: "key", Key: "ArrowRight"}, {Type: "key", Key: "Enter"},
+		{Type: "text", Text: "score"}, {Type: "pointer", X: .5, Y: .2, State: "click"}, {Type: "wheel", DeltaY: 2},
+		{Type: "control", Revision: snapshot.Revision, ControlID: "goal", Value: true},
+	}
+	for i, event := range inputs {
+		event.Sequence = int64(i + 1)
+		if err := s.Post(ctx, phone.ID, phone.Token, event); err != nil {
+			t.Fatal(event.Type, err)
+		}
+	}
+	for _, event := range []Event{
+		{Sequence: 8, Type: "clear_override", Revision: snapshot.Revision, ChoiceRevision: 2},
+		{Sequence: 9, Type: "control", Revision: "previous-scoreboard", ControlID: "goal", Value: true},
+		{Sequence: 10, Type: "key", Key: "ChannelUp", ChoiceRevision: 2},
+	} {
+		if !errors.Is(s.Post(ctx, phone.ID, phone.Token, event), ErrStale) {
+			t.Fatal("accepted stale input", event.Type)
+		}
+	}
+	page, err := s.Poll(ctx, "screen", phone.ID, 0, 0)
+	if err != nil || len(page.Events) != len(inputs) {
+		t.Fatal("wrong delivered inputs", page, err)
+	}
+	for i, event := range page.Events {
+		event.Sequence = 0
+		if event != inputs[i] {
+			t.Fatal("changed input", event)
+		}
+	}
+}
+
 func TestPhoneControlsFollowAssignmentNotPhoneLifetime(t *testing.T) {
 	now := time.Unix(1000, 0)
 	ctx := context.Background()

@@ -279,7 +279,7 @@ func TestChoiceInputMatrix(t *testing.T) {
 					return errors.Is(err, remote.ErrStale) || errors.Is(err, signals.ErrStale) || errors.Is(err, assignment.ErrGenerationConflict) || errors.Is(err, ErrStaleObservation) || errors.Is(err, appaccess.ErrUnauthorized)
 				}
 				err = apply(winner)
-				if err != nil && (!allowedRejection(err) || changes(winner) || winner.kind == "adopt" && phase == "stranded") {
+				if err != nil && (!allowedRejection(err) || changes(winner) || winner.kind == "volume" || winner.kind == "navigation" || winner.kind == "adopt" && phase == "stranded") {
 					t.Fatal(winner.name, err)
 				}
 				after := read()
@@ -288,6 +288,12 @@ func TestChoiceInputMatrix(t *testing.T) {
 				}
 				if changes(winner) && winner.kind != "restore" && winner.kind != "play" && after.base != "" {
 					t.Fatal("timer survived", winner.name)
+				}
+				if winner.kind == "volume" {
+					page, err := sessions.Poll(ctx, node, phone.ID, 0, 0)
+					if err != nil || len(page.Events) != 1 || page.Events[0].Key != winner.name || after != start {
+						t.Fatal("volume must reach the player without changing playback", page, err, start, after)
+					}
 				}
 				if winner.kind == "channel" {
 					switch phase {
@@ -313,7 +319,7 @@ func TestChoiceInputMatrix(t *testing.T) {
 				for _, late := range inputs {
 					exec("SAVEPOINT late")
 					err := apply(late)
-					if err != nil && !allowedRejection(err) {
+					if err != nil && (late.kind == "volume" || !allowedRejection(err)) {
 						t.Fatal(winner.name, "then", late.name, err)
 					}
 					got := read()

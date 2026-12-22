@@ -53,7 +53,11 @@ type ControlSnapshot struct {
 	Controls       *ControlSet `json:"controls"`
 }
 
-func interruptionRevision(generation int64) string {
+// An interrupted app keeps its own revision so its widgets still round-trip.
+func (v *session) interruptionRevision(generation int64) string {
+	if v.controls.Controls != nil {
+		return v.controls.Revision
+	}
 	return "active_interruption_" + strconv.FormatInt(generation, 10)
 }
 
@@ -237,8 +241,7 @@ func (s *Service) ReadControls(ctx context.Context, id, token, after string, wai
 		page.Override = policy.Override
 		page.ChoiceRevision = policy.ChoiceRevision
 		if page.Override {
-			page.Revision = interruptionRevision(current)
-			page.Controls = nil
+			page.Revision = v.interruptionRevision(current)
 		}
 		// Assignments can change outside this process, without closing changed.
 		wait = min(wait, v.expiresAt.Sub(now), 3*time.Second)
