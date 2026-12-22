@@ -65,6 +65,7 @@ type Node struct {
 	CredentialState    string                      `json:"credentialState"`
 	NodeClass          string                      `json:"nodeClass"`
 	DesiredGeneration  int64                       `json:"desiredGeneration,omitempty"`
+	ChoiceRevision     int64                       `json:"choiceRevision"`
 	ObservedGeneration int64                       `json:"observedGeneration,omitempty"`
 	ScreenPreferences  *protocol.ScreenPreferences `json:"screenPreferences,omitempty"`
 }

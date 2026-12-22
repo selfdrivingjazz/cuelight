@@ -290,6 +290,15 @@ require `media_read,media_write`; playback also requires `node_read,assignment_w
   placements. A pinned tune to the base app also ends the interruption.
   Use `now_playing` with `node` (`node_read,assignment_read`) to check the
   return policy, base and observed state.
+- A screen's `choiceRevision` also changes when someone tunes within the
+  current guide. For generated media, save the screen's name, `nodeId`,
+  `desiredGeneration` and `choiceRevision` before uploading. Pass them to
+  `play` as `node`, `nodeId`, `expectedGeneration` and `expectedChoiceRevision`
+  alongside `mediaId`. If the screen changed, leave the newer choice in place.
+  URL plays capture the revision before importing. Phone channel keys and
+  Back to TV use the revision from the displayed controls.
+- A non-looping video reports `ended` when it finishes. This ends its playback
+  record, not its interruption; the selected return policy still applies.
 - **Library → Uploads** lists completed uploads and imports. Control keeps
   import metadata and observed direct playback history indefinitely.
 - To convert an existing direct assignment without changing what is on

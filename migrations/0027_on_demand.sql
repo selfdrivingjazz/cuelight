@@ -1,4 +1,19 @@
 -- +cuelight Up
+-- Choice is independent of delivery: a tune inside a running app does not
+-- republish its assignment. Fences stay valid across every generation writer,
+-- including the operator's database recovery workflow.
+ALTER TABLE nodes ADD COLUMN choice_revision bigint NOT NULL DEFAULT 0;
+UPDATE nodes SET choice_revision=desired_generation WHERE desired_generation>0;
+CREATE FUNCTION assignment_choice() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  NEW.choice_revision := greatest(OLD.choice_revision + 1, NEW.desired_generation);
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER assignment_choice BEFORE UPDATE OF desired_generation ON nodes
+FOR EACH ROW WHEN (NEW.desired_generation IS DISTINCT FROM OLD.desired_generation)
+EXECUTE FUNCTION assignment_choice();
+
 -- The current assignment is always player-facing. Only this row distinguishes
 -- an interruption from the screen's normal assignment. The base stays pinned.
 CREATE TABLE node_overrides (
@@ -83,6 +98,9 @@ CREATE INDEX media_imports_asset ON media_imports(asset_id);
 CREATE INDEX media_imports_media ON media_imports(media_id);
 
 -- +cuelight Down
+DROP TRIGGER assignment_choice ON nodes;
+DROP FUNCTION assignment_choice();
+ALTER TABLE nodes DROP COLUMN choice_revision;
 DROP TABLE media_imports;
 ALTER TABLE uploads DROP COLUMN import_origin;
 DROP INDEX completed_asset_upload;

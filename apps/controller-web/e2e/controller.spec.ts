@@ -207,11 +207,11 @@ test("Play now preserves the base and Back to TV clears only the displayed gener
   const requests: unknown[] = [];
   await page.route(`**/nodes/${node.id}/now-playing`, async route => {
     const override = generation === 5 ? { mediaId: createdMedia.id, title: createdMedia.title, requestedBy: "Ana", returnPolicy: "until_cleared" } : null;
-    await route.fulfill({ json: { node: node.name, generation, base, override, state: "playing" } });
+    await route.fulfill({ json: { node: node.name, generation, choiceRevision: generation + 8, base, override, state: "playing" } });
   });
   await page.route(`**/nodes/${node.id}/override*`, async route => {
     const req = route.request();
-    requests.push(req.method() === "PUT" ? req.postDataJSON() : new URL(req.url()).searchParams.get("expectedGeneration"));
+    requests.push(req.method() === "PUT" ? req.postDataJSON() : Object.fromEntries(new URL(req.url()).searchParams));
     generation++;
     await route.fulfill({ status: 204 });
   });
@@ -224,7 +224,7 @@ test("Play now preserves the base and Back to TV clears only the displayed gener
   await expect(page.getByText("Returns to 25 First Light")).toBeVisible();
   await page.getByRole("button", { name: "Back to TV" }).click();
   await expect(page.getByText(/requested by Ana/)).toHaveCount(0);
-  expect(requests).toEqual([{ mediaId: createdMedia.id, expectedGeneration: 4 }, "5"]);
+  expect(requests).toEqual([{ mediaId: createdMedia.id, expectedGeneration: 4, expectedChoiceRevision: 12 }, { expectedGeneration: "5", expectedChoiceRevision: "13" }]);
   expect(capture.assignmentBodies).toEqual([]);
 });
 
@@ -526,7 +526,7 @@ test("releases are a read-only audit", async ({ page }) => {
 
 test("an interrupted phone remote offers only tuning and Back to TV", async ({ page }) => {
   const remote = await installFakeControls(page);
-  remote.set({ revision: "active_interruption_12", override: true, controls: null });
+  remote.set({ revision: "active_interruption_12", choiceRevision: 25, override: true, controls: null });
   await page.goto("/remote/session#token=remote-token");
   const back = page.getByRole("button", { name: "Back to TV" });
   await expect(back).toBeVisible();
@@ -534,11 +534,32 @@ test("an interrupted phone remote offers only tuning and Back to TV", async ({ p
   await expect(page.getByRole("button", { name: "VOL UP" })).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "Trackpad" })).toHaveCount(0);
   const posted = page.waitForRequest("**/api/v1/remote/sessions/session/events");
+  await page.getByRole("button", { name: "6", exact: true }).click();
   await back.click();
-  expect((await posted).postDataJSON()).toMatchObject({ type: "clear_override", revision: "active_interruption_12" });
+  expect((await posted).postDataJSON()).toMatchObject({ type: "clear_override", revision: "active_interruption_12", choiceRevision: 25 });
+  await expect(page.locator(".remote-dial")).toHaveCount(0);
   remote.set(plainChannel);
   await expect(back).toHaveCount(0);
   await expect(page.getByRole("button", { name: "VOL UP" })).toBeVisible();
+});
+
+test("phone captures the first keypad digit's choice and cancels the timer on Back", async ({ page }) => {
+  await page.clock.install();
+  const remote = await installFakeControls(page);
+  remote.set({ revision: "active_interruption_2", choiceRevision: 12, override: true, controls: null });
+  await page.goto("/remote/session#token=remote-token");
+  await expect(page.getByRole("button", { name: "Back to TV" })).toBeVisible();
+  const digit = page.getByRole("button", { name: "6", exact: true });
+  await digit.click();
+  remote.set({ revision: "active_interruption_3", choiceRevision: 13, override: true, controls: null });
+  await digit.click();
+  const posted = page.waitForRequest("**/api/v1/remote/sessions/session/events");
+  await page.clock.fastForward(950);
+  expect((await posted).postDataJSON()).toMatchObject({ key: "ChannelNumber:66", choiceRevision: 12 });
+  await digit.click();
+  await page.getByRole("button", { name: "Back to TV" }).click();
+  await page.clock.fastForward(1000);
+  await expect.poll(() => remote.keys).toEqual(["ChannelNumber:66", ""]);
 });
 
 test("phone remote preserves legacy controls and orders rapid input", async ({ page }) => {
@@ -588,7 +609,7 @@ test("phone trackpad taps click at the virtual cursor and keyboard posts text", 
   expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
 });
 
-type FakeControls = { revision: string; override?: boolean; controls: null | { version: 1; title: string; status?: string; widgets: Array<Record<string, unknown>> } };
+type FakeControls = { revision: string; choiceRevision?: number; override?: boolean; controls: null | { version: 1; title: string; status?: string; widgets: Array<Record<string, unknown>> } };
 
 /** A controls long-poll whose snapshot the test changes, as flipping channels changes it on a real screen. */
 async function installFakeControls(page: Page) {

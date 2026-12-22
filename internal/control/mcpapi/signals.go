@@ -20,7 +20,7 @@ func signalOperation(send bool) *operation {
 	if send {
 		return &operation{Name: "node_signal", Role: "member", Effect: "replace", DestructiveHint: true, Scopes: []string{"node_signal"},
 			Description: "Send a signal to one assigned program. Reuse requestId for retries. Only a pinned launch grant may replace content with ensureMediaId.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{` + node + `,"type":{"type":"string","pattern":"` + signals.Type.String() + `"},"payload":{"type":"object","additionalProperties":true},"requestId":{"type":"string","format":"uuid"},"expectedGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"ensureMediaId":{"type":"string","format":"uuid"}},"required":["node","type","payload","requestId"],"additionalProperties":false}`)}
+			InputSchema: json.RawMessage(`{"type":"object","properties":{` + node + `,"type":{"type":"string","pattern":"` + signals.Type.String() + `"},"payload":{"type":"object","additionalProperties":true},"requestId":{"type":"string","format":"uuid"},"expectedGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"expectedChoiceRevision":{"type":"integer","minimum":0,"maximum":9007199254740991},"ensureMediaId":{"type":"string","format":"uuid"}},"required":["node","type","payload","requestId"],"additionalProperties":false}`)}
 	}
 	return &operation{Name: "get_program_state", Role: "member", Effect: "read", ReadOnlyHint: true, IdempotentHint: true, Scopes: []string{"program_state"},
 		Description: "Read the current program’s latest report and optional signal receipt. Reports older than 25 seconds are omitted.",
@@ -34,7 +34,7 @@ func allowsNode(p principal, node string) bool {
 // Resolve before authorizing, but never pick the first ambiguous name. At
 // READ COMMITTED the assignment needs its own snapshot AFTER the node lock.
 func (s *service) resolveProgram(ctx context.Context, tx *sql.Tx, p principal, node string, target *signals.Program, e *event) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id::text,name,desired_generation FROM nodes
+	rows, err := tx.QueryContext(ctx, `SELECT id::text,name,desired_generation,choice_revision FROM nodes
  WHERE credential_state='active' AND (id::text=lower($1) OR lower(name)=lower($1)) ORDER BY id LIMIT 2 FOR UPDATE`, strings.TrimSpace(node))
 	if err != nil {
 		return err
@@ -44,7 +44,7 @@ func (s *service) resolveProgram(ctx context.Context, tx *sql.Tx, p principal, n
 		if target.NodeID != "" {
 			return conflict
 		}
-		if err := rows.Scan(&target.NodeID, &target.Node, &target.Generation); err != nil {
+		if err := rows.Scan(&target.NodeID, &target.Node, &target.Generation, &target.ChoiceRevision); err != nil {
 			return err
 		}
 	}
@@ -110,6 +110,10 @@ func (s *service) program(ctx context.Context, p principal, args fields, e *even
 				if gen, ok := args["expectedGeneration"].(float64); ok && int64(gen) != target.Generation {
 					return conflict
 				}
+				if revision, ok := args["expectedChoiceRevision"].(float64); ok && int64(revision) != target.ChoiceRevision {
+					return conflict
+				}
+				before := target.Generation
 				if ensure == "" && (target.Generation == 0 || pin != "" && target.MediaID != pin) {
 					return conflict
 				}
@@ -118,6 +122,13 @@ func (s *service) program(ctx context.Context, p principal, args fields, e *even
 				}
 				if ensure != "" {
 					if err := s.ensureProgram(ctx, tx, p, &target, ensure, e); err != nil {
+						return err
+					}
+				}
+				// An app launch already advanced the revision. A tune within
+				// the same app is equally explicit, without a new release.
+				if before == target.Generation && (ensure != "" || e.SignalType == "cable.tune.v1" || e.SignalType == "remote.tune.v1") {
+					if err := s.store.AdvanceChoice(ctx, target.NodeID, target.Generation, target.ChoiceRevision); err != nil {
 						return err
 					}
 				}

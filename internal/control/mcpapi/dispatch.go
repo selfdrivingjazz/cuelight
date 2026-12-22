@@ -70,8 +70,8 @@ var imports = importer.New()
 func (s *service) runImport(ctx context.Context, p principal, id string, args map[string]any) (json.RawMessage, error) {
 	var policy store.ReturnPolicy
 	if id == "play" {
-		if args["nodeId"] != nil || args["expectedGeneration"] != nil {
-			if validID(args["nodeId"]) == "" || args["expectedGeneration"] == nil || args["mediaId"] == nil || args["override"] == false {
+		if args["nodeId"] != nil || args["expectedGeneration"] != nil || args["expectedChoiceRevision"] != nil {
+			if validID(args["nodeId"]) == "" || args["expectedGeneration"] == nil || args["expectedChoiceRevision"] == nil || args["mediaId"] == nil || args["override"] == false {
 				return nil, invalid
 			}
 		}
@@ -103,8 +103,17 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 			if id != "play" || sub != "listNodes" && !allowsNode(p, text(input["nodeId"])) {
 				return nil, denied
 			}
-			if sub == "putNodeAssignment" && args["override"] != false {
-				return s.playMedia(ctx, p, input, args, policy)
+			if sub == "putNodeAssignment" {
+				// Captured by findNode before any network import, even for
+				// permanent plays using the normal assignment endpoint.
+				revision := input["expectedChoiceRevision"].(int64)
+				delete(input, "expectedChoiceRevision")
+				req := store.PlaybackRequest{Route: p.origin + ":play", ID: p.correlation, ExpectedChoiceRevision: &revision}
+				if args["override"] != false {
+					req.Policy = &policy
+					return s.playMedia(ctx, p, input, args, req)
+				}
+				ctx = store.WithPlayback(ctx, req)
 			}
 		default:
 			return nil, denied

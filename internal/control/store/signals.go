@@ -11,6 +11,38 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
+// AdvanceChoice is the same-generation counterpart of insertAssignment.
+// A local choice withdraws the unconsumed command it superseded atomically.
+// Comparing both numbers prevents a delayed action from following a restart,
+// another tune or an interruption replacement.
+func (s *Store) AdvanceChoice(ctx context.Context, node string, generation, expected int64) error {
+	var next int64
+	err := s.q(ctx).QueryRowContext(ctx, `WITH choice AS (
+ UPDATE nodes SET choice_revision=choice_revision+1
+ WHERE id=$1 AND desired_generation=$2 AND choice_revision=$3 AND credential_state='active'
+ RETURNING id,choice_revision
+), withdrawn AS (
+ DELETE FROM node_signals cmd USING choice c WHERE cmd.node_id=c.id AND cmd.result IS NULL
+)
+SELECT choice_revision FROM choice`, node, generation, expected).Scan(&next)
+	if errors.Is(err, sql.ErrNoRows) {
+		return signals.ErrStale
+	}
+	return err
+}
+
+func (s *Store) AppChoice(ctx context.Context, grant appaccess.Grant, expected int64, authorized func(context.Context) bool) error {
+	return s.inTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if err := s.AdvanceChoice(ctx, grant.NodeID, grant.Generation, expected); err != nil {
+			return err
+		}
+		if !authorized(ctx) {
+			return appaccess.ErrUnauthorized
+		}
+		return nil
+	})
+}
+
 // SignalAssignment reads the program after the caller has locked the node.
 func (s *Store) SignalAssignment(ctx context.Context, node string, generation int64) (assignment, media string, app bool, err error) {
 	err = s.q(ctx).QueryRowContext(ctx, `SELECT a.id::text,coalesce(a.media_id::text,''),`+signedAppSQL+`
@@ -89,9 +121,9 @@ func (s *Store) ExchangeSignals(ctx context.Context, node, appMedia string, x si
 	// Recovery can replace the credential holder without a new assignment.
 	var pending bool
 	err = s.q(ctx).QueryRowContext(ctx, `SELECT EXISTS(
- SELECT FROM node_signals WHERE node_id=$1 AND assignment_id=$2 AND event_epoch=$3 AND id::text=$4 AND result IS NULL AND expires_at>clock_timestamp())
+ SELECT FROM node_signals WHERE node_id=$1 AND assignment_id=$2 AND event_epoch=$3 AND id::text=$4 AND result IS NULL AND expires_at>clock_timestamp()),n.choice_revision
  FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
- WHERE n.id=$1 AND a.id=$2 AND n.event_epoch=$3 AND n.credential_state='active'`, node, assignment, epoch, cmd.ID).Scan(&pending)
+ WHERE n.id=$1 AND a.id=$2 AND n.event_epoch=$3 AND n.credential_state='active'`, node, assignment, epoch, cmd.ID).Scan(&pending, &cmd.ChoiceRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, signals.ErrStale
 	}
@@ -117,7 +149,7 @@ func (s *Store) ProgramState(ctx context.Context, p signals.Program, signalID st
  WHEN caps.node_id IS NOT NULL AND NOT coalesce((caps.report->'features') ? 'signals-v1',false)
  AND NOT `+signedAppSQL+` THEN 'unsupported'
  WHEN $3='' THEN 'unknown' WHEN c.expires_at<=clock_timestamp() THEN 'expired' ELSE 'pending' END,
- COALESCE(c.result,''),c.status,s.state,COALESCE(s.seq,0),
+ COALESCE(c.result,''),c.status,s.state,COALESCE(s.seq,0),n.choice_revision,
  CASE WHEN s.caused_by=c.id AND c.expires_at>clock_timestamp() THEN s.caused_by::text ELSE '' END
  FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
  JOIN releases r ON r.id=a.release_id
@@ -125,7 +157,7 @@ func (s *Store) ProgramState(ctx context.Context, p signals.Program, signalID st
  LEFT JOIN node_signals c ON c.node_id=n.id AND c.assignment_id=a.id AND c.event_epoch=n.event_epoch
  LEFT JOIN node_program_state s ON s.node_id=n.id AND s.assignment_id=a.id AND s.event_epoch=n.event_epoch AND s.seen_at>clock_timestamp()-interval '25 seconds'
  WHERE n.id=$1 AND n.desired_generation=$2 AND n.credential_state='active'`, p.NodeID, p.Generation, signalID).
-			Scan(&out.Delivery, &result, &status, &state, &out.Seq, &out.CausedBy)
+			Scan(&out.Delivery, &result, &status, &state, &out.Seq, &out.ChoiceRevision, &out.CausedBy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, signals.ErrStale
 		}

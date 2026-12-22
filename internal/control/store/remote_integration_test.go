@@ -150,6 +150,54 @@ func TestPostgresLegacyAppUpgrade(t *testing.T) {
 	}
 }
 
+func TestAppChoiceWinsOverDelayedPlayback(t *testing.T) {
+	repo, db, node, guide, put := remoteGuide(t)
+	assigned := put("guide-choice-000001", `{"mediaId":"`+guide.ID+`","expectedGeneration":0,"remoteInput":true}`)
+	ctx := t.Context()
+	apps := &appaccess.Service{Repository: repo}
+	token, err := apps.Mint(ctx, node, guide.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := appaccess.NewAppHandler(appaccess.AppDependencies{Service: apps, Signals: repo})
+	post := func(body string, status int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, "/app/choice", strings.NewReader(body))
+		r.Header.Set("Authorization", "Bearer "+token.Token)
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, r)
+		if w.Code != status || status == 200 && !strings.Contains(w.Body.String(), `"choiceRevision":2`) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at) VALUES($1,$1,$2,gen_random_uuid(),'cable.tune.v1','{}',now()+interval '1 minute')`, node, assigned.ID); err != nil {
+		t.Fatal(err)
+	}
+	post(`{}`, 400)
+	post(`{"expectedChoiceRevision":1}`, 200)
+	post(`{"expectedChoiceRevision":1}`, 412)
+	var withdrawn bool
+	if err := db.QueryRow(`SELECT NOT EXISTS(SELECT FROM node_signals WHERE node_id=$1 AND result IS NULL)`, node).Scan(&withdrawn); err != nil || !withdrawn {
+		t.Fatal("stale command survived a local selection", err)
+	}
+	// Mimic an import that began before that click and completed afterward.
+	stale := int64(1)
+	svc := assignment.Service{Assignments: repo, Releases: targetTestPublisher(t, repo)}
+	for i, p := range []*ReturnPolicy{nil, {}} {
+		key, err := repo.newUUID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = svc.AssignTarget(WithPlayback(ctx, PlaybackRequest{Policy: p, ExpectedChoiceRevision: &stale}), assignment.Mutation{ActorID: guide.CreatedBy, IdempotencyKey: key}, node, assignment.Target{MediaID: guide.ID, ExpectedGeneration: &stale})
+		if !errors.Is(err, assignment.ErrGenerationConflict) {
+			t.Fatal("late URL play replaced the choice", i, err)
+		}
+	}
+	if current, err := apps.Authenticate(ctx, token.Token); err != nil || current.Generation != 1 || current.ChoiceRevision != 2 {
+		t.Fatal(current, err)
+	}
+}
+
 func TestPostgresRemoteSessionIsRestoredAfterControlRestart(t *testing.T) {
 	repository, _, nodeID, guide, put := remoteGuide(t)
 	ctx := context.Background()

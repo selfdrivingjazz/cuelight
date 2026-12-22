@@ -442,10 +442,11 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [mediaId, expectedGeneration]
+              required: [mediaId, expectedGeneration, expectedChoiceRevision]
               properties:
                 mediaId: {$ref: "#/components/schemas/Id"}
                 expectedGeneration: {type: integer, minimum: 1}
+                expectedChoiceRevision: {type: integer, minimum: 1}
                 for_seconds: {type: integer, minimum: 1}
                 until_time: {type: string, format: date-time}
                 until_end: {type: boolean, description: Return after the measured duration from first observed playback.}
@@ -459,6 +460,7 @@ paths:
       x-required-scopes: [assignment_write]
       parameters:
         - {in: query, name: expectedGeneration, required: true, schema: {type: integer, minimum: 1}}
+        - {in: query, name: expectedChoiceRevision, required: true, schema: {type: integer, minimum: 1}}
       responses:
         "204": {description: Restored the base assignment.}
         default: {$ref: "#/components/responses/Problem"}
@@ -1833,7 +1835,12 @@ paths:
           application/json:
             schema: {$ref: "#/components/schemas/RemoteEvent"}
       responses:
-        "202": {description: Remote input accepted.}
+        "202":
+          description: Remote input accepted.
+          headers:
+            X-Choice-Revision:
+              description: New choice revision after an accepted tune or Back to TV.
+              schema: {type: integer, minimum: 1}
         "412": {description: Stale control revision. Read the latest controls before sending another action.}
         default: {$ref: "#/components/responses/Problem"}
   /player/remote-sessions:
@@ -1901,6 +1908,34 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/AppToken"}
         "403": {$ref: "#/components/responses/Problem"}
+        default: {$ref: "#/components/responses/Problem"}
+  /app/choice:
+    post:
+      tags: [app]
+      operationId: appChoice
+      security: [{appToken: []}]
+      description: Claim a local channel or guide selection before applying it. A newer selection supersedes older commands.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedChoiceRevision]
+              properties:
+                expectedChoiceRevision: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: Choice accepted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [choiceRevision]
+                properties:
+                  choiceRevision: {type: integer, minimum: 1}
+        "412": {$ref: "#/components/responses/Problem"}
         default: {$ref: "#/components/responses/Problem"}
   /app/context:
     get:
@@ -3151,6 +3186,7 @@ components:
         nodeName: {type: string}
         mediaId: {$ref: "#/components/schemas/Id"}
         signals: {type: boolean, description: Supports POST /app/signals:exchange.}
+        choiceRevision: {type: integer, minimum: 1}
     AppRemote:
       type: object
       additionalProperties: false
@@ -3175,6 +3211,7 @@ components:
       additionalProperties: false
       required: [generation, signal]
       properties:
+        choiceRevision: {type: integer, minimum: 1}
         generation: {type: integer, minimum: 1}
         signal:
           oneOf:
@@ -3263,6 +3300,7 @@ components:
       additionalProperties: false
       required: [events, nextSequence]
       properties:
+        choiceRevision: {type: integer, minimum: 1}
         events:
           type: array
           items: {$ref: "#/components/schemas/RemoteEvent"}
@@ -3372,6 +3410,7 @@ components:
         name: {type: string}
         credentialState: {type: string, enum: [active, revoked, expired]}
         nodeClass: {type: string, enum: [native, browser]}
+        choiceRevision: {type: integer, minimum: 0}
         desiredGeneration: {type: integer, format: int64, minimum: 0}
         observedGeneration: {type: integer, format: int64, minimum: 0}
         screenPreferences: {$ref: "#/components/schemas/ScreenPreferences"}
@@ -3748,8 +3787,9 @@ components:
         payload: {$ref: "#/components/schemas/ReleasePayload"}
     NowPlaying:
       type: object
-      required: [node, nodeId, generation, state]
+      required: [node, nodeId, generation, choiceRevision, state]
       properties:
+        choiceRevision: {type: integer, minimum: 0}
         node: {type: string}
         nodeId: {type: string}
         generation: {type: integer}
@@ -3846,6 +3886,7 @@ components:
       properties:
         revision: {type: string, maxLength: 64}
         override: {type: boolean}
+        choiceRevision: {type: integer, minimum: 1}
         controls:
           oneOf:
             - {type: 'null'}
@@ -3899,6 +3940,7 @@ components:
       properties:
         sequence: {type: integer, format: int64, minimum: 1}
         type: {type: string, enum: [key, text, pointer, wheel, control, clear_override]}
+        choiceRevision: {type: integer, minimum: 1, description: Required for channel keys and Back to TV. Use the displayed control snapshot.}
         revision: {type: string, pattern: '^[a-zA-Z0-9_-]{16,64}$'}
         controlId: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
         value: {type: [boolean, number, string]}
@@ -4080,7 +4122,7 @@ components:
       properties:
         releaseDigest: {type: string, pattern: "^[a-f0-9]{64}$"}
         presentationKind: {type: string, enum: [media, media-schedule, web, composition]}
-        state: {type: string, enum: [playing, paused, off_air, stale]}
+        state: {type: string, enum: [playing, paused, ended, off_air, stale]}
         itemId: {$ref: "#/components/schemas/Id"}
         mediaId: {$ref: "#/components/schemas/Id"}
         assetId: {$ref: "#/components/schemas/Id"}

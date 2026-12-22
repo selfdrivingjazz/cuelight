@@ -103,6 +103,19 @@
       "security_admin"
     ]
   },
+  "appChoice": {
+    "credentials": [
+      "appToken"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "app_choice",
+    "path": "/app/choice",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "appendPlayerEvents": {
     "credentials": [
       "nodeMTLS"
@@ -352,6 +365,10 @@
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
+        "expectedChoiceRevision": {
+          "minimum": 1,
+          "type": "integer"
+        },
         "expectedGeneration": {
           "minimum": 1,
           "type": "integer"
@@ -363,13 +380,18 @@
       },
       "required": [
         "nodeId",
-        "expectedGeneration"
+        "expectedGeneration",
+        "expectedChoiceRevision"
       ],
       "type": "object"
     },
     "method": "DELETE",
     "name": "clear_override",
     "parameters": {
+      "expectedChoiceRevision": {
+        "in": "query",
+        "name": "expectedChoiceRevision"
+      },
       "expectedGeneration": {
         "in": "query",
         "name": "expectedGeneration"
@@ -4175,6 +4197,10 @@
         "body": {
           "additionalProperties": false,
           "properties": {
+            "expectedChoiceRevision": {
+              "minimum": 1,
+              "type": "integer"
+            },
             "expectedGeneration": {
               "minimum": 1,
               "type": "integer"
@@ -4198,7 +4224,8 @@
           },
           "required": [
             "mediaId",
-            "expectedGeneration"
+            "expectedGeneration",
+            "expectedChoiceRevision"
           ],
           "type": "object"
         },

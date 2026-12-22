@@ -175,7 +175,7 @@ func (s *Service) Report(ctx context.Context, nodeID string, report client.NodeR
 	}
 	if content := report.CurrentContent; content != nil {
 		if content.State != client.ContentStatePlaying && content.State != client.ContentStatePaused &&
-			content.State != client.ContentStateOffAir && content.State != client.ContentStateStale {
+			content.State != client.ContentStateOffAir && content.State != client.ContentStateStale && content.State != client.ContentStateEnded {
 			return false, fmt.Errorf("%w: invalid currentContent state", ErrInvalidRequest)
 		}
 		if content.PresentationKind != "" && !validPresentationKind(content.PresentationKind) {

@@ -19,9 +19,10 @@ var (
 )
 
 type PlaybackRequest struct {
-	Route, ID    string
-	Policy       *ReturnPolicy
-	ExpectedName string
+	Route, ID              string
+	Policy                 *ReturnPolicy
+	ExpectedName           string
+	ExpectedChoiceRevision *int64
 }
 type playbackKey struct{}
 
@@ -109,17 +110,6 @@ func (t *assignmentTransaction) interrupt(v assignment.Assignment, policy Return
 
 func (t *assignmentTransaction) trackAssignment(v assignment.Assignment, restoring string) error {
 	req, _ := t.ctx.Value(playbackKey{}).(PlaybackRequest)
-	if req.ExpectedName != "" {
-		// The node row is locked through commit. A generated upload cannot
-		// follow a rename (even one that kept the same generation).
-		var matches bool
-		if err := t.tx.QueryRowContext(t.ctx, `SELECT name=$2 FROM nodes WHERE id=$1`, v.NodeID, req.ExpectedName).Scan(&matches); err != nil {
-			return err
-		}
-		if !matches {
-			return assignment.ErrGenerationConflict
-		}
-	}
 	reason := "reassigned"
 	if req.Route == "" {
 		req.Route = "operator"
@@ -281,7 +271,7 @@ func (s *Store) NowPlaying(ctx context.Context, node string) (json.RawMessage, e
 		return nil, err
 	}
 	var out json.RawMessage
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT jsonb_build_object('node',n.name,'nodeId',n.id,'generation',n.desired_generation,
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT jsonb_build_object('node',n.name,'nodeId',n.id,'generation',n.desired_generation,'choiceRevision',n.choice_revision,
  'base',CASE WHEN b.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('mediaId',b.media_id,'playlistId',b.playlist_id,'compositionId',b.composition_id,'title',playback_label(coalesce(bm.title,p.name,c.name)),'resumeLabel',o.resume_label,'deliveryMode',b.delivery_mode,'remoteInput',b.remote_input,'showQr',b.show_qr)) END,
  'override',CASE WHEN o.node_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('mediaId',a.media_id,'title',coalesce(q.title,playback_label(m.title)),'requestedBy',coalesce(q.requester,u.name),'route',q.route,'requestId',q.request_id,'returnPolicy',o.policy,'deadline',o.deadline,'fallbackSeconds',o.duration_seconds)) END,
  'state',CASE WHEN least(s.updated_at,(s.report->>'reportedAt')::timestamptz)>statement_timestamp()-$2*interval '1 second'

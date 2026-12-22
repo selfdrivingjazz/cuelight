@@ -26,11 +26,13 @@ var (
 )
 
 type Policy struct {
-	Override      bool
-	ResumedApp    bool
-	SignalPending bool
-	Enabled       bool
-	ShowQR        bool
+	ChoiceRevision int64
+	LineupReady    bool
+	Override       bool
+	ResumedApp     bool
+	SignalPending  bool
+	Enabled        bool
+	ShowQR         bool
 }
 
 // PolicyRepository reports a node's current desired generation and the remote
@@ -46,19 +48,20 @@ type PolicyRepository interface {
 }
 
 type Event struct {
-	Sequence  int64   `json:"sequence"`
-	Type      string  `json:"type"`
-	Key       string  `json:"key,omitempty"`
-	Text      string  `json:"text,omitempty"`
-	X         float64 `json:"x"`
-	Y         float64 `json:"y"`
-	Revision  string  `json:"revision,omitempty"`
-	ControlID string  `json:"controlId,omitempty"`
-	Value     any     `json:"value,omitempty"`
-	DeltaX    float64 `json:"deltaX,omitempty"`
-	DeltaY    float64 `json:"deltaY,omitempty"`
-	Button    string  `json:"button,omitempty"`
-	State     string  `json:"state,omitempty"`
+	ChoiceRevision int64   `json:"choiceRevision,omitempty"`
+	Sequence       int64   `json:"sequence"`
+	Type           string  `json:"type"`
+	Key            string  `json:"key,omitempty"`
+	Text           string  `json:"text,omitempty"`
+	X              float64 `json:"x"`
+	Y              float64 `json:"y"`
+	Revision       string  `json:"revision,omitempty"`
+	ControlID      string  `json:"controlId,omitempty"`
+	Value          any     `json:"value,omitempty"`
+	DeltaX         float64 `json:"deltaX,omitempty"`
+	DeltaY         float64 `json:"deltaY,omitempty"`
+	Button         string  `json:"button,omitempty"`
+	State          string  `json:"state,omitempty"`
 }
 
 type SessionCreated struct {
@@ -405,6 +408,10 @@ func (value *session) authorized(hash [32]byte) bool {
 	return matched == 1
 }
 
+func (e Event) isTune() bool {
+	return e.Type == "key" && (e.Key == "Guide" || e.Key == "ChannelUp" || e.Key == "ChannelDown" || strings.HasPrefix(e.Key, "ChannelNumber:"))
+}
+
 func (s *Service) Post(ctx context.Context, id, token string, event Event) error {
 	if err := validateEvent(event); err != nil {
 		return err
@@ -442,29 +449,39 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		return ErrRateLimited
 	}
 	value.windowCount++
-	tune := event.Type == "key" && (event.Key == "Guide" || event.Key == "ChannelUp" || event.Key == "ChannelDown" || strings.HasPrefix(event.Key, "ChannelNumber:"))
+	tune := event.isTune()
 	if event.Type == "clear_override" && (!policy.Override || event.Revision != interruptionRevision(current)) {
 		return ErrStale
 	}
-	starting := policy.ResumedApp && (value.generation != current || value.appListening != current || policy.SignalPending)
-	if policy.Override || (starting && tune) {
-		returner, ok := s.Policies.(interface {
-			ReturnFromPhone(context.Context, string, int64, string) error
+	if policy.Override && !tune && event.Type != "clear_override" {
+		return ErrStale
+	}
+	if tune || event.Type == "clear_override" {
+		if event.ChoiceRevision <= 0 || event.ChoiceRevision != policy.ChoiceRevision {
+			return ErrStale
+		}
+		choices, ok := s.Policies.(interface {
+			PhoneChoice(context.Context, string, int64, int64, string, bool) error
 		})
 		if !ok {
 			return ErrDisabled
 		}
-		key := ""
-		if tune {
-			key = event.Key
-		} else if event.Type != "clear_override" {
-			return ErrStale
-		}
-		if err := returner.ReturnFromPhone(ctx, value.nodeID, current, key); err != nil {
+		// A cursor poll doesn't imply that the channel list has loaded.
+		// A pending durable command must also be superseded durably.
+		durable := policy.Override || policy.ResumedApp && (!policy.LineupReady || value.generation != current || value.appListening != current || policy.SignalPending)
+		if err := choices.PhoneChoice(ctx, value.nodeID, current, event.ChoiceRevision, event.Key, durable); err != nil {
 			return err
 		}
-		value.replaceControls(ControlSnapshot{})
-		return nil
+		if policy.Override {
+			value.replaceControls(ControlSnapshot{})
+		} else {
+			close(value.changed)
+			value.changed = make(chan struct{})
+		}
+		if durable {
+			return nil
+		}
+		event.ChoiceRevision++
 	}
 	// Phones, operator links and scripts share one session with independent
 	// clocks, so the server orders accepted events; the client value is ignored.

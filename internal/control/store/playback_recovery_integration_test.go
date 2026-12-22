@@ -12,6 +12,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
@@ -38,7 +39,11 @@ func TestPlaybackGenerationFences(t *testing.T) {
 	generation := int64(1)
 	base, override := guide.ID, ""
 	timed, adopted := false, false
-	var stale []string
+	var stale []remote.ControlSnapshot
+	var lost *client.NodeReport
+	var reportSeq int64
+	var keypad int64
+	revision := generation
 	remoteService := remote.Service{Policies: repo, PublicURL: "https://control.example"}
 	phone, err := remoteService.Create(ctx, node, generation)
 	if err != nil {
@@ -68,6 +73,7 @@ func TestPlaybackGenerationFences(t *testing.T) {
 			t.Fatal(err)
 		}
 		generation++
+		revision++
 		adopted = false
 		timed = policy != nil && policy.ForSeconds != nil
 		if policy == nil {
@@ -76,10 +82,10 @@ func TestPlaybackGenerationFences(t *testing.T) {
 			override = id
 		}
 	}
-	returned := func() { generation++; override = ""; timed = false; adopted = false }
-	for step := range 120 {
+	returned := func() { generation++; revision++; override = ""; timed = false; adopted = false }
+	for step := range 240 {
 		before := read()
-		choice := rng.IntN(12)
+		choice := rng.IntN(18)
 		seconds := int64(7200)
 		switch choice {
 		case 0, 1, 2:
@@ -99,6 +105,11 @@ func TestPlaybackGenerationFences(t *testing.T) {
 				returned()
 			} else if base != guide.ID {
 				write(guide.ID, nil)
+			} else {
+				if err := repo.AdvanceChoice(ctx, node, generation, revision); err != nil {
+					t.Fatal(step, err)
+				}
+				revision++
 			}
 		case 5: // operator clear
 			_, changed, err := repo.ClearOverride(ctx, node, generation, actor, "cleared", "")
@@ -135,7 +146,7 @@ func TestPlaybackGenerationFences(t *testing.T) {
 			}
 		case 9: // phone Back to TV
 			if before.Override {
-				if err := remoteService.Post(ctx, phone.ID, phone.Token, remote.Event{Sequence: int64(step + 1), Type: "clear_override", Revision: before.Revision}); err != nil {
+				if err := remoteService.Post(ctx, phone.ID, phone.Token, remote.Event{Sequence: int64(step + 1), Type: "clear_override", Revision: before.Revision, ChoiceRevision: before.ChoiceRevision}); err != nil {
 					t.Fatal(step, err)
 				}
 				returned()
@@ -165,13 +176,82 @@ func TestPlaybackGenerationFences(t *testing.T) {
 					t.Fatal("stale play", step, err)
 				}
 			}
+		case 12: // first digit: its timer can fire many choices later
+			keypad = revision
+		case 13: // keypad completion, including guide-loading windows
+			if keypad == 0 || base != guide.ID {
+				break
+			}
+			err := remoteService.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:66", Sequence: int64(step + 1), ChoiceRevision: keypad})
+			if keypad != revision {
+				if !errors.Is(err, remote.ErrStale) {
+					t.Fatal(step, "stale keypad tune", err)
+				}
+			} else if err != nil {
+				t.Fatal(step, err)
+			} else if override != "" {
+				returned()
+				cmd, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: generation}, nil)
+				if err != nil || cmd == nil || cmd.ChoiceRevision != revision {
+					t.Fatal(step, "lost startup tune", cmd, err)
+				}
+			} else {
+				revision++
+			}
+			keypad = 0
+		case 14, 15:
+			if override == "" {
+				break
+			}
+			current, _, err := repo.CurrentAssignment(ctx, node)
+			if err != nil {
+				t.Fatal(err)
+			}
+			digest := current.ReleaseDigest
+			if choice == 14 { // The renderer ended. It didn't request a return.
+				for _, state := range []string{"playing", "ended", "ended"} {
+					reportSeq++
+					if _, err := repo.RecordReport(ctx, node, client.NodeReport{EventEpoch: node, Sequence: reportSeq, DesiredGenerationSeen: generation, ObservedGeneration: generation, RenderingReleaseDigest: &digest, CurrentContent: &client.CurrentContent{State: state, ReleaseDigest: digest}}); err != nil {
+						t.Fatal(step, err)
+					}
+				}
+				var ended bool
+				if err := db.QueryRow(`SELECT ended_at IS NOT NULL AND stop_reason='ended' FROM playback_intervals WHERE node_id=$1 AND generation=$2 ORDER BY id DESC LIMIT 1`, node, generation).Scan(&ended); err != nil || !ended {
+					t.Fatal(step, "renewed finished video", err)
+				}
+			} else { // failed report dropped before reaching the controller
+				lost = &client.NodeReport{EventEpoch: node, DesiredGenerationSeen: generation, CandidateReleaseDigest: &digest, Conditions: []client.Condition{{Type: "Rendering", Reason: "PlaybackFailed"}}}
+			}
+		case 16:
+			if lost == nil {
+				break
+			}
+			reportSeq++
+			lost.Sequence = reportSeq
+			if _, err := repo.RecordReport(ctx, node, *lost); err != nil {
+				t.Fatal(err)
+			}
+			if lost.DesiredGenerationSeen == generation && override != "" {
+				returned()
+			}
+			lost = nil
+		case 17: // a stale in-app action can't invalidate the chosen channel
+			if revision > 1 {
+				if err := repo.AdvanceChoice(ctx, node, generation, revision-1); !errors.Is(err, signals.ErrStale) {
+					t.Fatal(step, "stale local tune", err)
+				}
+			}
 		}
 		after := read()
+		if after.ChoiceRevision != revision {
+			t.Fatalf("step %d choice %d: revision %d != %d", step, choice, after.ChoiceRevision, revision)
+		}
 		if before.Override && before.Revision != after.Revision {
-			stale = append(stale, before.Revision)
+			stale = append(stale, before)
 		}
 		if len(stale) > 0 {
-			if err := remoteService.Post(ctx, phone.ID, phone.Token, remote.Event{Sequence: int64(step + 1), Type: "clear_override", Revision: stale[rng.IntN(len(stale))]}); !errors.Is(err, remote.ErrStale) {
+			previous := stale[rng.IntN(len(stale))]
+			if err := remoteService.Post(ctx, phone.ID, phone.Token, remote.Event{Sequence: int64(step + 1), Type: "clear_override", Revision: previous.Revision, ChoiceRevision: previous.ChoiceRevision}); !errors.Is(err, remote.ErrStale) {
 				t.Fatal("stale phone Back", step, err)
 			}
 		}

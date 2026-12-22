@@ -34,7 +34,7 @@ var _ operatorapi.AssetPageService = (*Store)(nil)
 
 func (a *OperatorAdapter) ListNodes(ctx context.Context) ([]operatorapi.Node, error) {
 	s := a.Store
-	rows, err := s.q(ctx).QueryContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, observed_generation FROM nodes WHERE credential_state <> 'revoked' ORDER BY created_at, id`)
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, choice_revision, observed_generation FROM nodes WHERE credential_state <> 'revoked' ORDER BY created_at, id`)
 	if err != nil {
 		return nil, wrap("list nodes", err)
 	}
@@ -42,7 +42,7 @@ func (a *OperatorAdapter) ListNodes(ctx context.Context) ([]operatorapi.Node, er
 	result := make([]operatorapi.Node, 0)
 	for rows.Next() {
 		var node operatorapi.Node
-		if err := rows.Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ObservedGeneration); err != nil {
+		if err := rows.Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ChoiceRevision, &node.ObservedGeneration); err != nil {
 			return nil, wrap("scan node", err)
 		}
 		result = append(result, node)
@@ -99,7 +99,7 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 		orderBy = "n.name " + order + ", n.id " + order
 	}
 	args = append(args, request.Limit+1)
-	query := "SELECT n.id::text, n.name, n.credential_state, n.node_class, n.desired_generation, n.observed_generation, n.created_at FROM nodes n WHERE " + strings.Join(clauses, " AND ") + " ORDER BY " + orderBy + " LIMIT $" + strconv.Itoa(len(args))
+	query := "SELECT n.id::text, n.name, n.credential_state, n.node_class, n.desired_generation, n.choice_revision, n.observed_generation, n.created_at FROM nodes n WHERE " + strings.Join(clauses, " AND ") + " ORDER BY " + orderBy + " LIMIT $" + strconv.Itoa(len(args))
 	rows, err := a.Store.q(ctx).QueryContext(ctx, query, args...)
 	if err != nil {
 		return page.Response[operatorapi.Node]{}, wrap("list nodes page", err)
@@ -111,7 +111,7 @@ func (a *OperatorAdapter) ListNodesPage(ctx context.Context, request page.PageRe
 	for rows.Next() {
 		var item operatorapi.Node
 		var created time.Time
-		if err := rows.Scan(&item.ID, &item.Name, &item.CredentialState, &item.NodeClass, &item.DesiredGeneration, &item.ObservedGeneration, &created); err != nil {
+		if err := rows.Scan(&item.ID, &item.Name, &item.CredentialState, &item.NodeClass, &item.DesiredGeneration, &item.ChoiceRevision, &item.ObservedGeneration, &created); err != nil {
 			return page.Response[operatorapi.Node]{}, wrap("scan node page", err)
 		}
 		if len(items) < request.Limit {
@@ -138,8 +138,8 @@ func (a *OperatorAdapter) GetNode(ctx context.Context, id string) (operatorapi.N
 	s := a.Store
 	var node operatorapi.Node
 	var prefs protocol.ScreenPreferences
-	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, observed_generation, gallery_mode, ui_scale FROM nodes WHERE id = $1`, id).
-		Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ObservedGeneration, &prefs.GalleryMode, &prefs.UIScale)
+	err := s.q(ctx).QueryRowContext(ctx, `SELECT id::text, name, credential_state, node_class, desired_generation, choice_revision, observed_generation, gallery_mode, ui_scale FROM nodes WHERE id = $1`, id).
+		Scan(&node.ID, &node.Name, &node.CredentialState, &node.NodeClass, &node.DesiredGeneration, &node.ChoiceRevision, &node.ObservedGeneration, &prefs.GalleryMode, &prefs.UIScale)
 	node.ScreenPreferences = &prefs
 	if errors.Is(err, sql.ErrNoRows) {
 		return operatorapi.Node{}, pkiNotFound()

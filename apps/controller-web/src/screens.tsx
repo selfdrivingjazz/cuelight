@@ -380,14 +380,14 @@ function PlayNow({ nodeId }: { nodeId: string }) {
   });
   const change = useMutation({
     mutationFn: async (action: "play" | "clear") => {
-      const expectedGeneration = current.data!.generation;
+      const {generation:expectedGeneration,choiceRevision:expectedChoiceRevision}=current.data!;
       if (action === "clear") {
-        return expectApiSuccess(await api.DELETE("/nodes/{nodeId}/override", { params: { path, query: { expectedGeneration } } }), "Could not return to TV.");
+        return expectApiSuccess(await api.DELETE("/nodes/{nodeId}/override", { params: { path, query: { expectedGeneration, expectedChoiceRevision } } }), "Could not return to TV.");
       }
       const timer = policy === "until_time" ? { until_time: new Date(until).toISOString() }
         : policy === "for_seconds" ? { for_seconds: Number(seconds) }
         : policy === "until_end" ? { until_end: true } : {};
-      expectApiSuccess(await api.PUT("/nodes/{nodeId}/override", { params: { path }, body: { expectedGeneration, mediaId: media!.id, ...timer } }), "Could not start playback.");
+      expectApiSuccess(await api.PUT("/nodes/{nodeId}/override", { params: { path }, body: { expectedGeneration, expectedChoiceRevision, mediaId: media!.id, ...timer } }), "Could not start playback.");
     },
     onSuccess: () => { setOpen(false); setMedia(undefined); setPolicy("until_cleared"); },
     onSettled: async () => {

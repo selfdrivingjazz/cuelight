@@ -211,6 +211,7 @@ type node struct {
 	Name              string `json:"name"`
 	NodeClass         string `json:"nodeClass,omitempty"`
 	DesiredGeneration int64  `json:"desiredGeneration"`
+	ChoiceRevision    int64  `json:"choiceRevision"`
 }
 
 const ErrNodeName = publicError("The node name must match exactly one screen.")
@@ -276,7 +277,8 @@ func assign(ctx context.Context, call Call, target node, media item, raw string)
 	defer cancel()
 	assignment, err := call(assignCtx, "putNodeAssignment", map[string]any{
 		"nodeId": target.ID, "idempotencyKey": rand.Text(), "ifMatch": fmt.Sprintf(`"generation:%d"`, target.DesiredGeneration),
-		"body": map[string]any{"mediaId": media.ID, "expectedGeneration": target.DesiredGeneration, "deliveryMode": "stream"},
+		"expectedChoiceRevision": target.ChoiceRevision,
+		"body":                   map[string]any{"mediaId": media.ID, "expectedGeneration": target.DesiredGeneration, "deliveryMode": "stream"},
 	})
 	if err != nil {
 		return nil, err

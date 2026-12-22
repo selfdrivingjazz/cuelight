@@ -80,7 +80,7 @@ func TestDashboardPlayback(t *testing.T) {
 	path := "/nodes/" + node
 	play := path + "/override"
 	now := path + "/now-playing"
-	body := `{"mediaId":"` + item + `","expectedGeneration":1}`
+	body := `{"mediaId":"` + item + `","expectedGeneration":1,"expectedChoiceRevision":1}`
 	request(read, "PUT", play, body, 403)
 	request(library, "GET", now, "", 403)
 	request(write, "GET", "/imports", "", 403)
@@ -98,13 +98,14 @@ func TestDashboardPlayback(t *testing.T) {
 	if err := json.Unmarshal([]byte(request(read, "GET", now, "", 200)), &response); err != nil || response.Generation != 2 || response.Base.Title != "Guide" || response.Override.Title != "Poster" || response.Override.RequestedBy != "Ana" || response.Override.ReturnPolicy != "until_cleared" {
 		t.Fatal(response, err)
 	}
-	request(write, "DELETE", play+"?expectedGeneration=1", "", 409)
-	request(write, "DELETE", play+"?expectedGeneration=2", "", 204)
+	request(write, "DELETE", play+"?expectedGeneration=1&expectedChoiceRevision=1", "", 409)
+	request(write, "DELETE", play+"?expectedGeneration=2&expectedChoiceRevision=1", "", 409)
+	request(write, "DELETE", play+"?expectedGeneration=2&expectedChoiceRevision=2", "", 204)
 	assign(item)
 	adopt := `{"baseMediaId":"` + guide + `","expectedGeneration":4}`
 	request(write, "POST", play+"/adopt", adopt, 403)
 	request(admin, "POST", play+"/adopt", adopt, 204)
-	request(write, "DELETE", play+"?expectedGeneration=4", "", 204)
+	request(write, "DELETE", play+"?expectedGeneration=4&expectedChoiceRevision=4", "", 204)
 	current, ok, err := repo.CurrentAssignment(ctx, node)
 	if err != nil || !ok || current.MediaID != guide || current.DesiredGeneration != 5 {
 		t.Fatal(current, err)

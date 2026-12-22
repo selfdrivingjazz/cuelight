@@ -341,6 +341,7 @@ function MediaView({ item, gallery, report, videoRef, onSoundBlocked }: { item: 
       }}
       onPlaying={(event) => reportMedia({ state: "playing", width: event.currentTarget.videoWidth, height: event.currentTarget.videoHeight, positionMs: Math.round(event.currentTarget.currentTime * 1000) })}
       onPause={(event) => { if (!event.currentTarget.ended) reportMedia({ state: "paused", positionMs: Math.round(event.currentTarget.currentTime * 1000) }); }}
+      onEnded={(event) => reportMedia({ state: "ended", positionMs: Math.round(event.currentTarget.currentTime * 1000) })}
       onError={() => failed("video failed to load or decode")}
     />}
     {gallery && item.display && <GalleryCredit display={item.display} />}

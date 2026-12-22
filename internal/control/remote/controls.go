@@ -47,9 +47,10 @@ type Widget struct {
 }
 
 type ControlSnapshot struct {
-	Override bool        `json:"override,omitempty"`
-	Revision string      `json:"revision"`
-	Controls *ControlSet `json:"controls"`
+	ChoiceRevision int64       `json:"choiceRevision,omitempty"`
+	Override       bool        `json:"override,omitempty"`
+	Revision       string      `json:"revision"`
+	Controls       *ControlSet `json:"controls"`
 }
 
 func interruptionRevision(generation int64) string {
@@ -234,6 +235,7 @@ func (s *Service) ReadControls(ctx context.Context, id, token, after string, wai
 		v.expireControls(now, current)
 		page, changed := v.controls, v.changed
 		page.Override = policy.Override
+		page.ChoiceRevision = policy.ChoiceRevision
 		if page.Override {
 			page.Revision = interruptionRevision(current)
 			page.Controls = nil

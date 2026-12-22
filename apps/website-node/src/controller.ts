@@ -272,7 +272,7 @@ export class BrowserNodeController {
   private async heartbeat(): Promise<void> {
     const view = this.snapshotValue.view;
     if (view.phase === "presenting" && this.latestReport?.desiredGenerationSeen === view.assignment.desiredGeneration &&
-        this.latestReport.renderingReleaseDigest === view.assignment.releaseDigest) {
+        this.latestReport.candidateReleaseDigest === view.assignment.releaseDigest) {
       await this.sendReport();
     }
   }

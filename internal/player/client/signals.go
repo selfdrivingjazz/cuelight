@@ -8,11 +8,12 @@ import (
 )
 
 type Signal struct {
-	ID         string          `json:"id"`
-	Generation int64           `json:"generation"`
-	Type       string          `json:"type"`
-	Payload    json.RawMessage `json:"payload"`
-	ExpiresAt  time.Time       `json:"expiresAt"`
+	ChoiceRevision int64           `json:"-"`
+	ID             string          `json:"id"`
+	Generation     int64           `json:"generation"`
+	Type           string          `json:"type"`
+	Payload        json.RawMessage `json:"payload"`
+	ExpiresAt      time.Time       `json:"expiresAt"`
 }
 
 type SignalAck struct {
@@ -30,8 +31,9 @@ type SignalExchange struct {
 }
 
 type SignalPage struct {
-	Generation int64   `json:"generation"`
-	Signal     *Signal `json:"signal"`
+	ChoiceRevision int64   `json:"choiceRevision,omitempty"`
+	Generation     int64   `json:"generation"`
+	Signal         *Signal `json:"signal"`
 }
 
 // ExchangeSignals publishes the current state and acknowledgement before the

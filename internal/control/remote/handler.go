@@ -97,6 +97,9 @@ func NewHandler(service *Service, identity Identity) http.Handler {
 			writeRemoteError(w, err)
 			return
 		}
+		if event.Type == "clear_override" || event.isTune() {
+			w.Header().Set("X-Choice-Revision", strconv.FormatInt(event.ChoiceRevision+1, 10))
+		}
 		w.WriteHeader(http.StatusAccepted)
 	})
 	return mux

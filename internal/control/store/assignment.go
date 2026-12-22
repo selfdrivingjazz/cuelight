@@ -135,9 +135,12 @@ func (t *assignmentTransaction) insertAssignment(value assignment.Assignment, re
 	if err != nil {
 		return wrap("insert assignment history", err)
 	}
+	request, _ := t.ctx.Value(playbackKey{}).(PlaybackRequest)
 	result, err := t.tx.ExecContext(t.ctx, `
 		UPDATE nodes SET desired_generation = $2
-		WHERE id = $1 AND desired_generation = $3`, t.nodeID, value.DesiredGeneration, value.ExpectedGeneration)
+		WHERE id = $1 AND desired_generation = $3
+		  AND ($4::bigint IS NULL OR choice_revision=$4) AND ($5='' OR name=$5)`,
+		t.nodeID, value.DesiredGeneration, value.ExpectedGeneration, request.ExpectedChoiceRevision, request.ExpectedName)
 	if err != nil {
 		return wrap("advance desired generation", err)
 	}

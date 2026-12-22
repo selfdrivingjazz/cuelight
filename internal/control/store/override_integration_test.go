@@ -84,7 +84,7 @@ func TestOnDemand(t *testing.T) {
 	if previous.Revision == snap.Revision {
 		t.Fatal("generation did not change revision")
 	}
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: previous.Revision, Sequence: 1}); !errors.Is(err, remote.ErrStale) {
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: previous.Revision, ChoiceRevision: previous.ChoiceRevision, Sequence: 1}); !errors.Is(err, remote.ErrStale) {
 		t.Fatal("old phone cleared replacement", err)
 	}
 	current(3, web.ID)
@@ -121,7 +121,12 @@ func TestOnDemand(t *testing.T) {
 	report.Sequence++
 	send(true)
 	check(`SELECT count(*)=1 FROM playback_intervals WHERE outcome='unknown' AND ended_at=last_seen`)
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:12", Sequence: 1}); err != nil {
+	for _, key := range []string{"Guide", "ChannelDown", "ChannelNumber:12"} {
+		if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: key, Sequence: 1, ChoiceRevision: previous.ChoiceRevision}); !errors.Is(err, remote.ErrStale) {
+			t.Fatal("delayed phone tune", key, err)
+		}
+	}
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:12", ChoiceRevision: snap.ChoiceRevision, Sequence: 1}); err != nil {
 		t.Fatal(err)
 	}
 	current(4, guide.ID)
@@ -130,7 +135,7 @@ func TestOnDemand(t *testing.T) {
 		t.Fatal(cmd, err)
 	}
 	report.Sequence++
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:39", Sequence: 2}); err != nil {
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:39", ChoiceRevision: cmd.ChoiceRevision, Sequence: 2}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := sessions.Create(ctx, node, 4); err != nil {
@@ -148,7 +153,7 @@ func TestOnDemand(t *testing.T) {
 		t.Fatal(err)
 	}
 	// An ack can beat Cable's initial cursor fetch, which discards its page.
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:22", Sequence: 3}); err != nil {
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:22", ChoiceRevision: latest.ChoiceRevision, Sequence: 3}); err != nil {
 		t.Fatal(err)
 	}
 	page, err := sessions.PollApp(ctx, node, app.ID, 4, 0, 0)
@@ -165,7 +170,18 @@ func TestOnDemand(t *testing.T) {
 	if _, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4, Ack: &client.SignalAck{ID: startup.ID, Result: "accepted"}}, func(context.Context) bool { return true }); err != nil {
 		t.Fatal(err)
 	}
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelDown", Sequence: 4}); err != nil {
+	// Remote polling can start while the listings request is still blocked.
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:64", ChoiceRevision: startup.ChoiceRevision, Sequence: 4}); err != nil {
+		t.Fatal(err)
+	}
+	loading, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4}, nil)
+	if err != nil || loading == nil || !strings.Contains(string(loading.Payload), "ChannelNumber:64") {
+		t.Fatal("lost tune while lineup was loading", loading, err)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4, Seq: 2, State: json.RawMessage(`{"lineupReady":true}`), Ack: &client.SignalAck{ID: loading.ID, Result: "accepted"}}, func(context.Context) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelDown", ChoiceRevision: loading.ChoiceRevision, Sequence: 5}); err != nil {
 		t.Fatal(err)
 	}
 	page, err = sessions.PollApp(ctx, node, app.ID, 4, 0, time.Millisecond)
@@ -194,7 +210,7 @@ func TestOnDemand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: snap.Revision, Sequence: 3}); err != nil {
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: snap.Revision, ChoiceRevision: snap.ChoiceRevision, Sequence: 3}); err != nil {
 		t.Fatal(err)
 	}
 	current(8, guide.ID)

@@ -1274,6 +1274,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/app/choice": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Claim a local channel or guide selection before applying it. A newer selection supersedes older commands. */
+        post: operations["appChoice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/app/context": {
         parameters: {
             query?: never;
@@ -2178,6 +2195,7 @@ export interface components {
             mediaId: components["schemas"]["Id"];
             /** @description Supports POST /app/signals:exchange. */
             signals?: boolean;
+            choiceRevision?: number;
         };
         /** @description The node's active phone-remote session; the page renders the QR for url when showQr is set. */
         AppRemote: {
@@ -2200,6 +2218,7 @@ export interface components {
             expiresAt: string;
         };
         SignalPage: {
+            choiceRevision?: number;
             generation: number;
             signal: components["schemas"]["NodeSignal"] | null;
         };
@@ -2267,6 +2286,7 @@ export interface components {
             generation: number;
         };
         AppRemoteEventPage: {
+            choiceRevision?: number;
             events: components["schemas"]["RemoteEvent"][];
             /** Format: int64 */
             nextSequence: number;
@@ -2355,6 +2375,7 @@ export interface components {
             credentialState: "active" | "revoked" | "expired";
             /** @enum {string} */
             nodeClass?: "native" | "browser";
+            choiceRevision?: number;
             /** Format: int64 */
             desiredGeneration?: number;
             /** Format: int64 */
@@ -2720,6 +2741,7 @@ export interface components {
             payload: components["schemas"]["ReleasePayload"];
         };
         NowPlaying: {
+            choiceRevision: number;
             node: string;
             nodeId: string;
             generation: number;
@@ -2800,6 +2822,7 @@ export interface components {
         ControlSnapshot: {
             revision: string;
             override?: boolean;
+            choiceRevision?: number;
             controls: null | components["schemas"]["ControlSet"];
         };
         ControlSet: {
@@ -2831,6 +2854,8 @@ export interface components {
             sequence: number;
             /** @enum {string} */
             type: "key" | "text" | "pointer" | "wheel" | "control" | "clear_override";
+            /** @description Required for channel keys and Back to TV. Use the displayed control snapshot. */
+            choiceRevision?: number;
             revision?: string;
             controlId?: string;
             value?: boolean | number | string;
@@ -2998,7 +3023,7 @@ export interface components {
             /** @enum {string} */
             presentationKind: "media" | "media-schedule" | "web" | "composition";
             /** @enum {string} */
-            state: "playing" | "paused" | "off_air" | "stale";
+            state: "playing" | "paused" | "ended" | "off_air" | "stale";
             itemId?: components["schemas"]["Id"];
             mediaId?: components["schemas"]["Id"];
             assetId?: components["schemas"]["Id"];
@@ -3667,6 +3692,7 @@ export interface operations {
                 "application/json": {
                     mediaId: components["schemas"]["Id"];
                     expectedGeneration: number;
+                    expectedChoiceRevision: number;
                     for_seconds?: number;
                     /** Format: date-time */
                     until_time?: string;
@@ -3690,6 +3716,7 @@ export interface operations {
         parameters: {
             query: {
                 expectedGeneration: number;
+                expectedChoiceRevision: number;
             };
             header?: never;
             path: {
@@ -5700,6 +5727,8 @@ export interface operations {
             /** @description Remote input accepted. */
             202: {
                 headers: {
+                    /** @description New choice revision after an accepted tune or Back to TV. */
+                    "X-Choice-Revision"?: number;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -5791,6 +5820,36 @@ export interface operations {
                 };
             };
             403: components["responses"]["Problem"];
+            default: components["responses"]["Problem"];
+        };
+    };
+    appChoice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    expectedChoiceRevision: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Choice accepted. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        choiceRevision: number;
+                    };
+                };
+            };
+            412: components["responses"]["Problem"];
             default: components["responses"]["Problem"];
         };
     };

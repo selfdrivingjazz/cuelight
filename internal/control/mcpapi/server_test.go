@@ -550,10 +550,10 @@ func TestDelegatedWorkflows(t *testing.T) {
 			target := args{"node": "left-3"}
 			call("one", "play", args{"node": "left-3", "mediaId": mediaID, "until_end": true, "for_seconds": 60}, true)
 			for _, input := range []args{
-				{"node": "left-3", "nodeId": screen, "expectedGeneration": 0, "mediaId": mediaID},
-				{"node": "left-3", "nodeId": randomID(), "expectedGeneration": 1, "mediaId": mediaID},
-				{"node": "LEFT-3", "nodeId": screen, "expectedGeneration": 1, "mediaId": mediaID},
-				{"node": "old-left-name", "nodeId": screen, "expectedGeneration": 1, "mediaId": mediaID},
+				{"node": "left-3", "nodeId": screen, "expectedGeneration": 0, "expectedChoiceRevision": 1, "mediaId": mediaID},
+				{"node": "left-3", "nodeId": randomID(), "expectedGeneration": 1, "expectedChoiceRevision": 1, "mediaId": mediaID},
+				{"node": "LEFT-3", "nodeId": screen, "expectedGeneration": 1, "expectedChoiceRevision": 1, "mediaId": mediaID},
+				{"node": "old-left-name", "nodeId": screen, "expectedGeneration": 1, "expectedChoiceRevision": 1, "mediaId": mediaID},
 			} {
 				reply := rpc(bearer, signature("ana", "play", input), "tools/call", args{"name": "play", "arguments": input})
 				if reply["isError"] != true || !bytes.Contains(enc(reply), []byte("The screen changed.")) {
@@ -564,7 +564,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 				generation := int64(2 + i*2)
 				done := make(chan args, 1)
 				go func() {
-					done <- call("ana", "play", args{"node": "left-3", "nodeId": screen, "expectedGeneration": generation - 1, "mediaId": mediaID, "for_seconds": 604800}, false)
+					done <- call("ana", "play", args{"node": "left-3", "nodeId": screen, "expectedGeneration": generation - 1, "expectedChoiceRevision": generation - 1, "mediaId": mediaID, "for_seconds": 604800}, false)
 				}()
 				deadline := time.Now().Add(3 * time.Second)
 				for {
@@ -615,6 +615,33 @@ func TestDelegatedWorkflows(t *testing.T) {
 				if err != nil || !ok || restored.DesiredGeneration != generation+1 || restored.MediaID != g.ProgramMediaID || !restored.ShowQR {
 					t.Fatal(restored, err)
 				}
+			}
+		})
+		t.Run("a tune on the current guide supersedes a generated upload without republishing", func(t *testing.T) {
+			screen := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Corner','active',$1)`, screen)
+			call("one", "put_node_assignment", args{"nodeId": screen, "body": args{"mediaId": g.ProgramMediaID, "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
+			tune := request(screen)
+			tune["expectedChoiceRevision"] = 1
+			done := make(chan args, 1)
+			go func() { done <- call("fresh-viewer", "node_signal", tune, false) }()
+			receive(screen, 1, 1)
+			if result := <-done; result["choiceRevision"] != 2.0 || result["generation"] != 1.0 {
+				t.Fatal("tune did not fence pending play", result)
+			}
+			if result := call("fresh-viewer", "node_signal", tune, false); result["choiceRevision"] != 2.0 {
+				t.Fatal("replay advanced the choice", result)
+			}
+			late := args{"node": "Corner", "nodeId": screen, "expectedGeneration": 1, "expectedChoiceRevision": 1, "mediaId": mediaID}
+			reply := rpc(bearer, signature("ana", "play", late), "tools/call", args{"name": "play", "arguments": late})
+			if reply["isError"] != true || !bytes.Contains(enc(reply), []byte("The screen changed.")) {
+				t.Fatal(reply)
+			}
+			tune["requestId"] = randomID()
+			call("fresh-viewer", "node_signal", tune, true)
+			call("one", "clear_override", args{"node": screen, "expectedChoiceRevision": 1}, true)
+			if result := call("one", "now_playing", args{"node": screen}, false); result["generation"] != 1.0 || result["choiceRevision"] != 2.0 || result["override"] != nil {
+				t.Fatal(result)
 			}
 		})
 		t.Run("tuning a temporary guide makes it permanent", func(t *testing.T) {

@@ -174,7 +174,7 @@ export type RemoteEvent = {
 
 export type RemoteEventPage = { events: RemoteEvent[]; nextSequence: number };
 
-export type ContentState = "playing" | "paused" | "off_air" | "stale";
+export type ContentState = "playing" | "paused" | "ended" | "off_air" | "stale";
 
 export type NodeReport = {
   eventEpoch: string;

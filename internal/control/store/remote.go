@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 
+	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/remote"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 )
 
 var _ remote.PolicyRepository = (*Store)(nil)
@@ -18,6 +20,10 @@ func (s *Store) RemotePolicy(ctx context.Context, nodeID string, since int64) (r
 	var current int64
 	err := s.q(ctx).QueryRowContext(ctx, `
 		SELECT n.desired_generation, bool_and(a.remote_input), bool_or(a.show_qr AND a.desired_generation = n.desired_generation),
+		       n.choice_revision,
+		       EXISTS(SELECT FROM node_program_state ps JOIN assignments a ON a.id=ps.assignment_id
+		              WHERE ps.node_id=n.id AND ps.event_epoch=n.event_epoch AND a.desired_generation=n.desired_generation
+		                AND ps.state->>'lineupReady'='true' AND ps.seen_at>statement_timestamp()-interval '25 seconds'),
 		       EXISTS(SELECT FROM node_overrides WHERE node_id=n.id),
 		       EXISTS(SELECT FROM assignments a JOIN playback_requests p ON p.assignment_id=a.id
 		              JOIN releases r ON r.id=a.release_id
@@ -27,7 +33,7 @@ func (s *Store) RemotePolicy(ctx context.Context, nodeID string, since int64) (r
 		                AND cmd.result IS NULL AND cmd.expires_at>statement_timestamp())
 		FROM nodes n JOIN assignments a ON a.node_id = n.id AND a.desired_generation BETWEEN $2 AND n.desired_generation
 		WHERE n.id = $1
-		GROUP BY n.id`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR, &policy.Override, &policy.ResumedApp, &policy.SignalPending)
+		GROUP BY n.id`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR, &policy.ChoiceRevision, &policy.LineupReady, &policy.Override, &policy.ResumedApp, &policy.SignalPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remote.Policy{}, 0, remote.ErrDisabled
 	}
@@ -58,18 +64,28 @@ func (s *Store) CurrentRemotePolicy(ctx context.Context, nodeID string) (remote.
 
 // A new guide intentionally ignores buffered key presses on launch. Bind the
 // tune to the restored assignment instead, in the transaction that restores it.
-func (s *Store) ReturnFromPhone(ctx context.Context, node string, generation int64, key string) error {
+func (s *Store) PhoneChoice(ctx context.Context, node string, generation, revision int64, key string, durable bool) error {
+	if !durable {
+		err := s.AdvanceChoice(ctx, node, generation, revision)
+		if errors.Is(err, signals.ErrStale) {
+			return remote.ErrStale
+		}
+		return err
+	}
 	id, err := s.newUUID()
 	if err != nil {
 		return err
 	}
-	ctx = WithPlayback(ctx, PlaybackRequest{Route: "phone", ID: id})
+	ctx = WithPlayback(ctx, PlaybackRequest{Route: "phone", ID: id, ExpectedChoiceRevision: &revision})
 	return s.inTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		reason := "cleared"
 		if key != "" {
 			reason = "tuned"
 		}
 		a, changed, err := s.ClearOverride(ctx, node, generation, "", reason, "")
+		if errors.Is(err, assignment.ErrGenerationConflict) {
+			return remote.ErrStale
+		}
 		if err != nil {
 			return err
 		}
@@ -77,17 +93,13 @@ func (s *Store) ReturnFromPhone(ctx context.Context, node string, generation int
 			if key == "" {
 				return remote.ErrStale
 			}
-			// ClearOverride retains the node lock in this transaction. While
-			// the returning app starts, supersede its previous tune in place.
-			var current bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
- SELECT FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
- JOIN playback_requests p ON p.assignment_id=a.id AND p.resumed
- WHERE n.id=$1 AND n.desired_generation=$2)`, node, generation).Scan(&current); err != nil {
+			// An in-flight successor may only replace the tune observed
+			// on this very generation, never one from another phone.
+			if err := s.AdvanceChoice(ctx, node, generation, revision); err != nil {
+				if errors.Is(err, signals.ErrStale) {
+					return remote.ErrStale
+				}
 				return err
-			}
-			if !current {
-				return remote.ErrStale
 			}
 			a.DesiredGeneration = generation
 		}

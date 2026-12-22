@@ -35,10 +35,11 @@ func mountPlayback(api *http.ServeMux, repo *store.Store, d operatorapi.Dependen
 	api.Handle("PUT /nodes/{nodeId}/override", d.MiddlewareForScope(operatorapi.ScopeAssignmentWrite, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			store.ReturnPolicy
-			MediaID            string
-			ExpectedGeneration int64
+			MediaID                string
+			ExpectedGeneration     int64
+			ExpectedChoiceRevision int64
 		}
-		if !readPlayback(w, r, &in) || in.MediaID == "" || in.ExpectedGeneration <= 0 || in.Validate() != nil {
+		if !readPlayback(w, r, &in) || in.MediaID == "" || in.ExpectedGeneration <= 0 || in.ExpectedChoiceRevision <= 0 || in.Validate() != nil {
 			playbackResponse(w, nil, assignment.ErrInvalidAssignment)
 			return
 		}
@@ -48,18 +49,19 @@ func mountPlayback(api *http.ServeMux, repo *store.Store, d operatorapi.Dependen
 			playbackResponse(w, nil, err)
 			return
 		}
-		ctx := store.WithPlayback(r.Context(), store.PlaybackRequest{Route: "dashboard", ID: id, Policy: &in.ReturnPolicy})
+		ctx := store.WithPlayback(r.Context(), store.PlaybackRequest{Route: "dashboard", ID: id, Policy: &in.ReturnPolicy, ExpectedChoiceRevision: &in.ExpectedChoiceRevision})
 		_, err = d.Assigner.AssignTarget(ctx, assignment.Mutation{ActorID: actor.ID, IdempotencyKey: id}, r.PathValue("nodeId"), assignment.Target{MediaID: in.MediaID, ExpectedGeneration: &in.ExpectedGeneration, DeliveryMode: assignment.DeliveryStream})
 		playbackResponse(w, nil, err)
 	})))
 	api.Handle("DELETE /nodes/{nodeId}/override", d.MiddlewareForScope(operatorapi.ScopeAssignmentWrite, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		generation, err := strconv.ParseInt(r.URL.Query().Get("expectedGeneration"), 10, 64)
-		if err != nil || generation <= 0 {
+		revision, revisionErr := strconv.ParseInt(r.URL.Query().Get("expectedChoiceRevision"), 10, 64)
+		if err != nil || generation <= 0 || revisionErr != nil || revision <= 0 {
 			playbackResponse(w, nil, assignment.ErrInvalidAssignment)
 			return
 		}
 		actor, _ := auth.ActorFromContext(r.Context())
-		ctx := store.WithPlayback(r.Context(), store.PlaybackRequest{Route: "dashboard"})
+		ctx := store.WithPlayback(r.Context(), store.PlaybackRequest{Route: "dashboard", ExpectedChoiceRevision: &revision})
 		_, changed, err := repo.ClearOverride(ctx, r.PathValue("nodeId"), generation, actor.ID, "cleared", "")
 		if err == nil && !changed {
 			err = assignment.ErrGenerationConflict

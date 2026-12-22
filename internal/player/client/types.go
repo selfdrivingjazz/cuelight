@@ -163,6 +163,7 @@ type CurrentContent struct {
 const (
 	ContentStatePlaying = "playing"
 	ContentStatePaused  = "paused"
+	ContentStateEnded   = "ended"
 	ContentStateOffAir  = "off_air"
 	ContentStateStale   = "stale"
 )

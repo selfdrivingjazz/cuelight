@@ -27,6 +27,7 @@ const DefaultTTL = 24 * time.Hour
 
 // Grant binds an app token to one assignment and credential epoch.
 type Grant struct {
+	ChoiceRevision  int64
 	NodeID          string
 	NodeName        string
 	Generation      int64

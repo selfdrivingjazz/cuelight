@@ -93,9 +93,11 @@ func TestPlayWebFallback(t *testing.T) {
 	t.Setenv("CUELIGHT_CONTROL_FFMPEG", "/bin/true")
 	t.Setenv("CUELIGHT_CONTROL_FFPROBE", "/bin/true")
 	const raw = "https://1.1.1.1/page?signature=private"
+	choice := int64(7)
 	var nodeClass string
 	page := func(status int, frameOptions string) Service {
 		return testPages(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			choice++ // another viewer chose a channel during the page check
 			w.Header().Set("X-Frame-Options", frameOptions)
 			w.WriteHeader(status)
 		}))
@@ -104,7 +106,7 @@ func TestPlayWebFallback(t *testing.T) {
 	call := func(ctx context.Context, op string, args map[string]any) (json.RawMessage, error) {
 		switch op {
 		case "listNodes":
-			return json.RawMessage(fmt.Sprintf(`{"items":[{"id":"screen","name":"Screen","nodeClass":%q}]}`, nodeClass)), nil
+			return json.RawMessage(fmt.Sprintf(`{"items":[{"id":"screen","name":"Screen","nodeClass":%q,"choiceRevision":%d}]}`, nodeClass, choice)), nil
 		case "createMedia":
 			created++
 			body := args["body"].(map[string]any)
@@ -113,6 +115,9 @@ func TestPlayWebFallback(t *testing.T) {
 			}
 			return json.RawMessage(`{"id":"page","kind":"web","title":"Schedule","url":"https://1.1.1.1/page?signature=private"}`), nil
 		case "putNodeAssignment":
+			if args["expectedChoiceRevision"] != choice-1 {
+				t.Fatalf("web import lost original choice: %v, current %d", args, choice)
+			}
 			if args["nodeId"] != "screen" || args["ifMatch"] != `"generation:0"` || args["body"].(map[string]any)["mediaId"] != "page" {
 				t.Fatalf("bad initial assignment: %v", args)
 			}

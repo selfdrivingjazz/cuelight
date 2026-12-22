@@ -73,6 +73,7 @@ type RemoteSessions interface {
 }
 
 type SignalMailbox interface {
+	AppChoice(context.Context, Grant, int64, func(context.Context) bool) error
 	ExchangeSignals(context.Context, string, string, signals.Exchange, func(context.Context) bool) (*client.Signal, error)
 }
 
@@ -88,10 +89,11 @@ type AppDependencies struct {
 
 // AppContext tells a page which screen and media item it is running as.
 type AppContext struct {
-	NodeID   string `json:"nodeId"`
-	NodeName string `json:"nodeName"`
-	MediaID  string `json:"mediaId"`
-	Signals  bool   `json:"signals"`
+	ChoiceRevision int64  `json:"choiceRevision"`
+	NodeID         string `json:"nodeId"`
+	NodeName       string `json:"nodeName"`
+	MediaID        string `json:"mediaId"`
+	Signals        bool   `json:"signals"`
 }
 
 // AppRemote is the phone remote a page may show (for example as a QR code).
@@ -102,9 +104,10 @@ type AppRemote struct {
 }
 
 type remoteEventPage struct {
-	Events       []remote.Event `json:"events"`
-	NextSequence int64          `json:"nextSequence"`
-	Remote       *AppRemote     `json:"remote,omitempty"`
+	ChoiceRevision int64          `json:"choiceRevision"`
+	Events         []remote.Event `json:"events"`
+	NextSequence   int64          `json:"nextSequence"`
+	Remote         *AppRemote     `json:"remote,omitempty"`
 }
 
 // MaxRemoteWait bounds a remote event long poll.
@@ -117,6 +120,7 @@ func NewAppHandler(deps AppDependencies) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("OPTIONS /app/", preflight)
 	mux.HandleFunc("GET /app/context", h.authorized(false, h.context))
+	mux.HandleFunc("POST /app/choice", h.authorized(false, h.choose))
 	mux.HandleFunc("GET /app/media", h.authorized(false, h.media))
 	mux.HandleFunc("GET /app/media/{mediaId}", h.authorized(false, h.media))
 	mux.HandleFunc("HEAD /app/media/{mediaId}/content", h.authorized(true, h.media))
@@ -173,7 +177,7 @@ func (h appHandler) authorized(allowQuery bool, next func(http.ResponseWriter, *
 }
 
 func (h appHandler) context(w http.ResponseWriter, _ *http.Request, grant Grant) {
-	writeJSON(w, http.StatusOK, AppContext{NodeID: grant.NodeID, NodeName: grant.NodeName, MediaID: grant.MediaID, Signals: h.deps.Signals != nil})
+	writeJSON(w, http.StatusOK, AppContext{NodeID: grant.NodeID, NodeName: grant.NodeName, MediaID: grant.MediaID, Signals: h.deps.Signals != nil, ChoiceRevision: grant.ChoiceRevision})
 }
 
 // media delegates to the library's media handler under /media as a
@@ -259,6 +263,36 @@ func (h appHandler) setControls(w http.ResponseWriter, r *http.Request, grant Gr
 	}
 }
 
+// A local key or click changes the choice without a new assignment.
+func (h appHandler) choose(w http.ResponseWriter, r *http.Request, grant Grant) {
+	if h.deps.Signals == nil {
+		writeError(w, ErrNotFound)
+		return
+	}
+	var in struct {
+		Expected int64 `json:"expectedChoiceRevision"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF || in.Expected <= 0 {
+		writeError(w, ErrInvalid)
+		return
+	}
+	err := h.deps.Signals.AppChoice(r.Context(), grant, in.Expected, func(ctx context.Context) bool {
+		current, err := h.deps.Service.Authenticate(ctx, r.Header.Get("Authorization")[7:])
+		return err == nil && current.Generation == grant.Generation && current.CredentialEpoch == grant.CredentialEpoch
+	})
+	if errors.Is(err, signals.ErrStale) {
+		writeProblem(w, http.StatusPreconditionFailed, err)
+		return
+	}
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]int64{"choiceRevision": in.Expected + 1})
+}
+
 func (h appHandler) signals(w http.ResponseWriter, r *http.Request, grant Grant) {
 	exchange(w, r, h.deps.Signals, grant, func(ctx context.Context) bool {
 		current, err := h.deps.Service.Authenticate(ctx, r.Header.Get("Authorization")[7:])
@@ -312,7 +346,11 @@ func exchange(w http.ResponseWriter, r *http.Request, mailbox SignalMailbox, gra
 	case !authorized(r.Context()):
 		writeError(w, ErrUnauthorized)
 	default:
-		writeJSON(w, http.StatusOK, client.SignalPage{Signal: cmd, Generation: x.Generation})
+		page := client.SignalPage{Signal: cmd, Generation: x.Generation, ChoiceRevision: grant.ChoiceRevision}
+		if cmd != nil && grant.Generation != 0 {
+			page.ChoiceRevision = cmd.ChoiceRevision
+		}
+		writeJSON(w, http.StatusOK, page)
 	}
 }
 
@@ -329,7 +367,7 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 		writeError(w, ErrInvalid)
 		return
 	}
-	response := remoteEventPage{Events: []remote.Event{}, NextSequence: after}
+	response := remoteEventPage{Events: []remote.Event{}, NextSequence: after, ChoiceRevision: grant.ChoiceRevision}
 	var session remote.SessionCreated
 	sessionErr := remote.ErrSessionMissing
 	if h.deps.Remote != nil {
@@ -368,6 +406,7 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 			writeError(w, ErrUnauthorized)
 			return
 		}
+		response.ChoiceRevision = current.ChoiceRevision
 	}
 	response.Remote = h.remote(r.Context(), grant.NodeID)
 	writeJSON(w, http.StatusOK, response)

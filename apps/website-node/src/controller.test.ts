@@ -98,9 +98,49 @@ describe("BrowserNodeController", () => {
       expect(heartbeat.currentContent).toEqual(first.currentContent);
       expect(heartbeat.sequence).toBeGreaterThan(first.sequence);
       expect(Date.parse(heartbeat.reportedAt) - Date.parse(first.reportedAt)).toBe(25_000);
+      await controller.reportRender({ state: "ended", positionMs: 6000 }, 3);
+      await next(json(304));
+      expect(reports().slice(2).map(r => r.currentContent.state)).toEqual(["ended", "ended"]);
       await next(json(200, { ...assignment, id: "other", desiredGeneration: 4 }));
       await next(json(304));
-      expect(reports()).toHaveLength(2);
+      expect(reports()).toHaveLength(4);
+    } finally {
+      controller.stop();
+    }
+  });
+
+  it("retries a lost renderer failure on reconnect for the same candidate only", async () => {
+    let polls = 0;
+    let releasePoll!: (response: Response) => void;
+    const received: Array<Record<string, unknown>> = [];
+    let offline = true;
+    const { controller, storage } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": () => {
+        if (++polls === 1) return json(200, assignment, { etag: '"3"' });
+        return new Promise<Response>(resolve => { releasePoll = resolve; });
+      },
+      "GET /player/releases/release-1": () => json(200, release),
+      "POST /player/reports": init => {
+        if (offline) throw new TypeError("connection lost");
+        received.push(JSON.parse(String(init.body)));
+        return json(204);
+      },
+    });
+    storage.save(credential);
+    controller.start();
+    try {
+      await vi.waitFor(() => expect(polls).toBe(2));
+      await controller.reportRender({ state: "off_air", error: "decode failed" }, 3);
+      offline = false;
+      releasePoll(json(304));
+      await vi.waitFor(() => expect(polls).toBe(3));
+      expect(received).toMatchObject([{ desiredGenerationSeen: 3, candidateReleaseDigest: release.digest, renderingReleaseDigest: null, conditions: [{ reason: "PlaybackFailed" }] }]);
+      releasePoll(json(200, { ...assignment, id: "other", desiredGeneration: 4 }));
+      await vi.waitFor(() => expect(polls).toBe(4));
+      releasePoll(json(304));
+      await vi.waitFor(() => expect(polls).toBe(5));
+      expect(received).toHaveLength(1);
     } finally {
       controller.stop();
     }

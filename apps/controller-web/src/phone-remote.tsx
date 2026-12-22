@@ -7,8 +7,8 @@ type Widget = components["schemas"]["ControlWidget"];
 
 export type RemoteButton = "left" | "right" | "middle";
 export type RemoteEventInput =
-  | { type: "clear_override"; revision: string }
-  | { type: "key"; key: string }
+  | { type: "clear_override"; revision: string; choiceRevision?: number }
+  | { type: "key"; key: string; choiceRevision?: number }
   | { type: "control"; revision: string; controlId: string; value: string | number | boolean }
   | { type: "text"; text: string }
   | { type: "pointer"; x: number; y: number; state: "move" | "down" | "up" | "click"; button?: RemoteButton }
@@ -40,7 +40,7 @@ export async function remotePostStatus(response: Response): Promise<RemoteStatus
  * the latest, other events keep their order. Sequences are assigned at send time so they stay
  * strictly increasing.
  */
-export function useRemoteSender(sessionId: string, token: string, onStatus: (status: RemoteStatus) => void) {
+export function useRemoteSender(sessionId: string, token: string, onStatus: (status: RemoteStatus) => void, accepted: React.MutableRefObject<number>) {
   const sequence = React.useRef(Date.now() * 1_000);
   const pending = React.useRef<RemoteEventInput[]>([]);
   const busy = React.useRef(false);
@@ -66,6 +66,19 @@ export function useRemoteSender(sessionId: string, token: string, onStatus: (sta
             credentials: "omit",
             cache: "no-store",
           });
+          // Only chain immediate taps through our own acknowledged choices.
+          // Never rebase a delayed number, a Back press or a rejected request.
+          if (response.ok && (event.type === "key" || event.type === "clear_override") && event.choiceRevision) {
+            const next = Number(response.headers.get("X-Choice-Revision"));
+            if (next === event.choiceRevision + 1) {
+              accepted.current = next;
+              for (const queued of pending.current) {
+                if (queued.type === "key" && !queued.key.startsWith("ChannelNumber:") && queued.choiceRevision === event.choiceRevision) {
+                  queued.choiceRevision = next;
+                }
+              }
+            }
+          }
           // Stale room taps are harmless; the controls poll delivers the replacement.
           if (response.status !== 412) statusRef.current(await remotePostStatus(response));
         } catch {
@@ -75,7 +88,7 @@ export function useRemoteSender(sessionId: string, token: string, onStatus: (sta
     } finally {
       busy.current = false;
     }
-  }, [sessionId, token]);
+  }, [sessionId, token, accepted]);
 
   return React.useCallback((event: RemoteEventInput) => {
     if (!token || !sessionId) return;
@@ -253,12 +266,12 @@ function useControls(sessionId: string, token: string, setStatus: (status: Remot
   React.useEffect(() => {
     if (!token) return;
     const abort = new AbortController();
-    let revision = "";
+    let revision: string | undefined;
     let retry: number | undefined;
     async function poll() {
       while (!abort.signal.aborted) {
         try {
-          const response = await fetch(`/api/v1/remote/sessions/${encodeURIComponent(sessionId)}/controls?after=${encodeURIComponent(revision)}&waitSeconds=20`, {
+          const response = await fetch(`/api/v1/remote/sessions/${encodeURIComponent(sessionId)}/controls?after=${encodeURIComponent(revision ?? "")}&waitSeconds=${revision === undefined ? 0 : 20}`, {
             headers: { Authorization: `Bearer ${token}` }, credentials: "omit", cache: "no-store", signal: abort.signal,
           });
           if (!response.ok) {
@@ -269,10 +282,8 @@ function useControls(sessionId: string, token: string, setStatus: (status: Remot
           const next = await response.json() as Snapshot;
           if (abort.signal.aborted) return;
           setStatus({ state: "ready" });
-          if (revision !== next.revision) {
-            revision = next.revision;
-            set(next);
-          }
+          revision = next.revision;
+          set(previous => previous?.revision === next.revision && previous?.choiceRevision === next.choiceRevision ? previous : next);
         } catch {
           if (abort.signal.aborted) return;
           setStatus({ state: "error" });
@@ -312,24 +323,33 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
   const [dial, setDial] = React.useState("");
   const [selected, setMode] = React.useState<"remote" | "trackpad" | "app">("remote");
   const [status, setStatus] = React.useState<RemoteStatus>(token ? { state: "ready" } : { state: "ended" });
-  const sendEvent = useRemoteSender(sessionId, token, setStatus);
+  const accepted = React.useRef(0);
+  const sendEvent = useRemoteSender(sessionId, token, setStatus, accepted);
   const snapshot = useControls(sessionId, status.state === "ended" ? "" : token, setStatus);
   const controls = snapshot?.controls;
   // Remote buttons are the default; app controls open only on a tap and close when the app's controls go away or change.
   const mode = snapshot?.override || (selected === "app" && !controls) ? "remote" : selected;
   const appId = controls?.title;
   React.useEffect(() => { setMode(current => current === "app" ? "remote" : current); }, [appId]);
+  const dialChoice = React.useRef<number | undefined>(undefined);
+  const cancelDial = () => {
+    window.clearTimeout(dialTimer.current);
+    setDial("");
+  };
   const send = (key: string) => {
     if (mode === "app") setMode("remote");
-    sendEvent({ type: "key", key });
+    if (key === "ChannelUp" || key === "ChannelDown" || key === "Guide") cancelDial();
+    const choiceRevision = Math.max(snapshot?.choiceRevision ?? 0, accepted.current) || undefined;
+    sendEvent({ type: "key", key, choiceRevision });
   };
-  React.useEffect(() => () => { if (dialTimer.current) window.clearTimeout(dialTimer.current); }, []);
+  React.useEffect(() => () => window.clearTimeout(dialTimer.current), []);
   const pushDigit = (digit: number) => {
-    if (dialTimer.current) window.clearTimeout(dialTimer.current);
+    if (!dial) dialChoice.current = Math.max(snapshot?.choiceRevision ?? 0, accepted.current) || undefined;
+    window.clearTimeout(dialTimer.current);
     const next = `${dial}${digit}`.slice(-3);
     setDial(next);
     dialTimer.current = window.setTimeout(() => {
-      send(`ChannelNumber:${next}`);
+      sendEvent({ type: "key", key: `ChannelNumber:${next}`, choiceRevision: dialChoice.current });
       setDial("");
     }, 900);
   };
@@ -338,7 +358,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
     <section className="remote-body">
       <header className="remote-top"><div><p>Cuelight</p><h1>Remote</h1></div><span className={`remote-status ${status.state}`}>{status.state === "ready" ? "Connected" : status.state === "ended" ? "Disconnected" : "Connection error"}</span></header>
       {status.state === "ended" && <p role="alert" className="remote-ended">This remote is no longer active — scan the code on the screen again.{status.detail && <small>{status.detail}</small>}</p>}
-      {snapshot?.override && <button type="button" className="remote-button remote-back" onClick={() => sendEvent({ type: "clear_override", revision: snapshot.revision })}>Back to TV</button>}
+      {snapshot?.override && <button type="button" className="remote-button remote-back" onClick={() => { cancelDial(); sendEvent({ type: "clear_override", revision: snapshot.revision, choiceRevision: snapshot.choiceRevision }); }}>Back to TV</button>}
       {!snapshot?.override && <div className="remote-modes" role="tablist" aria-label="Remote mode">
         <button role="tab" type="button" aria-selected={mode === "remote"} className={`remote-button${mode === "remote" ? " active" : ""}`} onClick={() => setMode("remote")}>Remote</button>
         <button role="tab" type="button" aria-selected={mode === "trackpad"} className={`remote-button${mode === "trackpad" ? " active" : ""}`} onClick={() => setMode("trackpad")}>Trackpad</button>
