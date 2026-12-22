@@ -73,6 +73,59 @@ func TestTemporaryGuidePromotion(t *testing.T) {
 	}
 }
 
+func TestLegacyGuideRelaunch(t *testing.T) {
+	ctx := t.Context()
+	repo, _, node, guide, put := remoteGuide(t)
+	put("legacy-guide-launch-01", `{"mediaId":"`+guide.ID+`","expectedGeneration":0,"remoteInput":true}`)
+	apps := appaccess.Service{Repository: repo}
+	old, err := apps.Mint(ctx, node, guide.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant, err := apps.Authenticate(ctx, old.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat := func() {
+		t.Helper()
+		_, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 1, Seq: 10, State: json.RawMessage(`{"state":"guide"}`)}, func(c context.Context) bool {
+			_, err := apps.Authenticate(c, old.Token)
+			return err == nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	heartbeat()
+	if _, err := apps.Renew(ctx, grant); err != nil {
+		t.Fatal(err)
+	}
+	sessions := remote.Service{Policies: repo, PublicURL: "https://control.example"}
+	phone, err := sessions.Create(ctx, node, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	press := func(key string, revision int64) {
+		t.Helper()
+		if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Sequence: revision, Type: "key", Key: key, ChoiceRevision: revision}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	press("ChannelUp", 1)
+	if page, err := sessions.PollApp(ctx, node, phone.ID, 1, 0, time.Millisecond); err != nil || len(page.Events) != 1 || page.Events[0].Key != "ChannelUp" {
+		t.Fatal("renewal broke legacy delivery", page, err)
+	}
+	if _, err := apps.Mint(ctx, node, guide.ID); err != nil {
+		t.Fatal(err)
+	}
+	heartbeat()
+	press("ChannelNumber:67", 2)
+	cmd, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 1, Seq: 11, State: json.RawMessage(`{"state":"guide","lineupReady":true}`)}, func(context.Context) bool { return true })
+	if err != nil || cmd == nil || cmd.Type != "remote.tune.v1" || cmd.ChoiceRevision != 3 || !strings.Contains(string(cmd.Payload), "ChannelNumber:67") {
+		t.Fatal("first post-relaunch tune lost before upgraded guide reported", cmd, err)
+	}
+}
+
 func TestNewGuideStartupMailbox(t *testing.T) {
 	ctx := t.Context()
 	repo, db, node, guide, put := remoteGuide(t)

@@ -47,7 +47,18 @@ func (s *Store) CreateAppToken(ctx context.Context, hash []byte, grant appaccess
 		if errors.Is(err, sql.ErrNoRows) {
 			return appaccess.ErrForbidden
 		}
-		return wrap("create app token", err)
+		if err != nil || grant.Generation != 0 {
+			return wrap("create app token", err)
+		}
+		// A player launch, unlike an in-document renewal, can change the
+		// guide bundle without changing the assignment. Forget the previous
+		// document's capabilities but keep its sequence fence so a delayed
+		// heartbeat cannot reinstate the old phone delivery path.
+		_, err = tx.ExecContext(txCtx, `UPDATE node_program_state ps
+			SET state='{}', seen_at='-infinity', caused_by=NULL
+			FROM assignments a JOIN releases r ON r.id=a.release_id
+			WHERE ps.node_id=$1 AND ps.assignment_id=$2 AND a.id=ps.assignment_id AND `+signedCableSQL, grant.NodeID, id)
+		return wrap("invalidate previous guide report", err)
 	})
 }
 
