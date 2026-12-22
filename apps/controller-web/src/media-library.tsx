@@ -221,7 +221,7 @@ function AddWebPageForm({ onAdded }: { onAdded: (media: Media) => void }) {
     mutationFn: async () => {
       const value = url.trim();
       if (!/^https?:\/\//i.test(value)) throw new Error("Enter a web page URL starting with http:// or https://.");
-      return readApiResult(await api.POST("/media", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { kind: "web", url: value, title: title.trim() || undefined, appAccess } }));
+      return readApiResult(await api.POST("/media", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { kind: "web", entryPoint: "dashboard", url: value, title: title.trim() || undefined, appAccess } }));
     },
     onSuccess: onAdded,
   });

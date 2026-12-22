@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/webui"
 )
 
@@ -144,6 +145,7 @@ func (s *service) serveEditorOperation(w http.ResponseWriter, r *http.Request, i
 	// operator credential. All editors (even organizers) follow member rules.
 	p := principal{origin: "library_edit", role: "member", correlation: randomID(), actor: auth.Actor{ID: token.ActorID, TokenID: token.ID, Scopes: op.Scopes}}
 	ctx := auth.WithActor(r.Context(), p.actor)
+	ctx = media.WithOrigin(ctx, media.Origin{EntryPoint: "editor", RequestID: p.correlation})
 	args := fields{}
 	for key, param := range op.Parameters {
 		if param.In == "path" {

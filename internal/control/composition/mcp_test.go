@@ -128,6 +128,10 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 	file := call("create_media", args{"idempotencyKey": randomID(), "body": args{
 		"kind": "file", "title": "Poster", "assetId": asset["id"], "playback": args{"fit": "fit", "loop": true, "muted": true, "volume": 0, "orientation": 0},
 	}}, false)
+	var imports int
+	if err := db.QueryRow(`SELECT count(*) FROM media_imports WHERE asset_id=$1 AND upload_id=$2 AND entry_point='mcp' AND requester_id=$3 AND filename='image.png'`, asset["id"], id, actor).Scan(&imports); err != nil || imports != 2 {
+		t.Fatal("completion retry duplicated or lost a snapshot", imports, err)
+	}
 	for _, reason := range []string{"expired", "revoked"} {
 		t.Run("editor_next_chunk_"+reason, func(t *testing.T) {
 			clock := &editorClock{time.Now().UTC().Truncate(time.Microsecond)}
@@ -167,6 +171,20 @@ func TestMCPRetryUploadAfterAuditRollback(t *testing.T) {
 					t.Fatalf("%s %s: got %d, want %d", method, path, w.Code, want)
 				}
 				return w
+			}
+			if reason == "expired" {
+				full, _ := json.Marshal(args{"name": "poster.png", "length": data.Len(), "mediaType": "image/png", "entryPoint": "chiba-generated"})
+				start := request("POST", "/uploads", full, 0, 201)
+				var job struct{ ID string }
+				if err := json.Unmarshal(start.Body.Bytes(), &job); err != nil {
+					t.Fatal(err)
+				}
+				path := "/uploads/" + job.ID
+				request("PATCH", path, data.Bytes(), 0, 204)
+				request("POST", path+"/complete", nil, 0, 201)
+				if err := db.QueryRow(`SELECT count(*) FROM media_imports WHERE entry_point='editor' AND upload_id=$1 AND requester_id=$2 AND filename='poster.png'`, job.ID, actor).Scan(&imports); err != nil || imports != 1 {
+					t.Fatal("editor upload attribution", imports, err)
+				}
 			}
 			body, _ := json.Marshal(args{"name": "partial.png", "length": data.Len(), "mediaType": "image/png"})
 			w := request("POST", "/uploads", body, 0, 201)

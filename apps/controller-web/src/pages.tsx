@@ -140,6 +140,30 @@ function formatFileSize(size: number): string {
   return `${(size / 1_000_000).toLocaleString(undefined, { maximumFractionDigits: 1 })} MB`;
 }
 
+function ImportHistory() {
+  const [pages, setPages] = React.useState<number[]>([]);
+  const before = pages.at(-1);
+  const query = useQuery({ queryKey: ["controller", "imports", before], queryFn: async () => readApiResult(await api.GET("/imports", { params: { query: { before } } })) });
+  if (query.isPending) return <LoadingCard />;
+  if (query.isError) return <QueryError error={query.error} retry={() => void query.refetch()} />;
+  return <div className="space-y-3">
+    <TanStackDataTable caption="Upload history" rows={query.data} rowKey={item => String(item.id)} empty={<p>No imports on this page.</p>} columns={[
+      { key: "when", header: "When", render: item => <time dateTime={item.importedAt}>{formatWhen(item.importedAt)}</time> },
+      { key: "media", header: "Media", render: item => <div className="max-w-md break-words">
+        {item.mediaId ? <Link className="font-medium hover:text-primary" to="/library/media/$mediaId" params={{ mediaId: item.mediaId }}>{item.title}</Link> : item.title}
+        {(item.sourceUrl || item.filename) && <p className="text-xs text-muted-foreground">{item.sourceUrl || item.filename}</p>}
+      </div> },
+      { key: "via", header: "Added via", render: item => item.entryPoint },
+      { key: "actor", header: "Requested by", render: item => <>{item.requester}{item.uploader !== item.requester && item.uploader && <p>Uploaded by {item.uploader}</p>}</> },
+      { key: "size", header: "Size", render: item => item.size ? <span title={item.digest}>{formatFileSize(item.size)}</span> : "—" },
+    ]} />
+    <div className="flex gap-2">
+      {before && <Button variant="secondary" size="sm" onClick={() => setPages(pages.slice(0, -1))}>Newer</Button>}
+      {query.data.length === 50 && <Button variant="secondary" size="sm" onClick={() => setPages([...pages, query.data.at(-1)!.id])}>Older</Button>}
+    </div>
+  </div>;
+}
+
 export function UploadsPage() {
   const search = useSearch({ from: "/library/uploads" });
   const navigate = useNavigate({ from: "/library/uploads" });
@@ -147,11 +171,12 @@ export function UploadsPage() {
   const query = useQuery({ queryKey: queryKeys.uploads(search), queryFn: () => listUploads(search), placeholderData: keepPreviousData });
   const operator = useQuery({ queryKey: queryKeys.operator, queryFn: getOperator });
   return <PageFrame>
-    <PageHeader title="Files" description="Raw artifacts stored by the controller. Authored media and releases are built from these." />
-    <FilesTabs active="uploads" />
+    <PageHeader title="Uploads" />
+    <ImportHistory />
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
       {operator.isPending ? <LoadingCard /> : operator.isError ? <QueryError error={operator.error} retry={() => void operator.refetch()} /> : hasScope(operator.data, "media_write") ? <Card><CardHeader><CardTitle>Upload a file</CardTitle></CardHeader><CardContent><MediaDropzone onUploaded={() => {
         void client.invalidateQueries({ queryKey: ["controller", "uploads"] });
+        void client.invalidateQueries({ queryKey: ["controller", "imports"] });
         void client.invalidateQueries({ queryKey: ["controller", "assets"] });
         void client.invalidateQueries({ queryKey: ["controller", "media"] });
       }} /></CardContent></Card> : <EmptyState title="Upload unavailable" description="Your operator token cannot create uploads." />}

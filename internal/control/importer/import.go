@@ -243,10 +243,20 @@ func findNode(ctx context.Context, call Call, name string) (node, error) {
 	return target, nil
 }
 
-func (s Service) Play(ctx context.Context, call Call, name, raw string) (json.RawMessage, error) {
+func (s Service) Play(ctx context.Context, call Call, name, raw, mediaID string) (json.RawMessage, error) {
 	target, err := findNode(ctx, call, name)
 	if err != nil {
 		return nil, err
+	}
+	if mediaID != "" {
+		media, err := invoke[item](ctx, call, "getMedia", map[string]any{"mediaId": mediaID})
+		if err != nil {
+			return nil, err
+		}
+		if media.ID != mediaID || media.Kind == "" {
+			return nil, errResponse
+		}
+		return assign(ctx, call, target, media, "")
 	}
 	// Native players navigate a top-level view. Browser nodes use an iframe.
 	var parent *url.URL
@@ -277,10 +287,13 @@ func assign(ctx context.Context, call Call, target node, media item, raw string)
 	if json.Unmarshal(assignment, &assigned) != nil || assigned.DesiredGeneration <= target.DesiredGeneration || assigned.ReleaseDigest == "" {
 		return nil, errResponse
 	}
-	source, _ := url.Parse(raw)
-	source.RawQuery, source.Fragment, source.ForceQuery = "", "", false
-	result := map[string]any{"node": target, "url": source.String(), "mediaId": media.ID, "mediaKind": media.Kind,
+	result := map[string]any{"node": target, "mediaId": media.ID, "mediaKind": media.Kind,
 		"assignedGeneration": assigned.DesiredGeneration, "assignment": assignment, "playing": false}
+	if raw != "" {
+		source, _ := url.Parse(raw)
+		source.RawQuery, source.Fragment, source.ForceQuery = "", "", false
+		result["url"] = source.String()
+	}
 	if media.Warning != "" {
 		result["warning"] = media.Warning
 	}

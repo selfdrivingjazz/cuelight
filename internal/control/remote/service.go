@@ -26,8 +26,9 @@ var (
 )
 
 type Policy struct {
-	Enabled bool
-	ShowQR  bool
+	Override bool
+	Enabled  bool
+	ShowQR   bool
 }
 
 // PolicyRepository reports a node's current desired generation and the remote
@@ -438,6 +439,28 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		return ErrRateLimited
 	}
 	value.windowCount++
+	if policy.Override {
+		returner, ok := s.Policies.(interface {
+			ReturnFromPhone(context.Context, string, int64, string) error
+		})
+		if !ok {
+			return ErrDisabled
+		}
+		key := ""
+		if event.Type == "key" && (event.Key == "Guide" || event.Key == "ChannelUp" || event.Key == "ChannelDown" || strings.HasPrefix(event.Key, "ChannelNumber:")) {
+			key = event.Key
+		} else if event.Type != "clear_override" {
+			return ErrStale
+		}
+		if err := returner.ReturnFromPhone(ctx, value.nodeID, current, key); err != nil {
+			return err
+		}
+		value.replaceControls(ControlSnapshot{})
+		return nil
+	}
+	if event.Type == "clear_override" {
+		return ErrStale
+	}
 	// Phones, operator links and scripts share one session with independent
 	// clocks, so the server orders accepted events; the client value is ignored.
 	value.lastSequence++
@@ -504,6 +527,10 @@ func validateEvent(event Event) error {
 		return ErrInvalid
 	}
 	switch event.Type {
+	case "clear_override":
+		if event.Key != "" || event.Text != "" {
+			return ErrInvalid
+		}
 	case "control":
 		if !revisionID.MatchString(event.Revision) || !identifier.MatchString(event.ControlID) || event.Key != "" || event.Text != "" || event.State != "" || event.Button != "" || event.X != 0 || event.Y != 0 || event.DeltaX != 0 || event.DeltaY != 0 {
 			return ErrInvalid

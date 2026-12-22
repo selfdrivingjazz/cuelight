@@ -45,6 +45,64 @@
       "assignment_write"
     ]
   },
+  "adoptOverride": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Adopt override.",
+    "destructiveHint": true,
+    "effect": "playback",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "baseMediaId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "expectedGeneration": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "baseMediaId",
+            "expectedGeneration"
+          ],
+          "type": "object"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "adopt_override",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/override/adopt",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "security_admin"
+    ]
+  },
   "appendPlayerEvents": {
     "credentials": [
       "nodeMTLS"
@@ -281,6 +339,51 @@
     "role": "native",
     "scopes": [
       "node_write"
+    ]
+  },
+  "clearOverride": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Clear override.",
+    "destructiveHint": true,
+    "effect": "playback",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "expectedGeneration": {
+          "minimum": 1,
+          "type": "integer"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "expectedGeneration"
+      ],
+      "type": "object"
+    },
+    "method": "DELETE",
+    "name": "clear_override",
+    "parameters": {
+      "expectedGeneration": {
+        "in": "query",
+        "name": "expectedGeneration"
+      },
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/override",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
     ]
   },
   "completeScreenshot": {
@@ -785,6 +888,18 @@
               "maxLength": 4096,
               "type": "string"
             },
+            "entryPoint": {
+              "enum": [
+                "chiba-generated",
+                "pleometric",
+                "dashboard"
+              ],
+              "type": "string"
+            },
+            "generationRef": {
+              "format": "uuid",
+              "type": "string"
+            },
             "kind": {
               "default": "file",
               "enum": [
@@ -835,6 +950,10 @@
             },
             "source": {
               "maxLength": 1024,
+              "type": "string"
+            },
+            "sourceUrl": {
+              "maxLength": 2048,
               "type": "string"
             },
             "tags": {
@@ -1537,6 +1656,18 @@
       "properties": {
         "body": {
           "properties": {
+            "entryPoint": {
+              "enum": [
+                "chiba-generated",
+                "pleometric",
+                "dashboard"
+              ],
+              "type": "string"
+            },
+            "generationRef": {
+              "format": "uuid",
+              "type": "string"
+            },
             "length": {
               "format": "int64",
               "minimum": 1,
@@ -1548,6 +1679,10 @@
             "name": {
               "maxLength": 255,
               "minLength": 1,
+              "type": "string"
+            },
+            "sourceUrl": {
+              "maxLength": 2048,
               "type": "string"
             }
           },
@@ -2011,6 +2146,39 @@
     "readOnlyHint": true,
     "role": "protocol"
   },
+  "getImports": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Get imports.",
+    "destructiveHint": true,
+    "effect": "playback",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "before": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_imports",
+    "parameters": {
+      "before": {
+        "in": "query",
+        "name": "before"
+      }
+    },
+    "path": "/imports",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "media_read"
+    ]
+  },
   "getMedia": {
     "credentials": [
       "operatorToken"
@@ -2417,6 +2585,42 @@
     "role": "member",
     "scopes": [
       "node_read"
+    ]
+  },
+  "getNowPlaying": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Get now playing.",
+    "destructiveHint": true,
+    "effect": "playback",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_now_playing",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/now-playing",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_read"
     ]
   },
   "getOpenApiSpec": {
@@ -3953,6 +4157,76 @@
     "path": "/app-assets/nominations",
     "readOnlyHint": false,
     "role": "protocol"
+  },
+  "playNow": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Play now.",
+    "destructiveHint": true,
+    "effect": "playback",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "expectedGeneration": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "for_seconds": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "mediaId": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "until_end": {
+              "description": "Return after the measured duration from first observed playback.",
+              "type": "boolean"
+            },
+            "until_time": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          "required": [
+            "mediaId",
+            "expectedGeneration"
+          ],
+          "type": "object"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "play_now",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/override",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "assignment_write"
+    ]
   },
   "pollAppRemoteEvents": {
     "credentials": [

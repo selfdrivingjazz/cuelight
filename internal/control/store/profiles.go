@@ -172,7 +172,9 @@ func (r ProfileRepository) ActiveNode(ctx context.Context, nodeID string) (bool,
 }
 
 func (r ProfileRepository) CurrentAssignment(ctx context.Context, nodeID string) (assignment.Assignment, bool, error) {
-	return r.Store.CurrentAssignment(ctx, nodeID)
+	// An interruption does not change the profile the operator assigned.
+	return r.Store.playerAssignment(ctx, r.Store.q(ctx), `SELECT b.id::text,b.node_id::text,coalesce(b.media_id::text,''),coalesce(b.playlist_id::text,''),coalesce(b.composition_id::text,''),b.release_id::text,b.release_digest,b.delivery_mode,b.desired_generation-1,b.desired_generation,b.remote_input,b.show_qr,b.created_by::text
+ FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation LEFT JOIN node_overrides o ON o.assignment_id=a.id JOIN assignments b ON b.id=coalesce(o.base_id,a.id) WHERE n.id=$1`, nodeID)
 }
 
 func (r ProfileRepository) get(ctx context.Context, q queryer, id string) (profile.Profile, error) {

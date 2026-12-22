@@ -46,6 +46,7 @@ type Widget struct {
 }
 
 type ControlSnapshot struct {
+	Override bool        `json:"override,omitempty"`
 	Revision string      `json:"revision"`
 	Controls *ControlSet `json:"controls"`
 }
@@ -227,7 +228,13 @@ func (s *Service) ReadControls(ctx context.Context, id, token, after string, wai
 		}
 		v.expireControls(now, current)
 		page, changed := v.controls, v.changed
-		wait = min(wait, v.expiresAt.Sub(now))
+		page.Override = policy.Override
+		if page.Override {
+			page.Revision = "active_interruption"
+			page.Controls = nil
+		}
+		// Assignments can change outside this process, without closing changed.
+		wait = min(wait, v.expiresAt.Sub(now), 3*time.Second)
 		if page.Controls != nil {
 			wait = min(wait, v.controlExpiry.Sub(now))
 		}

@@ -135,7 +135,7 @@ func TestPlayWebFallback(t *testing.T) {
 			warning = fmt.Sprintf("Site blocked the import check (HTTP %d). Added as a web page.", status)
 		}
 		nodeClass = "native"
-		got, err := page(status, "SAMEORIGIN").Play(t.Context(), call, "screen", raw)
+		got, err := page(status, "SAMEORIGIN").Play(t.Context(), call, "screen", raw, "")
 		var played struct {
 			Playing bool
 			Warning string
@@ -156,7 +156,7 @@ func TestPlayWebFallback(t *testing.T) {
 		t.Fatalf("framed import: %v", err)
 	}
 	nodeClass = "browser"
-	if _, err := service.Play(t.Context(), call, "screen", raw); Message(err) != refused {
+	if _, err := service.Play(t.Context(), call, "screen", raw, ""); Message(err) != refused {
 		t.Fatalf("browser play: %v", err)
 	}
 	if _, err := service.Import(t.Context(), call, "https://10.0.0.2/", ""); !errors.Is(err, errPublic) {

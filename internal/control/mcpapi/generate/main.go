@@ -30,6 +30,7 @@ var policies = []struct{ role, effect, ids string }{
 	{"organizer", "read", `listNodeEvents getActiveProfile getScreenshot listBrowserNodes getSoftwareOverview listSoftwareReleases getSoftwareRelease listNodeSoftware getNodeSoftware`},
 	{"organizer", "create", `createScreenshot`},
 	{"native", "read", `getOperatorMe listAdminTokens listPlacementTokens listAppAssetGrants getScreenshotContent`},
+	{"native", "playback", `getNowPlaying playNow clearOverride adoptOverride getImports`},
 	{"native", "credential", `createAppAssetGrant revokeAppAssetGrant`},
 	{"protocol", "read", `getPlayerAppAssets`},
 	{"protocol", "publish", `nominateAppAssets`},

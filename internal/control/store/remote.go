@@ -17,10 +17,11 @@ func (s *Store) RemotePolicy(ctx context.Context, nodeID string, since int64) (r
 	var policy remote.Policy
 	var current int64
 	err := s.q(ctx).QueryRowContext(ctx, `
-		SELECT n.desired_generation, bool_and(a.remote_input), bool_or(a.show_qr AND a.desired_generation = n.desired_generation)
+		SELECT n.desired_generation, bool_and(a.remote_input), bool_or(a.show_qr AND a.desired_generation = n.desired_generation),
+		       EXISTS(SELECT FROM node_overrides WHERE node_id=n.id)
 		FROM nodes n JOIN assignments a ON a.node_id = n.id AND a.desired_generation BETWEEN $2 AND n.desired_generation
 		WHERE n.id = $1
-		GROUP BY n.desired_generation`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR)
+		GROUP BY n.id`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR, &policy.Override)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remote.Policy{}, 0, remote.ErrDisabled
 	}
@@ -47,4 +48,41 @@ func (s *Store) CurrentRemotePolicy(ctx context.Context, nodeID string) (remote.
 		return remote.Policy{}, 0, wrap("read current remote policy", err)
 	}
 	return policy, current, nil
+}
+
+// A new guide intentionally ignores buffered key presses on launch. Bind the
+// tune to the restored assignment instead, in the transaction that restores it.
+func (s *Store) ReturnFromPhone(ctx context.Context, node string, generation int64, key string) error {
+	id, err := s.newUUID()
+	if err != nil {
+		return err
+	}
+	ctx = WithPlayback(ctx, PlaybackRequest{Route: "phone", ID: id})
+	return s.inTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		reason := "cleared"
+		if key != "" {
+			reason = "tuned"
+		}
+		a, changed, err := s.ClearOverride(ctx, node, generation, "", reason, "")
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return remote.ErrStale
+		}
+		if key == "" {
+			return nil
+		}
+		_, _, app, err := s.SignalAssignment(ctx, node, a.DesiredGeneration)
+		if err != nil {
+			return err
+		}
+		if !app {
+			return remote.ErrStale
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at)
+ SELECT id,event_epoch,$2,$3,'remote.tune.v1',json_build_object('key',$4::text),clock_timestamp()+interval '45 seconds' FROM nodes WHERE id=$1
+ ON CONFLICT(node_id) DO UPDATE SET event_epoch=excluded.event_epoch,assignment_id=excluded.assignment_id,id=excluded.id,type=excluded.type,payload=excluded.payload,expires_at=excluded.expires_at,result=NULL,status=NULL`, node, a.ID, id, key)
+		return err
+	})
 }

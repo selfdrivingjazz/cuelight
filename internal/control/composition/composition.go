@@ -165,6 +165,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	mediaThumbnails := &media.ThumbnailService{Repository: repository, CAS: cas, Content: media.NewLocalCASContent(cas)}
 	runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { mediaThumbnails.Backfill(context.Background(), slog.Default()) })
 	if runtime.Context != nil {
+		runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationRun, func() { repository.RunOverrides(runtime.Context) })
 		worker := media.VideoWorker{Repository: repository, CAS: cas, Probe: probe.metadata, TempDir: config.TemporaryRoot}
 		runtime.Reporter.Go(errorreport.ComponentMedia, errorreport.OperationThumbnails, func() { worker.Run(runtime.Context) })
 	}
@@ -232,6 +233,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	usageService := usage.NewService(repository, nil)
 	usageHandler := usage.NewHandler(usageService)
 	api := http.NewServeMux()
+	mountPlayback(api, repository, operatorDependencies)
 	pkiHandler := newPKIHandler(pkiService, config.MaxBodyBytes)
 	api.Handle("POST /player/enroll", pkiHandler)
 	api.Handle("POST /player/recover", pkiHandler)

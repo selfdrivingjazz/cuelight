@@ -49,7 +49,7 @@ func (o *operation) allowed(p principal) bool {
 		}
 		// Only a separate, program-pinned delegate can act on the kiosk's behalf.
 		if p.grant.ProgramMediaID != "" {
-			if o.Name != "import_media" && o.Name != "node_signal" && o.Name != "get_program_state" {
+			if o.Name != "node_signal" && o.Name != "get_program_state" {
 				return false
 			}
 		} else if !o.Kiosk {
@@ -109,7 +109,7 @@ func operations(deps Services) (map[string]*operation, error) {
 	ops["nodeSignal"] = signalOperation(true)
 	ops["getProgramState"] = signalOperation(false)
 	ops["importMedia"] = &operation{Name: "import_media", Role: "member", Effect: "create", Scopes: []string{"import"}, Description: "Import a public HTTPS video (up to 900 seconds and 256 MiB) or embeddable page. Set frameOrigin to the embedding site's origin. A warning means the site blocked the import check.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"frameOrigin":{"type":"string","minLength":1,"maxLength":2048}},"additionalProperties":false,"required":["url"]}`)}
-	ops["play"] = &operation{Name: "play", Role: "member", Effect: "replace", DestructiveHint: true, Scopes: []string{"node_read", "media_read", "media_write", "assignment_write", "import"}, Description: "Play a public HTTPS video or page on one Cuelight screen by exact name. A warning means the site blocked the import check. Only playing=true confirms playback.", InputSchema: json.RawMessage(`{"type":"object","properties":{"url":{"type":"string","minLength":1,"maxLength":2048},"node":{"type":"string","minLength":1,"maxLength":200}},"additionalProperties":false,"required":["node","url"]}`)}
+	playbackOperations(ops)
 	ops["auditEvents"] = &operation{Name: "audit_events", Role: "organizer", Effect: "read", ReadOnlyHint: true, IdempotentHint: true, Description: "Review recent MCP activity, optionally for one resource.", InputSchema: json.RawMessage(`{"type":"object","properties":{"limit":{"type":"integer","minimum":1,"maximum":100},"resourceId":{"type":"string","format":"uuid"}},"additionalProperties":false}`)}
 	for id, op := range ops {
 		var schema jsonschema.Schema
@@ -130,6 +130,7 @@ type service struct {
 	grants       []grant
 	auth         *auth.Service
 	store        *store.Store
+	assigner     operatorapi.Assigner
 	replay       *auth.IdempotencyService
 	version      string
 	servers      sync.Map
@@ -158,6 +159,7 @@ func New(version, config string, repository *store.Store, authn *auth.Service, d
 	}
 	s := &service{grants: grants, ops: ops, store: repository, auth: authn, replay: auth.NewIdempotencyService(repository, pki.SystemClock(), 24*time.Hour), version: version}
 	s.editorOrigin = deps.EditorOrigin
+	s.assigner = deps.Operator.Assigner
 	// For a loopback TLS tunnel only the administrator-pinned audience may use
 	// its real DNS Host. All other requests retain the SDK's localhost checks.
 	opts := &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 2 << 20, PropagateRequestCancellation: true}
@@ -253,7 +255,7 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	e := newEvent(p, op.Name, args)
 	// Mutations record success in their own DB transaction. Refusals and
 	// failures have a separate receipt, even if the request was cancelled.
-	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "nodeSignal" || id == "createEditorLink"
+	ownReceipt := op.handler != nil && !op.ReadOnlyHint || id == "nodeSignal" || id == "createEditorLink" || id == "clearOverride"
 	defer func() {
 		if err != nil || !ownReceipt && (!op.ReadOnlyHint || p.role == "kiosk") {
 			if failure := s.receipt(ctx, e, err); failure != nil {
@@ -271,7 +273,11 @@ func (s *service) invoke(ctx context.Context, p principal, id string, op *operat
 	// Projections must see the verified requester's role, not the transport
 	// grant's ceiling from catalog discovery.
 	ctx = context.WithValue(ctx, principalKey{}, p)
+	ctx = store.WithPlayback(ctx, store.PlaybackRequest{Route: p.origin + ":" + op.Name, ID: p.correlation})
+	ctx = media.WithOrigin(ctx, media.Origin{EntryPoint: "mcp", RequestID: p.correlation, Transport: p.origin})
 	switch id {
+	case "nowPlaying", "clearOverride":
+		return s.playback(ctx, p, args, e, id == "clearOverride")
 	case "createEditorLink":
 		return s.mintEditor(ctx, p, e)
 	case "nodeSignal", "getProgramState":

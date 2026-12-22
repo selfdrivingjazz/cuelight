@@ -47,6 +47,9 @@ func (s *Store) CurrentAssignment(ctx context.Context, nodeID string) (assignmen
 	if err := s.requirePlayerNode(ctx, nodeID); err != nil {
 		return assignment.Assignment{}, false, err
 	}
+	if err := s.expireOverrides(ctx, nodeID); err != nil {
+		return assignment.Assignment{}, false, err
+	}
 	return s.playerAssignment(ctx, s.q(ctx), `
 		SELECT id::text, node_id::text, COALESCE(media_id::text, ''), COALESCE(playlist_id::text, ''), COALESCE(composition_id::text, ''), release_id::text, release_digest, delivery_mode,
 		       desired_generation - 1, desired_generation, remote_input, show_qr, created_by::text
@@ -216,7 +219,7 @@ func (s *Store) RecordReport(ctx context.Context, nodeID string, report client.N
 	if err != nil {
 		return false, err
 	}
-	accepted, err := s.recordObservation(ctx, nodeID, observation, payload)
+	accepted, err := s.recordObservation(ctx, nodeID, observation, payload, &report)
 	if errors.Is(err, ErrStaleObservation) {
 		return false, nil
 	}
@@ -299,6 +302,14 @@ func (s *Store) AppendEvents(ctx context.Context, nodeID string, batch client.Ev
 					INSERT INTO node_events (node_id, event_epoch, sequence, event_id, event, created_at)
 					VALUES ($1, $2, $3, $4, $5, now())`, nodeID, batch.Epoch, event.Sequence, event.ID, payload); err != nil {
 					return wrap("append node event", err)
+				}
+				if event.Type == "release_failed" {
+					var generation int64
+					if raw, err := json.Marshal(event.Data["generation"]); err == nil && json.Unmarshal(raw, &generation) == nil {
+						if err := s.failedPlayback(txCtx, tx, nodeID, generation); err != nil {
+							return err
+						}
+					}
 				}
 				continue
 			}

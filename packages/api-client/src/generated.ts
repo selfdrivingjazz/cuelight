@@ -280,6 +280,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/nodes/{nodeId}/now-playing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        get: operations["getNowPlaying"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/override": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["playNow"];
+        post?: never;
+        delete: operations["clearOverride"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/override/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adoptOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getImports"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/nodes/{nodeId}/assignment": {
         parameters: {
             query?: never;
@@ -2341,6 +2409,10 @@ export interface components {
             credential?: components["schemas"]["BrowserCredential"];
         };
         UploadCreate: {
+            /** @enum {string} */
+            entryPoint?: "chiba-generated" | "pleometric" | "dashboard";
+            generationRef?: components["schemas"]["Id"];
+            sourceUrl?: string;
             name: string;
             /** Format: int64 */
             length: number;
@@ -2387,6 +2459,10 @@ export interface components {
         };
         /** @description File media: assetId, title, tags, playback. Web media: kind web, url, optional title (defaults to the URL). */
         MediaInput: {
+            /** @enum {string} */
+            entryPoint?: "chiba-generated" | "pleometric" | "dashboard";
+            generationRef?: components["schemas"]["Id"];
+            sourceUrl?: string;
             /**
              * @default file
              * @enum {string}
@@ -2643,6 +2719,33 @@ export interface components {
             signature: string;
             payload: components["schemas"]["ReleasePayload"];
         };
+        NowPlaying: {
+            node: string;
+            nodeId: string;
+            generation: number;
+            state: string;
+            base?: {
+                title?: string;
+                mediaId?: string;
+                playlistId?: string;
+                compositionId?: string;
+                resumeLabel?: string;
+                remoteInput?: boolean;
+                showQr?: boolean;
+                deliveryMode?: string;
+            } | null;
+            override?: {
+                mediaId: string;
+                title: string;
+                requestedBy?: string;
+                requestId?: string;
+                route?: string;
+                returnPolicy: string;
+                /** Format: date-time */
+                deadline?: string;
+                fallbackSeconds?: number;
+            } | null;
+        };
         /** @description Targets exactly one of mediaId, playlistId, or compositionId. The server publishes or reuses the signed release that presents it (file media → media, web media → web, playlists → media-schedule, compositions → composition). Composition releases are refused with 409 for a screen whose last capability report omits the composition feature. A new assignment ends every zone placement on the screen. */
         AssignmentInput: {
             mediaId?: components["schemas"]["Id"];
@@ -2696,6 +2799,7 @@ export interface components {
         };
         ControlSnapshot: {
             revision: string;
+            override?: boolean;
             controls: null | components["schemas"]["ControlSet"];
         };
         ControlSet: {
@@ -2726,7 +2830,7 @@ export interface components {
             /** Format: int64 */
             sequence: number;
             /** @enum {string} */
-            type: "key" | "text" | "pointer" | "wheel" | "control";
+            type: "key" | "text" | "pointer" | "wheel" | "control" | "clear_override";
             revision?: string;
             controlId?: string;
             value?: boolean | number | string;
@@ -3521,6 +3625,153 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getNowPlaying: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Desired content and fresh playback evidence. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NowPlaying"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    playNow: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    mediaId: components["schemas"]["Id"];
+                    expectedGeneration: number;
+                    for_seconds?: number;
+                    /** Format: date-time */
+                    until_time?: string;
+                    /** @description Return after the measured duration from first observed playback. */
+                    until_end?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description Interruption requested. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    clearOverride: {
+        parameters: {
+            query: {
+                expectedGeneration: number;
+            };
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Restored the base assignment. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    adoptOverride: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    baseMediaId: components["schemas"]["Id"];
+                    expectedGeneration: number;
+                };
+            };
+        };
+        responses: {
+            /** @description Attached the screen's previous app assignment without interrupting playback. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getImports: {
+        parameters: {
+            query?: {
+                before?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Up to 50 imports, newest first. Pass the last id as before. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        /** Format: date-time */
+                        importedAt: string;
+                        entryPoint: string;
+                        title: string;
+                        mediaId?: string;
+                        assetId?: string;
+                        uploadId?: string;
+                        generationRef?: string;
+                        requestId?: string;
+                        filename?: string;
+                        sourceUrl?: string;
+                        size?: number;
+                        digest?: string;
+                        uploader?: string;
+                        requester: string;
+                    }[];
                 };
             };
             default: components["responses"]["Problem"];

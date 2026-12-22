@@ -273,6 +273,7 @@ type Limits struct {
 }
 
 type CreateUploadRequest struct {
+	SourceInfo
 	Name      string
 	Length    int64
 	MediaType string

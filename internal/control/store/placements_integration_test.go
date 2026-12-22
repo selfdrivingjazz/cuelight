@@ -340,8 +340,47 @@ func TestPostgresCompositionPlacements(t *testing.T) {
 		})
 	}
 
+	beforePause, err := service.Snapshot(ctx, nodeID, operator)
+	if err != nil || len(beforePause.Placements) == 0 {
+		t.Fatal("missing placement before interruption", err)
+	}
+	if _, err := db.Exec(`UPDATE artifacts SET duration_seconds=17 WHERE digest=$1`, clipDigest); err != nil {
+		t.Fatal(err)
+	}
+	override, err := assigner.AssignTarget(WithPlayback(ctx, PlaybackRequest{Policy: &ReturnPolicy{UntilEnd: true}}), assignment.Mutation{ActorID: actorID, IdempotencyKey: "interrupt-0000000001"}, nodeID, assignment.Target{MediaID: clipMedia})
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := override.Assignment.ReleaseDigest
+	if _, err := repository.RecordReport(ctx, nodeID, client.NodeReport{EventEpoch: nodeID, Sequence: 1, ObservedGeneration: 2, DesiredGenerationSeen: 2, RenderingReleaseDigest: &digest, CurrentContent: &client.CurrentContent{ReleaseDigest: digest, State: "playing"}}); err != nil {
+		t.Fatal(err)
+	}
+	var armed bool
+	if err := db.QueryRow(`SELECT deadline=i.started_at+interval '17 seconds' FROM node_overrides o JOIN playback_intervals i ON i.assignment_id=o.assignment_id WHERE o.node_id=$1`, nodeID).Scan(&armed); err != nil || !armed {
+		t.Fatal("duration timer not armed by observation", err)
+	}
+	resumed, changed, err := repository.ClearOverride(ctx, nodeID, 2, actorID, "cleared", "")
+	if err != nil || !changed || resumed.ReleaseDigest != first.ReleaseDigest || resumed.DeliveryMode != first.DeliveryMode {
+		t.Fatalf("resume %+v: %v", resumed, err)
+	}
+	if back, err := service.Snapshot(ctx, nodeID, operator); err != nil || back.AssignmentID != resumed.ID || len(back.Placements) != len(beforePause.Placements) || back.Placements[0].ID != beforePause.Placements[0].ID {
+		t.Fatalf("lost placement on return: %+v %v", back, err)
+	}
+	// Rendering-only players still get a measured fallback, but never a
+	// fabricated observed interval.
+	legacy, err := assigner.AssignTarget(WithPlayback(ctx, PlaybackRequest{Policy: &ReturnPolicy{UntilEnd: true}}), assignment.Mutation{ActorID: actorID, IdempotencyKey: "interrupt-legacy-0002"}, nodeID, assignment.Target{MediaID: clipMedia})
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := legacy.Assignment.DesiredGeneration
+	if _, err := repository.RecordReport(ctx, nodeID, client.NodeReport{EventEpoch: nodeID, Sequence: 2, ObservedGeneration: gen, DesiredGenerationSeen: gen, RenderingReleaseDigest: &digest}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(`SELECT deadline IS NOT NULL AND NOT EXISTS(SELECT FROM playback_intervals WHERE assignment_id=o.assignment_id) FROM node_overrides o WHERE node_id=$1`, nodeID).Scan(&armed); err != nil || !armed {
+		t.Fatal("legacy fallback", err)
+	}
 	beforeReassign := revision()
-	second := assign("assign-composition-0002", first.DesiredGeneration)
+	second := assign("assign-composition-0002", gen)
 	after, err := service.Snapshot(ctx, nodeID, operator)
 	if err != nil || after.AssignmentID != second.ID || len(after.Placements) != 0 || revision() <= beforeReassign {
 		t.Fatalf("reassignment must end placements and advance the revision: %#v, %v", after, err)

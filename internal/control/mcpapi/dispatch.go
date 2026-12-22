@@ -15,6 +15,8 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/importer"
+	"github.com/selfdrivingjazz/cuelight/internal/control/media"
+	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 )
 
 type StatusError int
@@ -33,6 +35,8 @@ func message(err error) string {
 	}
 	var status StatusError
 	switch {
+	case errors.Is(err, store.ErrNoBase), errors.Is(err, store.ErrDuration):
+		return err.Error()
 	case errors.Is(err, denied):
 		return denied.Error()
 	case errors.Is(err, invalid):
@@ -60,18 +64,38 @@ var imports = importer.New()
 // The import-only grant can run this fixed workflow, never a general library
 // operation. Each write keeps the requester's identity and the same correlation.
 func (s *service) runImport(ctx context.Context, p principal, id string, args map[string]any) (json.RawMessage, error) {
+	var policy store.ReturnPolicy
+	if id == "play" {
+		raw, err := json.Marshal(args)
+		if err != nil || json.Unmarshal(raw, &policy) != nil || policy.Validate() != nil || (args["override"] == false && policy != (store.ReturnPolicy{})) || (args["mediaId"] != nil && validID(args["mediaId"]) == "") {
+			return nil, invalid
+		}
+	}
+	if source := text(args["url"]); source != "" {
+		ctx = media.WithOrigin(ctx, media.Origin{EntryPoint: "mcp-import", RequestID: p.correlation, SourceURL: media.SafeSource(source), Transport: p.origin})
+	}
 	call := func(ctx context.Context, sub string, input map[string]any) (json.RawMessage, error) {
 		switch sub {
 		case "uploadedVideo":
 			item, err := s.store.UploadedVideo(ctx, text(input["digest"]))
+			if err == nil && item.ID != "" {
+				err = s.store.RecordMediaImport(ctx, item.ID, p.actor.ID)
+			}
 			if err != nil {
 				return nil, err
 			}
 			return json.Marshal(item)
 		case "createMedia", "createUpload", "appendUpload", "completeUpload":
-		case "listNodes", "getNodeStatus", "putNodeAssignment":
-			if id != "play" {
+		case "getMedia":
+			if id != "play" || text(args["mediaId"]) == "" || args["mediaId"] != input["mediaId"] {
 				return nil, denied
+			}
+		case "listNodes", "getNodeStatus", "putNodeAssignment":
+			if id != "play" || sub != "listNodes" && !allowsNode(p, text(input["nodeId"])) {
+				return nil, denied
+			}
+			if sub == "putNodeAssignment" && args["override"] != false {
+				return s.playMedia(ctx, p, input, policy)
 			}
 		default:
 			return nil, denied
@@ -93,11 +117,14 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 		return out, err
 	}
 	if id == "play" {
-		return imports.Play(ctx, call, text(args["node"]), text(args["url"]))
+		return imports.Play(ctx, call, text(args["node"]), text(args["url"]), text(args["mediaId"]))
 	}
 	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }
 func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {
+	if node := text(args["nodeId"]); node != "" && !allowsNode(p, node) {
+		return nil, denied
+	}
 	r, body, err := op.request(ctx, args)
 	if err != nil {
 		return nil, err

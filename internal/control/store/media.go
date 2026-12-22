@@ -34,10 +34,10 @@ func (s *Store) CreateUpload(ctx context.Context, mutation media.Mutation, uploa
 		responseID, replayed, err := s.mediaIdempotency(txCtx, tx, mediaCreateUpload, mutation, digest, func() (string, error) {
 			_, err := tx.ExecContext(txCtx, `
 				INSERT INTO uploads
-				  (id, name, declared_length, received_length, media_type, state, artifact_digest, created_by)
-				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8)`,
+				  (id, name, declared_length, received_length, media_type, state, artifact_digest, created_by, import_origin)
+				VALUES ($1, $2, $3, $4, $5, $6, NULLIF($7, ''), $8, $9)`,
 				upload.ID, upload.Name, upload.DeclaredLength, upload.ReceivedLength,
-				upload.MediaType, upload.State, upload.ArtifactDigest, upload.CreatedBy)
+				upload.MediaType, upload.State, upload.ArtifactDigest, upload.CreatedBy, media.ImportOrigin(txCtx))
 			if err != nil {
 				return "", wrap("create upload", err)
 			}
@@ -186,7 +186,7 @@ func (s *Store) CompleteFinalization(ctx context.Context, mutation media.Mutatio
 			if changed != 1 {
 				return "", media.ErrConflict
 			}
-			return asset.ID, nil
+			return asset.ID, recordAssetImport(txCtx, tx, uploadID, asset.ID, upload.Name, upload.CreatedBy)
 		})
 		if err != nil {
 			return err
@@ -257,7 +257,7 @@ func (s *Store) RegisterAsset(ctx context.Context, mutation media.Mutation, asse
 			if err := linkOriginal(txCtx, tx, asset.ID, asset.Artifact); err != nil {
 				return "", err
 			}
-			return asset.ID, nil
+			return asset.ID, recordAssetImport(txCtx, tx, "", asset.ID, asset.Name, mutation.ActorID)
 		})
 		if err != nil {
 			return err

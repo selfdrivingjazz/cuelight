@@ -63,13 +63,13 @@ func TestCatalog(t *testing.T) {
 	}
 	kiosk := principal{grant: &grant{KioskSubject: "kiosk:lobby"}, actor: auth.Actor{Scopes: scopes}, role: "kiosk"}
 	for id, op := range ops {
-		if op.allowed(kiosk) != (id == "listNodes") {
+		if op.allowed(kiosk) != (id == "listNodes" || id == "clearOverride") {
 			t.Fatal("unexpected kiosk access", id)
 		}
 	}
 	kiosk.grant.ProgramMediaID = randomID()
 	for id, op := range ops {
-		if op.allowed(kiosk) != (id == "importMedia" || id == "nodeSignal" || id == "getProgramState") {
+		if op.allowed(kiosk) != (id == "nodeSignal" || id == "getProgramState") {
 			t.Fatal("unexpected program access", id)
 		}
 	}
@@ -185,12 +185,15 @@ func TestDelegatedWorkflows(t *testing.T) {
 	list.Scopes = []string{"node_read", "assignment_write", "import", "media_write", "media_read"}
 	list.KioskSubject = "kiosk:lobby"
 	list.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("list-only")))
+	restricted := list
+	restricted.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("single-screen")))
+	restricted.NodeIDs = []string{node}
 	program := g
 	program.EditorService = ""
 	program.KioskSubject = list.KioskSubject
 	program.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("program")))
 	program.Scopes = []string{"node_signal", "launch_program"}
-	handler, err := New("test", string(enc([]grant{g, list, program})), st, authn, Services{
+	handler, err := New("test", string(enc([]grant{g, list, program, restricted})), st, authn, Services{
 		Operator: operator, Media: media.OperatorDependencies{Service: lib, MaxJSONBytes: 1 << 20},
 		Usage: usage.NewService(st, nil), Screenshots: &preview.Service{Repository: store.NewPreviewRepository(st)},
 		Software: &software.Service{Repository: st, ControlVersion: "0.5.0", Feed: software.Feed{URL: "https://feed.example/?sensitive=1"}},
@@ -540,6 +543,69 @@ func TestDelegatedWorkflows(t *testing.T) {
 			}
 			t.Fatal("signal did not arrive")
 		}
+		t.Run("signed play, member and kiosk return, pinned tune", func(t *testing.T) {
+			screen := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'left-3','active',$1)`, screen)
+			call("one", "put_node_assignment", args{"nodeId": screen, "body": args{"mediaId": g.ProgramMediaID, "deliveryMode": "stream", "expectedGeneration": 0, "remoteInput": true, "showQr": true}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
+			target := args{"node": "left-3"}
+			call("one", "play", args{"node": "left-3", "mediaId": mediaID, "until_end": true, "for_seconds": 60}, true)
+			for i, who := range []string{"member", "kiosk", "tune"} {
+				generation := int64(2 + i*2)
+				done := make(chan args, 1)
+				go func() {
+					done <- call("ana", "play", args{"node": "left-3", "mediaId": mediaID, "for_seconds": 604800}, false)
+				}()
+				deadline := time.Now().Add(3 * time.Second)
+				for {
+					current, ok, err := st.CurrentAssignment(ctx, screen)
+					if err != nil || !ok || time.Now().After(deadline) {
+						t.Fatalf("waiting for generation %d: %+v %v", generation, current, err)
+					}
+					if current.DesiredGeneration == generation {
+						if current.MediaID != mediaID {
+							t.Fatal("wrong override", current)
+						}
+						if _, err := st.RecordReport(ctx, screen, client.NodeReport{EventEpoch: screen, Sequence: generation, ObservedGeneration: generation, DesiredGenerationSeen: generation, RenderingReleaseDigest: &current.ReleaseDigest, CurrentContent: &client.CurrentContent{ReleaseDigest: current.ReleaseDigest, State: "playing"}}); err != nil {
+							t.Fatal(err)
+						}
+						break
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				if out := <-done; out["playing"] != true {
+					t.Fatal(out)
+				}
+				out := call("one", "now_playing", target, false)
+				if out["state"] != "playing" || objectValue(out["override"])["requestedBy"] != "ana" || objectValue(out["base"])["mediaId"] != g.ProgramMediaID {
+					t.Fatal(out)
+				}
+				switch who {
+				case "member":
+					if out := call("two", "clear_override", target, false); out["cleared"] != true {
+						t.Fatal(out)
+					}
+				case "kiosk":
+					unauthorized := delegation(list.KioskSubject, "kiosk", "service:bridge", "clear_override", target)
+					if out := rpc("single-screen", unauthorized, "tools/call", args{"name": "clear_override", "arguments": target}); out["isError"] != true {
+						t.Fatal("out-of-scope screen", out)
+					}
+					sig := delegation(list.KioskSubject, "kiosk", "service:bridge", "clear_override", target)
+					if out := rpc("list-only", sig, "tools/call", args{"name": "clear_override", "arguments": target}); out["isError"] == true {
+						t.Fatal(out)
+					}
+				case "tune":
+					go func() { done <- call("tuner", "node_signal", request(screen), false) }()
+					receive(screen, generation+1, 1)
+					if out := <-done; out["delivery"] != "accepted" {
+						t.Fatal(out)
+					}
+				}
+				restored, ok, err := st.CurrentAssignment(ctx, screen)
+				if err != nil || !ok || restored.DesiredGeneration != generation+1 || restored.MediaID != g.ProgramMediaID || !restored.ShowQR {
+					t.Fatal(restored, err)
+				}
+			}
+		})
 		t.Run("a kiosk launch cannot remove a contributor's placement", func(t *testing.T) {
 			screen := randomID()
 			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Lobby','active',$1)`, screen)

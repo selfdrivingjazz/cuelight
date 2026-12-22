@@ -271,11 +271,31 @@ On a tailnet, listen on the machine's tailnet address and trust
 
 Connect a Streamable HTTP client to `https://NAME:8443/mcp` with your operator
 bearer. Network trust, placement tokens and screen credentials don't apply.
-Use `list_nodes` to find screens and `play` with an exact screen name and a
-public HTTPS URL. `playing: true` means the player reported the assigned generation
-and release as playing. `import_media` saves a video or web page without
-changing a screen. Imports require `media_read,media_write`; playback also
-requires `node_read,assignment_write`.
+Use `list_nodes` to find screens. On a screen with a base assignment,
+`play` takes an exact screen name in `node` and either `mediaId` or a public
+HTTPS `url`. It interrupts that screen until cleared. A new interruption
+replaces the last one; a permanent assignment cancels it. `playing: true`
+means the player reported the assigned generation and release as playing.
+`import_media` saves a video or web page without changing a screen. Imports
+require `media_read,media_write`; playback also requires `node_read,assignment_write`.
+
+- **Screens → Now playing → Play now**: choose media and optionally a return
+  time. In MCP pass one of `for_seconds`, `until_time` (RFC 3339), or
+  `until_end: true`. Current players use a timer for the last option: the
+  file's measured duration from first confirmed playback. An offline screen
+  picks up the return on reconnect. Four plays per screen or requester are
+  allowed in ten seconds.
+- **Back to TV** (`clear_override` with `node`, `node_read,assignment_write`)
+  restores the original signed content, delivery settings and any unexpired
+  placements. A pinned tune to the base app also ends the interruption.
+  Use `now_playing` with `node` (`node_read,assignment_read`) to check the
+  return policy, base and observed state.
+- **Library → Uploads** lists completed uploads and imports. Control keeps
+  import metadata and observed direct playback history indefinitely.
+- To convert an existing direct assignment without changing what is on
+  screen, an operator with `security_admin` can POST `baseMediaId` and
+  `expectedGeneration` to `/api/v1/nodes/{nodeId}/override/adopt`. The base
+  must be an app previously assigned to that screen.
 
 If a site blocks the page check with HTTP 401 or 403, the result includes
 a `warning`. The screen browser still has to load the page. `import_media`
@@ -309,9 +329,11 @@ on REST. Restart control after rotating or removing a grant.
 
 To allow a signed kiosk, pin its `kioskSubject` (for example `kiosk:lobby`)
 on the delegate. The `kiosk` role requires a matching `sub` and `via:
-service:NAME`. On the gateway's `node_read` grant it may only list screens.
-On a separate program grant without `node_read`, it may only import media,
-signal the pinned program or read its state, within the grant's existing
+service:NAME`. On the gateway's `node_read` grant it can list screens.
+Adding `assignment_write` also allows `clear_override`; narrow this to
+specific screens with `nodeIds` (UUIDs).
+On a separate program grant without `node_read`, it may only signal the
+pinned program or read its state, within the grant's existing
 scopes and screen restrictions. Never use this subject for a member.
 
 `node_signal` sends a message to one assigned program by screen name or ID.

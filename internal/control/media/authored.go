@@ -77,6 +77,7 @@ type Media struct {
 // MediaInput creates file media (Kind "" or "file", AssetID) or web media
 // (Kind "web", URL, optional AppAccess; Title defaults to the URL).
 type MediaInput struct {
+	SourceInfo
 	Kind           string   `json:"kind,omitempty"`
 	AssetID        string   `json:"assetId,omitempty"`
 	URL            string   `json:"url,omitempty"`
@@ -167,6 +168,7 @@ func NewAuthoredService(repository MediaRepository, newID IDGenerator) (*Authore
 }
 
 func (s *AuthoredService) Create(ctx context.Context, mutation Mutation, input MediaInput) (Media, error) {
+	ctx = input.SourceInfo.Apply(ctx)
 	if err := validateMutation(mutation, true); err != nil {
 		return Media{}, err
 	}
@@ -189,6 +191,7 @@ func (s *AuthoredService) Create(ctx context.Context, mutation Mutation, input M
 // CreateWeb adds a web page to the library. Adding a URL that is already in
 // the library returns the existing item, unchanged, with created=false.
 func (s *AuthoredService) CreateWeb(ctx context.Context, mutation Mutation, input MediaInput) (Media, bool, error) {
+	ctx = input.SourceInfo.Apply(ctx)
 	if err := validateMutation(mutation, false); err != nil {
 		return Media{}, false, err
 	}

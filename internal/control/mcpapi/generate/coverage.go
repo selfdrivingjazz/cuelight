@@ -50,6 +50,8 @@ func (e entry) review(id string) string {
 	switch e.Role {
 	case "native":
 		switch id {
+		case "getNowPlaying", "playNow", "clearOverride", "adoptOverride", "getImports":
+			return "Operator dashboard; MCP uses screen-name workflows"
 		case "getScreenshotContent":
 			return "Private pixels can include phone links or QR credentials"
 		case "getOperatorMe", "listPlacementTokens", "listAdminTokens", "listAppAssetGrants":
@@ -114,7 +116,7 @@ func coverage(data []byte) []byte {
 	fmt.Fprintln(&out, ` 
 Member and organizer rows require operator scopes or a signed delegation within those scopes. Organizer is a minimum role. On dual-auth routes only the operator path is bound; placement credentials never authenticate MCP. Native-only requires the original operator API. Protocol-only routes keep their own authentication, including digest-limited app and browser query tokens. GET implies HEAD unless separately shown. * denotes a transport or UI mount.
 
-Additional MCP workflows: create_editor_link (editor_mint; verified requester through the configured service only), import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), node_signal (member; node_signal; optional pinned launch needs delegated launch_program), get_program_state (member; program_state), audit_events (organizer; scoped history, security_admin for direct operators).
+Additional MCP workflows: create_editor_link (editor_mint; verified requester through the configured service only), import_media (member; import), play (member; import, node_read, media_read, media_write, assignment_write), clear_override (member or kiosk; node_read, assignment_write), now_playing (member; node_read, assignment_read), node_signal (member; node_signal; optional pinned launch needs delegated launch_program), get_program_state (member; program_state), audit_events (organizer; scoped history, security_admin for direct operators).
 
 Route | Access | MCP tool | HTTP credentials and scopes | Review
 --- | --- | --- | --- | ---`)

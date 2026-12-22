@@ -7,6 +7,7 @@ type Widget = components["schemas"]["ControlWidget"];
 
 export type RemoteButton = "left" | "right" | "middle";
 export type RemoteEventInput =
+  | { type: "clear_override" }
   | { type: "key"; key: string }
   | { type: "control"; revision: string; controlId: string; value: string | number | boolean }
   | { type: "text"; text: string }
@@ -315,7 +316,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
   const snapshot = useControls(sessionId, status.state === "ended" ? "" : token, setStatus);
   const controls = snapshot?.controls;
   // Remote buttons are the default; app controls open only on a tap and close when the app's controls go away or change.
-  const mode = selected === "app" && !controls ? "remote" : selected;
+  const mode = snapshot?.override || (selected === "app" && !controls) ? "remote" : selected;
   const appId = controls?.title;
   React.useEffect(() => { setMode(current => current === "app" ? "remote" : current); }, [appId]);
   const send = (key: string) => {
@@ -337,11 +338,12 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
     <section className="remote-body">
       <header className="remote-top"><div><p>Cuelight</p><h1>Remote</h1></div><span className={`remote-status ${status.state}`}>{status.state === "ready" ? "Connected" : status.state === "ended" ? "Disconnected" : "Connection error"}</span></header>
       {status.state === "ended" && <p role="alert" className="remote-ended">This remote is no longer active — scan the code on the screen again.{status.detail && <small>{status.detail}</small>}</p>}
-      <div className="remote-modes" role="tablist" aria-label="Remote mode">
+      {snapshot?.override && <button type="button" className="remote-button remote-back" onClick={() => sendEvent({ type: "clear_override" })}>Back to TV</button>}
+      {!snapshot?.override && <div className="remote-modes" role="tablist" aria-label="Remote mode">
         <button role="tab" type="button" aria-selected={mode === "remote"} className={`remote-button${mode === "remote" ? " active" : ""}`} onClick={() => setMode("remote")}>Remote</button>
         <button role="tab" type="button" aria-selected={mode === "trackpad"} className={`remote-button${mode === "trackpad" ? " active" : ""}`} onClick={() => setMode("trackpad")}>Trackpad</button>
         <button role="tab" type="button" disabled={!controls} aria-selected={mode === "app"} className={`remote-button remote-appbutton${mode === "app" ? " active" : controls ? " available" : ""}`} onClick={() => setMode("app")}>App controls</button>
-      </div>
+      </div>}
       {mode === "app" && controls && snapshot ? <>
         <button className="remote-button remote-back" type="button" onClick={() => setMode("remote")}>‹ Remote buttons</button>
         <section className="phone-controls" aria-label={controls.title} key={snapshot.revision}>
@@ -350,6 +352,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
         </section>
         <div className="remote-actions">{button("CH DOWN", "ChannelDown")}{button("Guide", "Guide")}{button("CH UP", "ChannelUp")}</div>
       </> : mode === "trackpad" ? <><Trackpad send={sendEvent} /><RemoteKeyboard send={sendEvent} /></> : <>
+      {snapshot?.override ? <div className="remote-actions">{button("CH DOWN", "ChannelDown")}{button("Guide", "Guide")}{button("CH UP", "ChannelUp")}</div> : <>
       <div className="remote-rockers">
         <div className="remote-rocker">{button("CH UP", "ChannelUp")}<span>CH</span>{button("CH DOWN", "ChannelDown")}</div>
         <div className="remote-rocker">{button("VOL UP", "VolumeUp")}<span>VOL</span>{button("VOL DOWN", "VolumeDown")}</div>
@@ -362,6 +365,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
         {button("▼", "ArrowDown", "down")}
       </div>
       <div className="remote-actions">{button("Guide", "Guide")}{button("Info", "Info")}{button("Mute", "Mute")}</div>
+      </>}
       <div className="remote-numpad">
         {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((digit) => <button className="remote-button" key={digit} type="button" onClick={() => pushDigit(digit)}>{digit}</button>)}
         <button className="remote-button zero" type="button" onClick={() => pushDigit(0)}>0</button>

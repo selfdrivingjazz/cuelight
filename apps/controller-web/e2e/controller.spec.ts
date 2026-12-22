@@ -200,6 +200,34 @@ test("operator authenticates and drills from the screen list into a screen's sec
   await expect(page).toHaveURL("/screens");
 });
 
+test("Play now preserves the base and Back to TV clears only the displayed generation", async ({ page }) => {
+  const capture = await installControllerApi(page);
+  let generation = 4;
+  const base = { mediaId: appMedia.id, title: appMedia.title, resumeLabel: "25 First Light" };
+  const requests: unknown[] = [];
+  await page.route(`**/nodes/${node.id}/now-playing`, async route => {
+    const override = generation === 5 ? { mediaId: createdMedia.id, title: createdMedia.title, requestedBy: "Ana", returnPolicy: "until_cleared" } : null;
+    await route.fulfill({ json: { node: node.name, generation, base, override, state: "playing" } });
+  });
+  await page.route(`**/nodes/${node.id}/override*`, async route => {
+    const req = route.request();
+    requests.push(req.method() === "PUT" ? req.postDataJSON() : new URL(req.url()).searchParams.get("expectedGeneration"));
+    generation++;
+    await route.fulfill({ status: 204 });
+  });
+  await page.goto(`/screens/${node.id}`);
+  await page.getByRole("button", { name: "Play now" }).click();
+  await page.getByRole("button", { name: /Choose (media|content)/i }).click();
+  await page.getByRole("dialog").getByRole("button", { name: /poster.webp/ }).click();
+  await page.getByRole("button", { name: "Play on Lobby display" }).click();
+  await expect(page.getByText(/requested by Ana · until cleared/)).toBeVisible();
+  await expect(page.getByText("Returns to 25 First Light")).toBeVisible();
+  await page.getByRole("button", { name: "Back to TV" }).click();
+  await expect(page.getByText(/requested by Ana/)).toHaveCount(0);
+  expect(requests).toEqual([{ mediaId: createdMedia.id, expectedGeneration: 4 }, "5"]);
+  expect(capture.assignmentBodies).toEqual([]);
+});
+
 test("screen remote tab mints a phone link with a scannable QR", async ({ page }) => {
   await installControllerApi(page);
   await page.goto(`/screens/${node.id}/remote`);
@@ -316,6 +344,22 @@ test("pair page claims a browser screen from a prefilled code", async ({ page })
   await expect(page.getByRole("alert")).toContainText("Code not found");
 });
 
+test("Library uploads show import attribution separately from an upload in progress", async ({ page }) => {
+  await installControllerApi(page);
+  await page.route("**/api/v1/imports*", route => route.fulfill({ json: [
+    { id: 39, mediaId: createdMedia.id, title: "Yesterday's poster", filename: "image.png", size: 128000,
+      importedAt: "2026-09-01T12:45:00Z", requester: "Ana", uploader: "Kai", entryPoint: "editor" },
+  ] }));
+  await page.goto("/library/media");
+  await page.getByRole("navigation", { name: "Primary navigation" }).getByRole("link", { name: "Uploads" }).click();
+  const poster = page.getByRole("row").filter({ hasText: "Yesterday's poster" });
+  await expect(poster).toContainText("Ana");
+  await expect(poster).toContainText("Uploaded by Kai");
+  await expect(poster).toContainText("image.png");
+  await poster.getByRole("link").click();
+  await expect(page).toHaveURL(`/library/media/${createdMedia.id}`);
+});
+
 test("operator upload creates authored media before opening its detail", async ({ page }) => {
   const capture = await installControllerApi(page, true);
   await authenticate(page);
@@ -337,6 +381,7 @@ test("operator upload creates authored media before opening its detail", async (
   await expect(page).toHaveURL(`/library/media/${createdMedia.id}`);
   await expect(page.getByRole("heading", { name: "poster.webp", exact: true })).toBeVisible();
   expect(capture.createdMediaBody).toEqual({
+    entryPoint: "dashboard",
     kind: "file",
     appAccess: false,
     assetId: uploadedAsset.id,
@@ -414,7 +459,7 @@ test("operator adds a web page as media and assigns it to a screen by media id",
   await page.getByRole("checkbox", { name: /Cuelight app/ }).check();
   await page.getByRole("button", { name: "Add web page" }).last().click();
   await expect(page).toHaveURL(`/library/media/${webMedia.id}`);
-  expect(capture.createdMediaBody).toEqual({ kind: "web", url: "https://status.example.com/board", appAccess: true });
+  expect(capture.createdMediaBody).toEqual({ kind: "web", entryPoint: "dashboard", url: "https://status.example.com/board", appAccess: true });
   await expect(page.getByRole("heading", { name: "Status board", exact: true })).toBeVisible();
   await page.getByLabel("Screen").selectOption({ label: "Lobby display" });
   // The screen already allows remote control; reassigning keeps it.
@@ -479,6 +524,23 @@ test("releases are a read-only audit", async ({ page }) => {
   await expect(page.getByRole("button", { name: /assign|publish/i })).toHaveCount(0);
 });
 
+test("an interrupted phone remote offers only tuning and Back to TV", async ({ page }) => {
+  const remote = await installFakeControls(page);
+  remote.set({ revision: "override", override: true, controls: null });
+  await page.goto("/remote/session#token=remote-token");
+  const back = page.getByRole("button", { name: "Back to TV" });
+  await expect(back).toBeVisible();
+  await expect(page.getByRole("button", { name: "CH UP" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "VOL UP" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Trackpad" })).toHaveCount(0);
+  const posted = page.waitForRequest("**/api/v1/remote/sessions/session/events");
+  await back.click();
+  expect((await posted).postDataJSON()).toMatchObject({ type: "clear_override" });
+  remote.set(plainChannel);
+  await expect(back).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "VOL UP" })).toBeVisible();
+});
+
 test("phone remote preserves legacy controls and orders rapid input", async ({ page }) => {
   await installControllerApi(page);
   const events: Array<{ sequence: number; key: string }> = [];
@@ -526,7 +588,7 @@ test("phone trackpad taps click at the virtual cursor and keyboard posts text", 
   expect(sequences).toEqual([...sequences].sort((a, b) => a - b));
 });
 
-type FakeControls = { revision: string; controls: null | { version: 1; title: string; status?: string; widgets: Array<Record<string, unknown>> } };
+type FakeControls = { revision: string; override?: boolean; controls: null | { version: 1; title: string; status?: string; widgets: Array<Record<string, unknown>> } };
 
 /** A controls long-poll whose snapshot the test changes, as flipping channels changes it on a real screen. */
 async function installFakeControls(page: Page) {

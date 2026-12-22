@@ -165,6 +165,12 @@ func TestMediaIngestFullStack(t *testing.T) {
 		t.Fatalf("completed replay: %+v, %v", replay, err)
 	}
 	create(asset, "create-upload-media")
+	var snapshots int
+	if err := db.QueryRow(`SELECT count(*) FROM media_imports WHERE entry_point='cli' AND
+ (asset_id=$1 AND filename='clip.mp4' AND upload_id IS NULL OR asset_id=$2 AND filename='large.mp4' AND upload_id IS NOT NULL)
+ AND digest IS NOT NULL AND size_bytes>0`, local.ID, asset.ID).Scan(&snapshots); err != nil || snapshots != 4 {
+		t.Fatalf("local registration and resumed CLI upload: %d import snapshots: %v", snapshots, err)
+	}
 	assertMetadata(asset, true)
 
 	// This has an MP4 signature but no playable streams. Optional probing must

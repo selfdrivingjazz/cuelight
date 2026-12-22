@@ -4,7 +4,7 @@ import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { keepPreviousData, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { Node, components } from "@cuelight/api-client";
 import { Button, Card, CardContent, CardHeader, CardTitle, EmptyState, ErrorState, Facts, PageFrame, PageHeader, Pagination, SectionTabs, Skeleton, StatusBadge, TanStackDataTable } from "@cuelight/controller-ui";
-import { api, ApiRequestError, controllerBaseUrl, getApiToken, readApiResult } from "./api";
+import { api, ApiRequestError, controllerBaseUrl, expectApiSuccess, getApiToken, readApiResult } from "./api";
 import { useAuth } from "./auth";
 import { DeliveryField, NodeAssignmentComposer, TargetKindField, fieldClass, type DeliveryChoice, type TargetKind } from "./assignment";
 import { CompositionField } from "./components/CompositionField";
@@ -363,12 +363,77 @@ export function ScreenDetailPage({ nodeId, tab }: { nodeId: string; tab: ScreenT
   </PageFrame>;
 }
 
+function PlayNow({ nodeId }: { nodeId: string }) {
+  const { operator } = useAuth();
+  const cache = useQueryClient();
+  const path = { nodeId };
+  const [open, setOpen] = React.useState(false);
+  const [media, setMedia] = React.useState<Media>();
+  const [policy, setPolicy] = React.useState("until_cleared");
+  const [seconds, setSeconds] = React.useState("");
+  const [until, setUntil] = React.useState("");
+  const current = useQuery({
+    queryKey: ["controller", "now-playing", nodeId],
+    queryFn: async () => readApiResult(await api.GET("/nodes/{nodeId}/now-playing", { params: { path } })),
+    refetchInterval: 5000,
+    enabled: hasScope(operator, "assignment_read"),
+  });
+  const change = useMutation({
+    mutationFn: async (action: "play" | "clear") => {
+      const expectedGeneration = current.data!.generation;
+      if (action === "clear") {
+        return expectApiSuccess(await api.DELETE("/nodes/{nodeId}/override", { params: { path, query: { expectedGeneration } } }), "Could not return to TV.");
+      }
+      const timer = policy === "until_time" ? { until_time: new Date(until).toISOString() }
+        : policy === "for_seconds" ? { for_seconds: Number(seconds) }
+        : policy === "until_end" ? { until_end: true } : {};
+      expectApiSuccess(await api.PUT("/nodes/{nodeId}/override", { params: { path }, body: { expectedGeneration, mediaId: media!.id, ...timer } }), "Could not start playback.");
+    },
+    onSuccess: () => { setOpen(false); setMedia(undefined); setPolicy("until_cleared"); },
+    onSettled: async () => {
+      await Promise.all([current.refetch(), ...[queryKeys.node(nodeId), queryKeys.nodeStatus(nodeId), queryKeys.nodeAssignment(nodeId)].map(queryKey => cache.invalidateQueries({ queryKey }))]);
+    },
+  });
+  if (current.isError) return <QueryError error={current.error} retry={() => void current.refetch()} />;
+  if (!current.data?.base) return null;
+  const { base, override, state } = current.data;
+  const when = override?.deadline ? `until ${formatWhen(override.deadline)}` : override?.returnPolicy === "until_end" ? "timer starts on playback" : "until cleared";
+  return <Card className="lg:col-span-2"><CardContent className="space-y-4 pt-5">
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <div aria-live="polite">
+        {override ? <>
+          <p className="text-sm"><strong>{override.title}</strong>{override.requestedBy && ` · requested by ${override.requestedBy}`} · {when}</p>
+          <p className="text-sm text-muted-foreground">{state !== "playing" && "Playback unconfirmed · "}Returns to {base.resumeLabel || base.title}</p>
+        </> : <strong>{base.title}</strong>}
+      </div>
+      {hasScope(operator, "assignment_write") && <div className="flex gap-2">
+        {override && <Button variant="secondary" disabled={change.isPending} onClick={() => change.mutate("clear")}>Back to TV</Button>}
+        <Button disabled={change.isPending} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Cancel" : "Play now"}</Button>
+      </div>}
+    </div>
+    {open && <form className="grid items-end gap-3 sm:grid-cols-2" onSubmit={event => { event.preventDefault(); change.mutate("play"); }}>
+      <MediaTargetField label="Media" value={media?.id} onChange={item => { setMedia(item); setPolicy("until_cleared"); }} disabled={change.isPending} />
+      <label className="text-sm font-medium">Return<select className={fieldClass} value={policy} onChange={event => setPolicy(event.target.value)}>
+        <option value="until_cleared">When cleared</option>
+        <option value="for_seconds">After a duration</option>
+        <option value="until_time">At a specific time</option>
+        {media?.durationSeconds && <option value="until_end">After {Math.ceil(media.durationSeconds)} seconds of playback (timer)</option>}
+      </select></label>
+      {policy === "for_seconds" && <label>Seconds<input className={fieldClass} type="number" min="1" required value={seconds} onChange={event => setSeconds(event.target.value)} /></label>}
+      {policy === "until_time" && <label>Local time<input className={fieldClass} type="datetime-local" required value={until} onChange={event => setUntil(event.target.value)} /></label>}
+      <Button className="justify-self-start" type="submit" disabled={!media || change.isPending}>Play on {current.data.node}</Button>
+    </form>}
+    {change.isError && <p role="alert" className="text-sm text-status-danger">{change.error.message}</p>}
+  </CardContent></Card>;
+}
+
 function NowPlayingPanel({ node }: { node: Node }) {
   const status = useQuery({ queryKey: queryKeys.nodeStatus(node.id), queryFn: () => getNodeStatus(node.id), refetchInterval: 15_000 });
   const [capture, setCapture] = React.useState<NodeCapture>();
   const onCapture = React.useCallback((next: NodeCapture) => setCapture(next), []);
   React.useEffect(() => () => disposeNodeCapture(capture), [capture?.url]);
   return <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,2fr)_minmax(17rem,1fr)]">
+    <PlayNow key={node.id} nodeId={node.id} />
     {status.isPending ? <LoadingCard /> : status.isError ? <QueryError error={status.error} retry={() => void status.refetch()} /> :
       <ScreenVisual node={node} report={status.data ?? undefined} capture={capture} actions={<NodeScreenshotControl nodeId={node.id} onCapture={onCapture} />} render={(visual) => <NodePlaybackView {...visual} />} />}
     <ScreenDisplayPanel node={node} display={status.data?.display} />

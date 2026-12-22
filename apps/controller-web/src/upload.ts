@@ -3,7 +3,7 @@ import { api, mutationKey, readApiResult } from "./api";
 
 /** Uploads a file through the resumable upload API and returns the completed asset. */
 export async function uploadSelectedFile(file: File): Promise<components["schemas"]["Asset"]> {
-  const created = readApiResult(await api.POST("/uploads", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { name: file.name, length: file.size, mediaType: file.type || "application/octet-stream" } }));
+  const created = readApiResult(await api.POST("/uploads", { params: { header: { "Idempotency-Key": mutationKey() } }, body: { entryPoint: "dashboard", name: file.name, length: file.size, mediaType: file.type || "application/octet-stream" } }));
   let offset = created.offset;
   const chunkSize = 1024 * 1024;
   while (offset < file.size) {

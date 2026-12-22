@@ -95,6 +95,12 @@ func TestPostgresProfileActivationOverHTTP(t *testing.T) {
 		t.Fatalf("profile after activation = %#v", fetched)
 	}
 
+	if _, err := assigner.AssignTarget(WithPlayback(ctx, PlaybackRequest{Policy: &ReturnPolicy{}}), assignment.Mutation{ActorID: actorID, IdempotencyKey: "play-temporary-override"}, nodeA, assignment.Target{MediaID: pageB}); err != nil {
+		t.Fatal(err)
+	}
+	if code := call(http.MethodGet, "/profiles/active", "", "", &active); code != http.StatusOK || active.Drifted {
+		t.Fatal("override changed the base profile", code, active)
+	}
 	assign(nodeA, pageB, "manual-node-a")
 	active = operatorapi.ActiveProfile{}
 	if code := call(http.MethodGet, "/profiles/active", "", "", &active); code != http.StatusOK || !active.Drifted || len(active.Drift) != 1 || active.Drift[0] != (operatorapi.ProfileDrift{NodeID: nodeA, Reason: profile.DriftAssignmentChanged}) {

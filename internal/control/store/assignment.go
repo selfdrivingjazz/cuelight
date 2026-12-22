@@ -9,6 +9,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 	canonical "github.com/selfdrivingjazz/cuelight/internal/release"
 )
 
@@ -116,6 +117,10 @@ func (t *assignmentTransaction) NewAssignmentID() (string, error) {
 }
 
 func (t *assignmentTransaction) InsertAssignment(value assignment.Assignment) error {
+	return t.insertAssignment(value, "")
+}
+
+func (t *assignmentTransaction) insertAssignment(value assignment.Assignment, restoring string) error {
 	if value.NodeID != t.nodeID {
 		return pki.ErrWrongNode
 	}
@@ -143,10 +148,7 @@ func (t *assignmentTransaction) InsertAssignment(value assignment.Assignment) er
 	if changed != 1 {
 		return assignment.ErrGenerationConflict
 	}
-	// Placements are bound to the assignment that accepted them; a new
-	// assignment ends them all and advances the node's placement revision so
-	// waiting placement feeds deliver the new (empty) snapshot.
-	return endPlacements(t.ctx, t.tx, t.nodeID)
+	return t.trackAssignment(value, restoring)
 }
 
 func (t *assignmentTransaction) ReplaceAuthorizations(authorizations []assignment.Authorization) error {
@@ -198,10 +200,10 @@ func (s *Store) RecordObservation(ctx context.Context, nodeID string, observatio
 	if err != nil {
 		return false, err
 	}
-	return s.recordObservation(ctx, nodeID, observation, report)
+	return s.recordObservation(ctx, nodeID, observation, report, nil)
 }
 
-func (s *Store) recordObservation(ctx context.Context, nodeID string, observation assignment.Observation, report []byte) (bool, error) {
+func (s *Store) recordObservation(ctx context.Context, nodeID string, observation assignment.Observation, report []byte, wire *client.NodeReport) (bool, error) {
 	accepted := false
 	err := s.inTransaction(ctx, func(txCtx context.Context, tx *sql.Tx) error {
 		var epoch string
@@ -236,6 +238,11 @@ func (s *Store) recordObservation(ctx context.Context, nodeID string, observatio
 		_, err = tx.ExecContext(txCtx, `UPDATE nodes SET observed_generation = $2 WHERE id = $1`, nodeID, observation.ObservedGeneration)
 		if err != nil {
 			return wrap("update observed generation", err)
+		}
+		if wire != nil {
+			if err := s.observePlayback(txCtx, tx, nodeID, wire); err != nil {
+				return wrap("observe playback", err)
+			}
 		}
 		accepted = true
 		return nil

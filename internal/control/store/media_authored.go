@@ -46,7 +46,7 @@ func (s *Store) CreateMedia(ctx context.Context, mutation media.Mutation, value 
 			if err != nil {
 				return "", wrap("create authored media", err)
 			}
-			return value.ID, nil
+			return value.ID, s.RecordMediaImport(txCtx, value.ID, mutation.ActorID)
 		})
 		if err != nil {
 			return err
@@ -172,7 +172,10 @@ func (s *Store) CreateWebMedia(ctx context.Context, mutation media.Mutation, val
 			created = true
 		}
 		result, err = s.authoredMedia(txCtx, tx, id)
-		return err
+		if err != nil {
+			return err
+		}
+		return s.RecordMediaImport(txCtx, id, mutation.ActorID)
 	})
 	return result, created, err
 }

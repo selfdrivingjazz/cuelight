@@ -69,7 +69,7 @@ func (s *Service) CreateUpload(ctx context.Context, mutation Mutation, request C
 		State:          UploadOpen,
 		CreatedBy:      mutation.ActorID,
 	}
-	return s.repository.CreateUpload(ctx, mutation, upload)
+	return s.repository.CreateUpload(request.SourceInfo.Apply(ctx), mutation, upload)
 }
 
 func (s *Service) Upload(ctx context.Context, uploadID string) (Upload, error) {

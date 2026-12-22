@@ -1,7 +1,7 @@
 import * as React from "react";
 import { Outlet, useRouter, useRouterState } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { Activity, ArrowUpCircle, FolderArchive, Image, LayoutDashboard, LayoutTemplate, Layers, ListVideo, MonitorPlay, PackageCheck, Search, Settings } from "lucide-react";
+import { Activity, ArrowUpCircle, FolderArchive, Image, LayoutDashboard, LayoutTemplate, Layers, ListVideo, MonitorPlay, PackageCheck, Search, Settings, Upload } from "lucide-react";
 import { Breadcrumbs, CommandPalette, MobileNav, MobileSidebar, Sidebar, type CommandItem, type Crumb, type NavigationItem } from "@cuelight/controller-ui";
 import "@cuelight/controller-ui/styles.css";
 import { api, readApiResult } from "./api";
@@ -17,7 +17,8 @@ export const navigation: readonly NavigationItem[] = [
   { label: "Media", href: "/library/media", section: "Library", icon: Image },
   { label: "Playlists", href: "/library/playlists", section: "Library", icon: ListVideo },
   { label: "Compositions", href: "/library/compositions", section: "Library", icon: LayoutTemplate },
-  { label: "Files", href: "/library/assets", section: "Library", icon: FolderArchive, match: ["/library/uploads"] },
+  { label: "Uploads", href: "/library/uploads", section: "Library", icon: Upload },
+  { label: "Files", href: "/library/assets", section: "Library", icon: FolderArchive },
   { label: "Releases", href: "/releases", section: "Delivery", icon: PackageCheck },
   { label: "Software", href: "/software", section: "Delivery", icon: ArrowUpCircle },
 ];

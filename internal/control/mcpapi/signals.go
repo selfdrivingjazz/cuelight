@@ -12,6 +12,7 @@ import (
 
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
+	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 )
 
 func signalOperation(send bool) *operation {
@@ -27,7 +28,7 @@ func signalOperation(send bool) *operation {
 }
 
 func allowsNode(p principal, node string) bool {
-	return p.grant == nil || slices.Contains(p.grant.NodeIDs, "*") || slices.Contains(p.grant.NodeIDs, node)
+	return p.grant == nil || len(p.grant.NodeIDs) == 0 || slices.Contains(p.grant.NodeIDs, "*") || slices.Contains(p.grant.NodeIDs, node)
 }
 
 // Resolve before authorizing, but never pick the first ambiguous name. At
@@ -197,6 +198,22 @@ func (s *service) ensureProgram(ctx context.Context, tx *sql.Tx, p principal, ta
 	var approved bool
 	if err := tx.QueryRowContext(ctx, `SELECT kind='web' AND app_access FROM media WHERE id=$1 FOR SHARE`, media).Scan(&approved); err != nil || !approved {
 		return denied
+	}
+	ctx = store.WithPlayback(ctx, store.PlaybackRequest{Route: p.origin + ":tune", ID: send.SignalID})
+	restored, changed, err := s.store.ClearOverride(ctx, target.NodeID, target.Generation, p.actor.ID, "tuned", media)
+	if err != nil {
+		return err
+	}
+	if changed {
+		target.Generation = restored.DesiredGeneration
+		send.Assignment, target.MediaID, target.App, err = s.store.SignalAssignment(ctx, target.NodeID, target.Generation)
+		if err != nil {
+			return err
+		}
+		if !target.App || target.MediaID != media {
+			return conflict
+		}
+		return nil
 	}
 	if target.MediaID == media && target.App {
 		return nil

@@ -111,7 +111,7 @@ func TestEditorEveryRouteAndTool(t *testing.T) {
 	for id, op := range ops {
 		if _, classified := all[id]; !classified {
 			switch id {
-			case "createEditorLink", "play", "importMedia", "nodeSignal", "getProgramState", "auditEvents":
+			case "createEditorLink", "play", "clearOverride", "nowPlaying", "importMedia", "nodeSignal", "getProgramState", "auditEvents":
 			default:
 				t.Errorf("unclassified tool %s", op.Name)
 			}

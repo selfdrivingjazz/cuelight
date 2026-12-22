@@ -414,6 +414,110 @@ paths:
             application/problem+json:
               schema: {$ref: "#/components/schemas/Problem"}
         default: {$ref: "#/components/responses/Problem"}
+  /nodes/{nodeId}/now-playing:
+    parameters: [{$ref: "#/components/parameters/NodeId"}]
+    get:
+      tags: [operator]
+      operationId: getNowPlaying
+      security: [{operatorToken: []}]
+      x-required-scopes: [assignment_read]
+      responses:
+        "200":
+          description: Desired content and fresh playback evidence.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NowPlaying"}
+        default: {$ref: "#/components/responses/Problem"}
+  /nodes/{nodeId}/override:
+    parameters: [{$ref: "#/components/parameters/NodeId"}]
+    put:
+      tags: [operator]
+      operationId: playNow
+      security: [{operatorToken: []}]
+      x-required-scopes: [assignment_write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [mediaId, expectedGeneration]
+              properties:
+                mediaId: {$ref: "#/components/schemas/Id"}
+                expectedGeneration: {type: integer, minimum: 1}
+                for_seconds: {type: integer, minimum: 1}
+                until_time: {type: string, format: date-time}
+                until_end: {type: boolean, description: Return after the measured duration from first observed playback.}
+      responses:
+        "204": {description: Interruption requested.}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      tags: [operator]
+      operationId: clearOverride
+      security: [{operatorToken: []}]
+      x-required-scopes: [assignment_write]
+      parameters:
+        - {in: query, name: expectedGeneration, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        "204": {description: Restored the base assignment.}
+        default: {$ref: "#/components/responses/Problem"}
+  /nodes/{nodeId}/override/adopt:
+    post:
+      tags: [operator]
+      operationId: adoptOverride
+      security: [{operatorToken: []}]
+      x-required-scopes: [security_admin]
+      parameters: [{$ref: "#/components/parameters/NodeId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [baseMediaId, expectedGeneration]
+              properties:
+                baseMediaId: {$ref: "#/components/schemas/Id"}
+                expectedGeneration: {type: integer, minimum: 1}
+      responses:
+        "204": {description: Attached the screen's previous app assignment without interrupting playback.}
+        default: {$ref: "#/components/responses/Problem"}
+  /imports:
+    get:
+      tags: [operator]
+      operationId: getImports
+      security: [{operatorToken: []}]
+      x-required-scopes: [media_read]
+      parameters:
+        - {in: query, name: before, schema: {type: integer, minimum: 1}}
+      responses:
+        "200":
+          description: Up to 50 imports, newest first. Pass the last id as before.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, importedAt, entryPoint, title, requester]
+                  properties:
+                    id: {type: integer}
+                    importedAt: {type: string, format: date-time}
+                    entryPoint: {type: string}
+                    title: {type: string}
+                    mediaId: {type: string}
+                    assetId: {type: string}
+                    uploadId: {type: string}
+                    generationRef: {type: string}
+                    requestId: {type: string}
+                    filename: {type: string}
+                    sourceUrl: {type: string}
+                    size: {type: integer}
+                    digest: {type: string}
+                    uploader: {type: string}
+                    requester: {type: string}
+        default: {$ref: "#/components/responses/Problem"}
   /nodes/{nodeId}/assignment:
     get:
       tags: [operator]
@@ -3314,6 +3418,9 @@ components:
       type: object
       required: [name, length, mediaType]
       properties:
+        entryPoint: {type: string, enum: [chiba-generated, pleometric, dashboard]}
+        generationRef: {$ref: "#/components/schemas/Id"}
+        sourceUrl: {type: string, maxLength: 2048}
         name: {type: string, minLength: 1, maxLength: 255}
         length: {type: integer, format: int64, minimum: 1}
         mediaType: {type: string}
@@ -3360,6 +3467,9 @@ components:
       additionalProperties: false
       description: "File media: assetId, title, tags, playback. Web media: kind web, url, optional title (defaults to the URL)."
       properties:
+        entryPoint: {type: string, enum: [chiba-generated, pleometric, dashboard]}
+        generationRef: {$ref: "#/components/schemas/Id"}
+        sourceUrl: {type: string, maxLength: 2048}
         kind: {type: string, enum: [file, web], default: file}
         assetId: {$ref: "#/components/schemas/Id"}
         url: {type: string, format: uri, description: Absolute http or https URL without userinfo (web media).}
@@ -3636,6 +3746,37 @@ components:
         keyId: {type: string}
         signature: {type: string, contentEncoding: base64}
         payload: {$ref: "#/components/schemas/ReleasePayload"}
+    NowPlaying:
+      type: object
+      required: [node, nodeId, generation, state]
+      properties:
+        node: {type: string}
+        nodeId: {type: string}
+        generation: {type: integer}
+        state: {type: string}
+        base:
+          type: [object, "null"]
+          properties:
+            title: {type: string}
+            mediaId: {type: string}
+            playlistId: {type: string}
+            compositionId: {type: string}
+            resumeLabel: {type: string}
+            remoteInput: {type: boolean}
+            showQr: {type: boolean}
+            deliveryMode: {type: string}
+        override:
+          type: [object, "null"]
+          required: [mediaId, title, returnPolicy]
+          properties:
+            mediaId: {type: string}
+            title: {type: string}
+            requestedBy: {type: string}
+            requestId: {type: string}
+            route: {type: string}
+            returnPolicy: {type: string}
+            deadline: {type: string, format: date-time}
+            fallbackSeconds: {type: number}
     AssignmentInput:
       type: object
       additionalProperties: false
@@ -3704,6 +3845,7 @@ components:
       additionalProperties: false
       properties:
         revision: {type: string, maxLength: 64}
+        override: {type: boolean}
         controls:
           oneOf:
             - {type: 'null'}
@@ -3756,7 +3898,7 @@ components:
       required: [sequence, type]
       properties:
         sequence: {type: integer, format: int64, minimum: 1}
-        type: {type: string, enum: [key, text, pointer, wheel, control]}
+        type: {type: string, enum: [key, text, pointer, wheel, control, clear_override]}
         revision: {type: string, pattern: '^[a-zA-Z0-9_-]{16,64}$'}
         controlId: {type: string, pattern: '^[a-zA-Z0-9_-]{1,48}$'}
         value: {type: [boolean, number, string]}

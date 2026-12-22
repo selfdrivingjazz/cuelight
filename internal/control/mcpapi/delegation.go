@@ -87,7 +87,7 @@ func parseGrants(raw string) ([]grant, error) {
 			program && slices.Contains(g.Scopes, "node_read")) {
 			return nil, bad
 		}
-		if program != (g.ProgramMediaID != "") || program != (len(g.NodeIDs) != 0) ||
+		if program != (g.ProgramMediaID != "") || program && len(g.NodeIDs) == 0 ||
 			program && !uuid.MatchString(g.ProgramMediaID) || send != (len(g.SignalTypes) != 0) ||
 			!send && slices.Contains(g.Scopes, "launch_program") {
 			return nil, bad

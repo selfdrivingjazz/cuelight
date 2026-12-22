@@ -21,6 +21,7 @@ async function uploadMedia(file: File): Promise<Media> {
   return readApiResult(await api.POST("/media", {
     params: { header: { "Idempotency-Key": mutationKey() } },
     body: {
+      entryPoint: "dashboard",
       kind: "file",
       appAccess: false,
       assetId: asset.id,
