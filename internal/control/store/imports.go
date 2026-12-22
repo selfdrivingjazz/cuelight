@@ -47,8 +47,16 @@ func (s *Store) RecordMediaImport(ctx context.Context, id, actor string) error {
 		origin.SourceURL = media.SafeSource(source)
 	}
 	_, err := s.q(ctx).ExecContext(ctx, `INSERT INTO media_imports(entry_point,title,media_id,asset_id,upload_id,filename,source_url,size_bytes,digest,uploader_id,uploader,requester_id,requester,request_id,generation_ref)
- SELECT $1,playback_label($2),m.id,m.asset_id,i.upload_id,i.filename,coalesce(nullif($3,''),i.source_url),r.size_bytes,r.digest,coalesce(i.uploader_id,m.created_by),coalesce(i.uploader,v.name),u.id,u.name,coalesce(nullif($4,'')::uuid,gen_random_uuid()),coalesce(nullif($5,'')::uuid,i.generation_ref)
- FROM media m JOIN actors u ON u.id=$6 JOIN actors v ON v.id=m.created_by LEFT JOIN asset_artifacts a ON a.asset_id=m.asset_id AND a.role='original' LEFT JOIN artifacts r ON r.digest=a.artifact_digest LEFT JOIN media_imports i ON i.asset_id=m.asset_id AND i.media_id IS NULL WHERE m.id=$7`, origin.EntryPoint, title, origin.SourceURL, origin.RequestID, origin.GenerationRef, actor, id)
+ SELECT $1,playback_label($2),m.id,m.asset_id,coalesce(i.upload_id,legacy.id),
+ coalesce(i.filename,regexp_replace(playback_label(legacy.name),'^.*[/\\]','')),
+ coalesce(nullif($3,''),i.source_url),r.size_bytes,r.digest,coalesce(i.uploader_id,v.id),coalesce(i.uploader,v.name),u.id,u.name,coalesce(nullif($4,'')::uuid,gen_random_uuid()),coalesce(nullif($5,'')::uuid,i.generation_ref)
+ FROM media m JOIN actors u ON u.id=$6
+ LEFT JOIN asset_artifacts a ON a.asset_id=m.asset_id AND a.role='original'
+ LEFT JOIN artifacts r ON r.digest=a.artifact_digest
+ LEFT JOIN media_imports i ON i.asset_id=m.asset_id AND i.media_id IS NULL
+ LEFT JOIN uploads legacy ON i.id IS NULL AND legacy.state='complete' AND legacy.completed_asset_id=m.asset_id
+ LEFT JOIN actors v ON v.id=legacy.created_by
+ WHERE m.id=$7`, origin.EntryPoint, title, origin.SourceURL, origin.RequestID, origin.GenerationRef, actor, id)
 	return err
 }
 

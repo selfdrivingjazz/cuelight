@@ -7,7 +7,7 @@ type Widget = components["schemas"]["ControlWidget"];
 
 export type RemoteButton = "left" | "right" | "middle";
 export type RemoteEventInput =
-  | { type: "clear_override" }
+  | { type: "clear_override"; revision: string }
   | { type: "key"; key: string }
   | { type: "control"; revision: string; controlId: string; value: string | number | boolean }
   | { type: "text"; text: string }
@@ -338,7 +338,7 @@ export function RemoteControlPage({ sessionId }: { sessionId: string }) {
     <section className="remote-body">
       <header className="remote-top"><div><p>Cuelight</p><h1>Remote</h1></div><span className={`remote-status ${status.state}`}>{status.state === "ready" ? "Connected" : status.state === "ended" ? "Disconnected" : "Connection error"}</span></header>
       {status.state === "ended" && <p role="alert" className="remote-ended">This remote is no longer active — scan the code on the screen again.{status.detail && <small>{status.detail}</small>}</p>}
-      {snapshot?.override && <button type="button" className="remote-button remote-back" onClick={() => sendEvent({ type: "clear_override" })}>Back to TV</button>}
+      {snapshot?.override && <button type="button" className="remote-button remote-back" onClick={() => sendEvent({ type: "clear_override", revision: snapshot.revision })}>Back to TV</button>}
       {!snapshot?.override && <div className="remote-modes" role="tablist" aria-label="Remote mode">
         <button role="tab" type="button" aria-selected={mode === "remote"} className={`remote-button${mode === "remote" ? " active" : ""}`} onClick={() => setMode("remote")}>Remote</button>
         <button role="tab" type="button" aria-selected={mode === "trackpad"} className={`remote-button${mode === "trackpad" ? " active" : ""}`} onClick={() => setMode("trackpad")}>Trackpad</button>

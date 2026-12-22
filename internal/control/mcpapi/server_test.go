@@ -401,8 +401,8 @@ func TestDelegatedWorkflows(t *testing.T) {
 	call("two", "update_composition", args{"body": layout, "ifMatch": comp["etag"], "compositionId": comp["id"]}, false)
 	del := args{"compositionId": comp["id"]}
 	call("two", "delete_composition", del, true)
-	assignment := args{"nodeId": node, "body": args{"compositionId": comp["id"], "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}
-	call("one", "put_node_assignment", assignment, false)
+	compositionAssignment := args{"nodeId": node, "body": args{"compositionId": comp["id"], "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}
+	call("one", "put_node_assignment", compositionAssignment, false)
 	call("one", "delete_composition", del, true)
 	post := args{"nodeId": node, "zoneId": "banner", "idempotencyKey": randomID(), "body": args{"ttlSeconds": 90, "content": args{"kind": "text", "text": "private revision"}}}
 	placement := call("one", "create_node_placement", post, false)
@@ -549,11 +549,22 @@ func TestDelegatedWorkflows(t *testing.T) {
 			call("one", "put_node_assignment", args{"nodeId": screen, "body": args{"mediaId": g.ProgramMediaID, "deliveryMode": "stream", "expectedGeneration": 0, "remoteInput": true, "showQr": true}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
 			target := args{"node": "left-3"}
 			call("one", "play", args{"node": "left-3", "mediaId": mediaID, "until_end": true, "for_seconds": 60}, true)
+			for _, input := range []args{
+				{"node": "left-3", "nodeId": screen, "expectedGeneration": 0, "mediaId": mediaID},
+				{"node": "left-3", "nodeId": randomID(), "expectedGeneration": 1, "mediaId": mediaID},
+				{"node": "LEFT-3", "nodeId": screen, "expectedGeneration": 1, "mediaId": mediaID},
+				{"node": "old-left-name", "nodeId": screen, "expectedGeneration": 1, "mediaId": mediaID},
+			} {
+				reply := rpc(bearer, signature("ana", "play", input), "tools/call", args{"name": "play", "arguments": input})
+				if reply["isError"] != true || !bytes.Contains(enc(reply), []byte("The screen changed.")) {
+					t.Fatal("pinned play followed a stale screen", reply)
+				}
+			}
 			for i, who := range []string{"member", "kiosk", "tune"} {
 				generation := int64(2 + i*2)
 				done := make(chan args, 1)
 				go func() {
-					done <- call("ana", "play", args{"node": "left-3", "mediaId": mediaID, "for_seconds": 604800}, false)
+					done <- call("ana", "play", args{"node": "left-3", "nodeId": screen, "expectedGeneration": generation - 1, "mediaId": mediaID, "for_seconds": 604800}, false)
 				}()
 				deadline := time.Now().Add(3 * time.Second)
 				for {
@@ -604,6 +615,28 @@ func TestDelegatedWorkflows(t *testing.T) {
 				if err != nil || !ok || restored.DesiredGeneration != generation+1 || restored.MediaID != g.ProgramMediaID || !restored.ShowQR {
 					t.Fatal(restored, err)
 				}
+			}
+		})
+		t.Run("tuning a temporary guide makes it permanent", func(t *testing.T) {
+			screen := randomID()
+			exec(`INSERT INTO nodes(id,name,credential_state,event_epoch) VALUES($1,'Guest room','active',$1)`, screen)
+			call("one", "put_node_assignment", args{"nodeId": screen, "body": args{"mediaId": mediaID, "expectedGeneration": 0}, "ifMatch": `"generation:0"`, "idempotencyKey": randomID()}, false)
+			seconds := int64(120)
+			temp, err := operator.Assigner.AssignTarget(store.WithPlayback(ctx, store.PlaybackRequest{Policy: &store.ReturnPolicy{ForSeconds: &seconds}}), assignment.Mutation{ActorID: adminID, IdempotencyKey: randomID()}, screen, assignment.Target{MediaID: g.ProgramMediaID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan args, 1)
+			go func() { done <- call("temporary-viewer", "node_signal", request(screen), false) }()
+			receive(screen, 3, 1)
+			if out := <-done; out["generation"] != 3.0 || out["delivery"] != "accepted" {
+				t.Fatal(out)
+			}
+			if _, changed, err := st.ClearOverride(ctx, screen, temp.Assignment.DesiredGeneration, "", "expired", ""); err != nil || changed {
+				t.Fatal(err)
+			}
+			if out := call("one", "now_playing", args{"node": screen}, false); out["override"] != nil || objectValue(out["base"])["mediaId"] != g.ProgramMediaID {
+				t.Fatal(out)
 			}
 		})
 		t.Run("a kiosk launch cannot remove a contributor's placement", func(t *testing.T) {

@@ -8,6 +8,11 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
+// Native players flush after a 30s long poll; browsers heartbeat after 25s.
+// Allow for one polling cycle plus delivery and renderer work, not a second
+// missed native poll. Unknown gaps end at the last actual observation.
+const playbackFreshness = 55 * time.Second
+
 // Report and event ingestion already hold the node lock and have checked the
 // epoch and sequence. Never turn a desired assignment into playback evidence.
 func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, report *client.NodeReport) error {
@@ -25,7 +30,7 @@ func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, re
 			if report.ObservedGeneration == report.DesiredGenerationSeen {
 				return nil
 			}
-		} else if !c.Status && c.Reason == "ActiveRendererUnhealthy" && report.ObservedGeneration == report.DesiredGenerationSeen {
+		} else if !c.Status && c.Reason == "ActiveRendererDied" {
 			return s.failedPlayback(ctx, tx, node, report.ObservedGeneration)
 		}
 	}
@@ -38,7 +43,8 @@ func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, re
 		return err
 	}
 	var active string
-	fresh := report.ReportedAt == nil || !report.ReportedAt.Before(now.Add(-30*time.Second))
+	cutoff := now.Add(-playbackFreshness)
+	fresh := report.ReportedAt == nil || !report.ReportedAt.Before(cutoff)
 	if c := report.CurrentContent; fresh && digest != "" && report.ObservedGeneration > 0 {
 		if c == nil {
 			// Older players report the rendering generation but not per-item
@@ -63,10 +69,10 @@ func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, re
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE playback_intervals i SET
- ended_at=CASE WHEN $3-last_seen>interval '30 seconds' OR $4 IN ('stale','unknown') THEN last_seen ELSE $3 END,
- outcome=CASE WHEN $3-last_seen>interval '30 seconds' OR $4 IN ('stale','unknown') THEN 'unknown' ELSE 'played' END,
- stop_reason=CASE WHEN $3-last_seen>interval '30 seconds' THEN 'observation_gap' WHEN $4 IN ('stale','unknown') THEN 'unknown' ELSE coalesce((SELECT stop_reason FROM playback_requests WHERE assignment_id=i.assignment_id),$4) END
- WHERE node_id=$1 AND ended_at IS NULL AND (assignment_id::text<>$2 OR $3-last_seen>interval '30 seconds')`, node, active, now, state); err != nil {
+ ended_at=CASE WHEN last_seen<$5 OR $4 IN ('stale','unknown') THEN last_seen ELSE $3 END,
+ outcome=CASE WHEN last_seen<$5 OR $4 IN ('stale','unknown') THEN 'unknown' ELSE 'played' END,
+ stop_reason=CASE WHEN last_seen<$5 THEN 'observation_gap' WHEN $4 IN ('stale','unknown') THEN 'unknown' ELSE coalesce((SELECT stop_reason FROM playback_requests WHERE assignment_id=i.assignment_id),$4) END
+ WHERE node_id=$1 AND ended_at IS NULL AND (assignment_id::text<>$2 OR last_seen<$5)`, node, active, now, state, cutoff); err != nil {
 		return err
 	}
 	if active == "" {
@@ -87,16 +93,19 @@ func (s *Store) failedPlayback(ctx context.Context, tx *sql.Tx, node string, gen
 	if generation <= 0 {
 		return nil
 	}
-	var id string
-	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT o.assignment_id::text FROM node_overrides o JOIN assignments a ON a.id=o.assignment_id WHERE o.node_id=$1 AND a.desired_generation=$2),'')`, node, generation).Scan(&id); err != nil || id == "" {
-		return err
-	}
-	result, err := tx.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=clock_timestamp(),outcome='failed',stop_reason='failed' WHERE assignment_id=$1 AND ended_at IS NULL`, id)
+	// Observed failure ends a direct interval even on permanent assignments.
+	// The same generation may recover and fail again without a reassignment.
+	result, err := tx.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=clock_timestamp(),outcome='failed',stop_reason='failed'
+ WHERE node_id=$1 AND generation=$2 AND ended_at IS NULL`, node, generation)
 	if err != nil {
 		return err
 	}
 	count, err := result.RowsAffected()
 	if err != nil {
+		return err
+	}
+	var id string
+	if err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT o.assignment_id::text FROM node_overrides o JOIN assignments a ON a.id=o.assignment_id WHERE o.node_id=$1 AND a.desired_generation=$2),'')`, node, generation).Scan(&id); err != nil || id == "" {
 		return err
 	}
 	if count == 0 {

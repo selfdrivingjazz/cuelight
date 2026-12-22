@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,6 +63,10 @@ func TestOnDemand(t *testing.T) {
 	}
 	seconds := int64(604800)
 	play(1, ReturnPolicy{ForSeconds: &seconds})
+	previous, err := sessions.ReadControls(ctx, phone.ID, phone.Token, "", 0)
+	if err != nil || !previous.Override {
+		t.Fatal(previous, err)
+	}
 	check(`SELECT deadline>now()+interval '6 days' FROM node_overrides`)
 	second := play(2, ReturnPolicy{})
 	if _, ok, err := repo.ClearOverride(ctx, node, 2, "", "expired", ""); err != nil || ok {
@@ -76,6 +81,13 @@ func TestOnDemand(t *testing.T) {
 	if err != nil || !snap.Override {
 		t.Fatal("no return control", err)
 	}
+	if previous.Revision == snap.Revision {
+		t.Fatal("generation did not change revision")
+	}
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: previous.Revision, Sequence: 1}); !errors.Is(err, remote.ErrStale) {
+		t.Fatal("old phone cleared replacement", err)
+	}
+	current(3, web.ID)
 	check(`SELECT count(*)=0 FROM playback_intervals`)
 	report := client.NodeReport{EventEpoch: node, Sequence: 1, DesiredGenerationSeen: 3, ObservedGeneration: 3, RenderingReleaseDigest: &second.ReleaseDigest, CurrentContent: &client.CurrentContent{ReleaseDigest: "wrong", State: "playing"}}
 	send := func(accepted bool) {
@@ -94,6 +106,17 @@ func TestOnDemand(t *testing.T) {
 	report.Sequence++
 	send(true)
 	check(`SELECT count(*)=1 AND bool_and(ended_at IS NULL AND generation=3 AND request_id=$1 AND requester='operator' AND route='service:test:play') FROM playback_intervals`, web.ID)
+	exec(`UPDATE playback_intervals SET last_seen=now()-interval '35 seconds',started_at=now()-interval '35 seconds'`)
+	exec(`UPDATE node_report_snapshots SET updated_at=now()-interval '35 seconds'`)
+	if out, err := repo.NowPlaying(ctx, node); err != nil || !strings.Contains(string(out), `"playing"`) {
+		t.Fatalf("ordinary poll reported as offline: %s %v", out, err)
+	}
+	report.Sequence++
+	report.Conditions = []client.Condition{{Type: "PlaybackHealthy", Reason: "ActiveRendererUnhealthy"}}
+	send(true)
+	current(3, web.ID)
+	check(`SELECT count(*)=1 AND bool_and(ended_at IS NULL AND last_seen-started_at>=interval '35 seconds') FROM playback_intervals`)
+	report.Conditions = nil
 	exec(`UPDATE playback_intervals SET last_seen=now()-interval '1 minute',started_at=now()-interval '1 minute'`)
 	report.Sequence++
 	send(true)
@@ -107,6 +130,48 @@ func TestOnDemand(t *testing.T) {
 		t.Fatal(cmd, err)
 	}
 	report.Sequence++
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:39", Sequence: 2}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sessions.Create(ctx, node, 4); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4}, nil)
+	if err != nil || latest == nil || latest.ID == cmd.ID || !strings.Contains(string(latest.Payload), "ChannelNumber:39") {
+		t.Fatal("lost newest tune during startup", latest, err)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4, Seq: 1, State: json.RawMessage(`{"resumeLabel":"39 News"}`), Ack: &client.SignalAck{ID: latest.ID, Result: "accepted"}}, func(context.Context) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	app, err := sessions.AppSession(ctx, node)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// An ack can beat Cable's initial cursor fetch, which discards its page.
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelNumber:22", Sequence: 3}); err != nil {
+		t.Fatal(err)
+	}
+	page, err := sessions.PollApp(ctx, node, app.ID, 4, 0, 0)
+	if err != nil || len(page.Events) != 0 {
+		t.Fatal("startup press went to discarded cursor", page, err)
+	}
+	startup, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4}, nil)
+	if err != nil || startup == nil || !strings.Contains(string(startup.Payload), "ChannelNumber:22") {
+		t.Fatal("lost post-ack startup tune", startup, err)
+	}
+	if _, err := sessions.PollApp(ctx, node, app.ID, 4, 0, time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, guide.ID, signals.Exchange{Generation: 4, Ack: &client.SignalAck{ID: startup.ID, Result: "accepted"}}, func(context.Context) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "key", Key: "ChannelDown", Sequence: 4}); err != nil {
+		t.Fatal(err)
+	}
+	page, err = sessions.PollApp(ctx, node, app.ID, 4, 0, time.Millisecond)
+	if err != nil || len(page.Events) != 1 || page.Events[0].Key != "ChannelDown" {
+		t.Fatal("ready guide did not regain controls", page, err)
+	}
 	report.ObservedGeneration = 4
 	report.DesiredGenerationSeen = 4
 	report.RenderingReleaseDigest = &base.ReleaseDigest
@@ -125,7 +190,11 @@ func TestOnDemand(t *testing.T) {
 	}
 	current(6, guide.ID)
 	play(6, ReturnPolicy{})
-	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Sequence: 2}); err != nil {
+	snap, err = sessions.ReadControls(ctx, phone.ID, phone.Token, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sessions.Post(ctx, phone.ID, phone.Token, remote.Event{Type: "clear_override", Revision: snap.Revision, Sequence: 3}); err != nil {
 		t.Fatal(err)
 	}
 	current(8, guide.ID)
@@ -147,6 +216,19 @@ func TestOnDemand(t *testing.T) {
 	}
 	current(12, web.ID)
 	check(`SELECT count(*)=0 FROM node_overrides`)
+	exec(`UPDATE media SET app_access=false WHERE id=$1`, guide.ID)
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); !errors.Is(err, assignment.ErrGenerationConflict) {
+		t.Fatal("adopted disabled app", err)
+	}
+	exec(`UPDATE media SET app_access=true WHERE id IN ($1,$2)`, guide.ID, web.ID)
+	// The current release is still a direct page despite the mutable opt-in.
+	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.AdoptOverride(ctx, node, web.ID, 12); !errors.Is(err, assignment.ErrGenerationConflict) {
+		t.Fatal("different adoption succeeded", err)
+	}
+	exec(`UPDATE media SET app_access=false WHERE id=$1`, web.ID)
 	if err := repo.AdoptOverride(ctx, node, guide.ID, 12); err != nil {
 		t.Fatal(err)
 	}
@@ -214,6 +296,24 @@ func TestOnDemand(t *testing.T) {
 		}
 	}
 	current(21, guide.ID)
+	dead := play(21, ReturnPolicy{})
+	report = client.NodeReport{EventEpoch: node, Sequence: 80, DesiredGenerationSeen: 22, ObservedGeneration: 22, RenderingReleaseDigest: &dead.ReleaseDigest, Conditions: []client.Condition{{Type: "PlaybackHealthy", Reason: "ActiveRendererDied"}}}
+	send(true)
+	current(23, guide.ID)
+	check(`SELECT outcome='failed' FROM playback_intervals WHERE generation=22`)
+	// An ordinary direct page can fail and recover twice in one generation.
+	direct := put("permanent-0234567890", `{"mediaId":"`+web.ID+`","expectedGeneration":23}`)
+	for range 2 {
+		report = client.NodeReport{EventEpoch: node, Sequence: report.Sequence + 1, DesiredGenerationSeen: 24, ObservedGeneration: 24, RenderingReleaseDigest: &direct.ReleaseDigest, CurrentContent: &client.CurrentContent{ReleaseDigest: direct.ReleaseDigest, State: "playing"}}
+		send(true)
+		report.Sequence++
+		report.ObservedGeneration = 0
+		report.RenderingReleaseDigest = nil
+		report.Conditions = []client.Condition{{Type: "Rendering", Reason: "PlaybackFailed"}}
+		send(true)
+		current(24, web.ID)
+	}
+	check(`SELECT count(*)=2 AND bool_and(ended_at IS NOT NULL AND outcome='failed') FROM playback_intervals WHERE generation=24`)
 }
 
 func TestImportSnapshots(t *testing.T) {

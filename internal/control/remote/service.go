@@ -26,9 +26,11 @@ var (
 )
 
 type Policy struct {
-	Override bool
-	Enabled  bool
-	ShowQR   bool
+	Override      bool
+	ResumedApp    bool
+	SignalPending bool
+	Enabled       bool
+	ShowQR        bool
 }
 
 // PolicyRepository reports a node's current desired generation and the remote
@@ -91,6 +93,7 @@ type session struct {
 // input stream, control set and rate limit for the screen.
 type inputState struct {
 	lastSequence      int64
+	appListening      int64
 	events            []Event
 	wake              chan struct{}
 	changed           chan struct{}
@@ -439,7 +442,12 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		return ErrRateLimited
 	}
 	value.windowCount++
-	if policy.Override {
+	tune := event.Type == "key" && (event.Key == "Guide" || event.Key == "ChannelUp" || event.Key == "ChannelDown" || strings.HasPrefix(event.Key, "ChannelNumber:"))
+	if event.Type == "clear_override" && (!policy.Override || event.Revision != interruptionRevision(current)) {
+		return ErrStale
+	}
+	starting := policy.ResumedApp && (value.generation != current || value.appListening != current || policy.SignalPending)
+	if policy.Override || (starting && tune) {
 		returner, ok := s.Policies.(interface {
 			ReturnFromPhone(context.Context, string, int64, string) error
 		})
@@ -447,7 +455,7 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 			return ErrDisabled
 		}
 		key := ""
-		if event.Type == "key" && (event.Key == "Guide" || event.Key == "ChannelUp" || event.Key == "ChannelDown" || strings.HasPrefix(event.Key, "ChannelNumber:")) {
+		if tune {
 			key = event.Key
 		} else if event.Type != "clear_override" {
 			return ErrStale
@@ -457,9 +465,6 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 		}
 		value.replaceControls(ControlSnapshot{})
 		return nil
-	}
-	if event.Type == "clear_override" {
-		return ErrStale
 	}
 	// Phones, operator links and scripts share one session with independent
 	// clocks, so the server orders accepted events; the client value is ignored.
@@ -475,6 +480,20 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 }
 
 func (s *Service) Poll(ctx context.Context, nodeID, id string, after int64, wait time.Duration) (EventPage, error) {
+	return s.poll(ctx, nodeID, id, 0, after, wait)
+}
+
+// PollApp binds readiness to an authenticated app generation. Cable discards
+// the initial cursor read (wait=0); a program-state report or even an ack can
+// arrive before that read. Only the following long poll accepts queued keys.
+func (s *Service) PollApp(ctx context.Context, nodeID, id string, generation, after int64, wait time.Duration) (EventPage, error) {
+	if generation <= 0 {
+		return EventPage{}, ErrInvalid
+	}
+	return s.poll(ctx, nodeID, id, generation, after, wait)
+}
+
+func (s *Service) poll(ctx context.Context, nodeID, id string, appGeneration, after int64, wait time.Duration) (EventPage, error) {
 	if nodeID == "" || id == "" || after < 0 || wait < 0 || wait > 30*time.Second {
 		return EventPage{}, ErrInvalid
 	}
@@ -491,6 +510,13 @@ func (s *Service) Poll(ctx context.Context, nodeID, id string, after int64, wait
 		if !s.Now().UTC().Before(value.expiresAt) {
 			s.mutex.Unlock()
 			return EventPage{}, ErrExpired
+		}
+		if appGeneration != 0 && appGeneration >= value.appListening {
+			if wait > 0 {
+				value.appListening = appGeneration
+			} else {
+				value.appListening = 0
+			}
 		}
 		page := EventPage{Events: []Event{}, NextSequence: after}
 		for _, event := range value.events {
@@ -523,12 +549,12 @@ const (
 )
 
 func validateEvent(event Event) error {
-	if event.Sequence <= 0 || event.Type != "control" && (event.Revision != "" || event.ControlID != "" || event.Value != nil) {
+	if event.Sequence <= 0 || event.Type != "control" && ((event.Revision != "" && event.Type != "clear_override") || event.ControlID != "" || event.Value != nil) {
 		return ErrInvalid
 	}
 	switch event.Type {
 	case "clear_override":
-		if event.Key != "" || event.Text != "" {
+		if !revisionID.MatchString(event.Revision) || event.Key != "" || event.Text != "" {
 			return ErrInvalid
 		}
 	case "control":

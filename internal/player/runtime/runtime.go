@@ -894,7 +894,10 @@ func (r *Reconciler) inspectActive(ctx context.Context) (dead bool) {
 	}
 	status, err := r.deps.Renderer.Health(ctx, r.lkg)
 	healthy := err == nil && status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
-	if !healthy {
+	dead = err == nil && !status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
+	if dead {
+		r.condition("PlaybackHealthy", false, "ActiveRendererDied", "")
+	} else if !healthy {
 		r.condition("PlaybackHealthy", false, "ActiveRendererUnhealthy", "")
 	} else {
 		r.condition("PlaybackHealthy", true, "ActiveRendererHealthy", "")
@@ -912,7 +915,7 @@ func (r *Reconciler) inspectActive(ctx context.Context) (dead bool) {
 		}
 	}
 	r.snapshot.CurrentContent = status.Current
-	return err == nil && !status.Healthy && status.ReleaseDigest == r.lkg.ReleaseDigest
+	return dead
 }
 
 func (r *Reconciler) controllerLost(err error) {

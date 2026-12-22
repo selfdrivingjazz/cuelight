@@ -13,6 +13,7 @@ CREATE TABLE node_overrides (
   deadline timestamptz,
   duration_seconds double precision,
   resume_label text,
+  adopted boolean NOT NULL DEFAULT false,
   CHECK (assignment_id <> base_id)
 );
 CREATE INDEX override_expiry ON node_overrides(deadline) WHERE deadline IS NOT NULL;
@@ -30,7 +31,7 @@ CREATE TABLE playback_requests (
   node_id uuid NOT NULL, media_id uuid, title text, actor_id uuid, requester text,
   route text NOT NULL, request_id uuid NOT NULL DEFAULT gen_random_uuid(),
   requested_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-  temporary boolean NOT NULL, stop_reason text
+  temporary boolean NOT NULL, resumed boolean NOT NULL DEFAULT false, stop_reason text
 );
 CREATE INDEX play_rate ON playback_requests(requested_at) WHERE temporary;
 CREATE TABLE playback_intervals (
@@ -43,9 +44,32 @@ CREATE TABLE playback_intervals (
   stop_reason text
 );
 CREATE UNIQUE INDEX playback_active ON playback_intervals(node_id) WHERE ended_at IS NULL;
-CREATE UNIQUE INDEX playback_failure ON playback_intervals(assignment_id) WHERE outcome='failed';
 CREATE INDEX playback_screen ON playback_intervals(node_id,id DESC);
 
+-- Called in the restore transaction after advancing the node past its live
+-- generation high-water mark. A republish isn't evidence of further playback.
+CREATE FUNCTION rebind_playback(old_assignment uuid, new_assignment uuid) RETURNS void
+LANGUAGE plpgsql AS $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT FROM assignments old JOIN assignments fresh ON fresh.node_id=old.node_id
+    JOIN nodes n ON n.id=fresh.node_id AND n.desired_generation=fresh.desired_generation
+    WHERE old.id=old_assignment AND fresh.id=new_assignment
+      AND old.desired_generation<fresh.desired_generation
+      AND old.release_id=fresh.release_id AND old.media_id IS NOT DISTINCT FROM fresh.media_id
+  ) THEN
+    RAISE EXCEPTION 'Invalid playback republish';
+  END IF;
+  INSERT INTO playback_requests(assignment_id,node_id,media_id,title,actor_id,requester,route,request_id,requested_at,temporary,resumed)
+  SELECT new_assignment,node_id,media_id,title,actor_id,requester,route,request_id,requested_at,temporary,resumed
+  FROM playback_requests WHERE assignment_id=old_assignment;
+  UPDATE playback_requests SET stop_reason='republished' WHERE assignment_id=old_assignment;
+  UPDATE node_overrides SET assignment_id=new_assignment WHERE assignment_id=old_assignment;
+  UPDATE playback_intervals SET ended_at=last_seen, outcome='unknown', stop_reason='republished'
+  WHERE ended_at IS NULL AND node_id=(SELECT node_id FROM assignments WHERE id=old_assignment);
+END $$;
+
+CREATE INDEX completed_asset_upload ON uploads(completed_asset_id) WHERE state='complete';
 ALTER TABLE uploads ADD COLUMN import_origin jsonb;
 CREATE TABLE media_imports (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -61,6 +85,8 @@ CREATE INDEX media_imports_media ON media_imports(media_id);
 -- +cuelight Down
 DROP TABLE media_imports;
 ALTER TABLE uploads DROP COLUMN import_origin;
+DROP INDEX completed_asset_upload;
+DROP FUNCTION rebind_playback(uuid,uuid);
 DROP TABLE playback_intervals;
 DROP TABLE playback_requests;
 DROP TABLE node_overrides;

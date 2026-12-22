@@ -14,7 +14,7 @@ import (
 func playbackOperations(ops map[string]*operation) {
 	const node = `"node":{"type":"string","minLength":1,"maxLength":200}`
 	const screen = `{"type":"object","properties":{` + node + `},"required":["node"],"additionalProperties":false}`
-	ops["play"] = &operation{Name: "play", Role: "member", Effect: "replace", DestructiveHint: true, Scopes: []string{"node_read", "media_read", "media_write", "assignment_write", "import"}, Description: "Play a library item or public HTTPS URL on one screen until cleared. Choose at most one return time. until_end uses the measured duration after playback starts. Only playing=true confirms playback. Set override=false only for a permanent assignment.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + node + `,"url":{"type":"string","minLength":1,"maxLength":2048},"mediaId":{"type":"string","format":"uuid"},"override":{"type":"boolean","default":true},"for_seconds":{"type":"integer","minimum":1},"until_time":{"type":"string","format":"date-time"},"until_end":{"type":"boolean"}},"additionalProperties":false,"required":["node"],"oneOf":[{"required":["url"]},{"required":["mediaId"]}]}`)}
+	ops["play"] = &operation{Name: "play", Role: "member", Effect: "replace", DestructiveHint: true, Scopes: []string{"node_read", "media_read", "media_write", "assignment_write", "import"}, Description: "Play a library item or public HTTPS URL on one screen until cleared. Choose at most one return time. until_end uses the measured duration after playback starts. Only playing=true confirms playback. Set override=false only for a permanent assignment.", InputSchema: json.RawMessage(`{"type":"object","properties":{` + node + `,"nodeId":{"type":"string","format":"uuid"},"expectedGeneration":{"type":"integer","minimum":0,"maximum":9007199254740991},"url":{"type":"string","minLength":1,"maxLength":2048},"mediaId":{"type":"string","format":"uuid"},"override":{"type":"boolean","default":true},"for_seconds":{"type":"integer","minimum":1},"until_time":{"type":"string","format":"date-time"},"until_end":{"type":"boolean"}},"additionalProperties":false,"required":["node"],"oneOf":[{"required":["url"]},{"required":["mediaId"]}]}`)}
 	ops["clearOverride"] = &operation{Name: "clear_override", Role: "member", Effect: "replace", Kiosk: true, Scopes: []string{"node_read", "assignment_write"}, Description: "Back to TV. Clear the screen's interruption and restore its base assignment.", InputSchema: json.RawMessage(screen)}
 	ops["nowPlaying"] = &operation{Name: "now_playing", Role: "member", Effect: "read", ReadOnlyHint: true, IdempotentHint: true, Scopes: []string{"node_read", "assignment_read"}, Description: "Check playback evidence, the current override, return time and base assignment.", InputSchema: json.RawMessage(screen)}
 }
@@ -50,18 +50,25 @@ func (s *service) playback(ctx context.Context, p principal, args fields, e *eve
 	return s.store.NowPlaying(ctx, target.NodeID)
 }
 
-func (s *service) playMedia(ctx context.Context, p principal, input fields, policy store.ReturnPolicy) (json.RawMessage, error) {
+func (s *service) playMedia(ctx context.Context, p principal, input, request fields, policy store.ReturnPolicy) (json.RawMessage, error) {
 	node := text(input["nodeId"])
 	body := objectValue(input["body"])
 	expected := body["expectedGeneration"].(int64)
 	media := text(body["mediaId"])
-	ctx = store.WithPlayback(ctx, store.PlaybackRequest{Route: p.origin + ":play", ID: p.correlation, Policy: &policy})
+	req := store.PlaybackRequest{Route: p.origin + ":play", ID: p.correlation, Policy: &policy}
+	if generation, ok := request["expectedGeneration"].(float64); ok {
+		if text(request["nodeId"]) != node || int64(generation) != expected {
+			return nil, screenChanged
+		}
+		req.ExpectedName = text(request["node"])
+	}
+	ctx = store.WithPlayback(ctx, req)
 	result, err := s.assigner.AssignTarget(ctx, assignment.Mutation{ActorID: p.actor.ID, IdempotencyKey: text(input["idempotencyKey"])}, node, assignment.Target{MediaID: media, DeliveryMode: assignment.DeliveryStream, ExpectedGeneration: &expected})
 	switch {
 	case errors.Is(err, store.ErrRateLimited):
 		return nil, StatusError(429)
 	case errors.Is(err, assignment.ErrGenerationConflict):
-		return nil, conflict
+		return nil, screenChanged
 	case errors.Is(err, assignment.ErrTargetNotFound):
 		return nil, notFound
 	case err != nil:

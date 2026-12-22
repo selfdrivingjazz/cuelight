@@ -66,6 +66,46 @@ function withLayers(layers: CompositionLayer[]): ReleaseEnvelope {
 const compositionRelease = withLayers(compositionLayers);
 
 describe("BrowserNodeController", () => {
+  it("renews a static renderer on the long poll, never before rendering or after replacement", async () => {
+    let now = Date.parse("2026-10-03T12:00:00Z");
+    let polls = 0;
+    let respond!: (response: Response) => void;
+    const { controller, storage, calls } = harness({
+      "PUT /player/capabilities": () => json(204),
+      "GET /player/assignment": () => {
+        if (++polls === 1) return json(200, assignment, { etag: '"assignment-3"' });
+        return new Promise<Response>(resolve => { respond = resolve; });
+      },
+      "GET /player/releases/release-1": () => json(200, release),
+      "POST /player/reports": () => json(204),
+    }, () => now);
+    const reports = () => calls.filter(c => c.key === "POST /player/reports").map(c => JSON.parse(String(c.body)));
+    const next = async (response: Response) => {
+      const poll = polls;
+      now += 25_000;
+      respond(response);
+      await vi.waitFor(() => expect(polls).toBe(poll + 1));
+    };
+    storage.save(credential);
+    controller.start();
+    try {
+      await vi.waitFor(() => expect(polls).toBe(2));
+      await next(json(304));
+      expect(reports()).toHaveLength(0);
+      await controller.reportRender({ state: "playing" }, 3);
+      await next(json(304));
+      const [first, heartbeat] = reports();
+      expect(heartbeat.currentContent).toEqual(first.currentContent);
+      expect(heartbeat.sequence).toBeGreaterThan(first.sequence);
+      expect(Date.parse(heartbeat.reportedAt) - Date.parse(first.reportedAt)).toBe(25_000);
+      await next(json(200, { ...assignment, id: "other", desiredGeneration: 4 }));
+      await next(json(304));
+      expect(reports()).toHaveLength(2);
+    } finally {
+      controller.stop();
+    }
+  });
+
   it("pairs, stores the credential, and presents the assigned media with a tokenized artifact URL", async () => {
     let polls = 0;
     let assignmentCalls = 0;

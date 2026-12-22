@@ -213,12 +213,13 @@ type node struct {
 	DesiredGeneration int64  `json:"desiredGeneration"`
 }
 
+const ErrNodeName = publicError("The node name must match exactly one screen.")
+
 func findNode(ctx context.Context, call Call, name string) (node, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var target node
 	args := map[string]any{"limit": page.MaxLimit}
-	noMatch := publicError("The node name must match exactly one screen.")
 	for {
 		list, err := invoke[page.Response[node]](ctx, call, "listNodes", args)
 		if err != nil {
@@ -227,7 +228,7 @@ func findNode(ctx context.Context, call Call, name string) (node, error) {
 		for _, n := range list.Items {
 			if strings.EqualFold(n.Name, name) {
 				if target.ID != "" {
-					return node{}, noMatch
+					return node{}, ErrNodeName
 				}
 				target = n
 			}
@@ -238,7 +239,7 @@ func findNode(ctx context.Context, call Call, name string) (node, error) {
 		args["cursor"] = *list.Page.NextCursor
 	}
 	if target.ID == "" {
-		return node{}, noMatch
+		return node{}, ErrNodeName
 	}
 	return target, nil
 }

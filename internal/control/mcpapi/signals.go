@@ -216,7 +216,13 @@ func (s *service) ensureProgram(ctx context.Context, tx *sql.Tx, p principal, ta
 		return nil
 	}
 	if target.MediaID == media && target.App {
-		return nil
+		var temporary bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT FROM node_overrides WHERE assignment_id=$1)`, send.Assignment).Scan(&temporary); err != nil {
+			return err
+		}
+		if !temporary {
+			return nil
+		}
 	}
 	op := s.ops["putNodeAssignment"]
 	a := p.actor

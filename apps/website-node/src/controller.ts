@@ -220,6 +220,7 @@ export class BrowserNodeController {
   unpair(): void {
     this.storage.clear();
     this.credential = null;
+    this.latestReport = undefined;
     this.journal = undefined;
     this.installRequested = "";
     this.start();
@@ -264,6 +265,16 @@ export class BrowserNodeController {
         : { type: "Rendering", status: false, reason: presentation.kind === "unsupported" ? "UnsupportedPresentation" : "PlaybackFailed", message: presentation.kind === "unsupported" ? presentation.reason : render.error }],
     };
     await this.sendReport();
+  }
+
+  // Static renderers produce no further transitions. Renew evidence on the
+  // long poll, never from assignment intent or a previous renderer.
+  private async heartbeat(): Promise<void> {
+    const view = this.snapshotValue.view;
+    if (view.phase === "presenting" && this.latestReport?.desiredGenerationSeen === view.assignment.desiredGeneration &&
+        this.latestReport.renderingReleaseDigest === view.assignment.releaseDigest) {
+      await this.sendReport();
+    }
   }
 
   private async sendReport(): Promise<void> {
@@ -387,7 +398,10 @@ export class BrowserNodeController {
           await this.sleep(this.waitSeconds * 1000, signal).catch(() => undefined);
           continue;
         }
-        if ("notModified" in poll) continue;
+        if ("notModified" in poll) {
+          await this.heartbeat();
+          continue;
+        }
         this.installSoftware(poll.assignment.software);
         if (!poll.assignment.releaseId) {
           // Software-only: nothing to present, but keep long-polling on its ETag.
@@ -406,6 +420,7 @@ export class BrowserNodeController {
           etag = poll.etag;
           if (!this.signals) this.startSignals(poll.assignment, current.presentation);
           this.update({ view: { ...current, assignment: poll.assignment } });
+          await this.heartbeat();
           continue;
         }
         this.stopSignals();
@@ -437,6 +452,7 @@ export class BrowserNodeController {
         if (isUnauthorized(error)) {
           this.storage.clear();
           this.credential = null;
+          this.latestReport = undefined;
           this.journal = undefined;
           this.installRequested = "";
           clearTimeout(this.rejectionTimer);

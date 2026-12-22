@@ -18,10 +18,16 @@ func (s *Store) RemotePolicy(ctx context.Context, nodeID string, since int64) (r
 	var current int64
 	err := s.q(ctx).QueryRowContext(ctx, `
 		SELECT n.desired_generation, bool_and(a.remote_input), bool_or(a.show_qr AND a.desired_generation = n.desired_generation),
-		       EXISTS(SELECT FROM node_overrides WHERE node_id=n.id)
+		       EXISTS(SELECT FROM node_overrides WHERE node_id=n.id),
+		       EXISTS(SELECT FROM assignments a JOIN playback_requests p ON p.assignment_id=a.id
+		              JOIN releases r ON r.id=a.release_id
+		              WHERE a.node_id=n.id AND a.desired_generation=n.desired_generation AND p.resumed AND `+signedAppSQL+`),
+		       EXISTS(SELECT FROM node_signals cmd JOIN assignments a ON a.id=cmd.assignment_id
+		              WHERE cmd.node_id=n.id AND cmd.event_epoch=n.event_epoch AND a.desired_generation=n.desired_generation
+		                AND cmd.result IS NULL AND cmd.expires_at>statement_timestamp())
 		FROM nodes n JOIN assignments a ON a.node_id = n.id AND a.desired_generation BETWEEN $2 AND n.desired_generation
 		WHERE n.id = $1
-		GROUP BY n.id`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR, &policy.Override)
+		GROUP BY n.id`, nodeID, since).Scan(&current, &policy.Enabled, &policy.ShowQR, &policy.Override, &policy.ResumedApp, &policy.SignalPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return remote.Policy{}, 0, remote.ErrDisabled
 	}
@@ -68,12 +74,27 @@ func (s *Store) ReturnFromPhone(ctx context.Context, node string, generation int
 			return err
 		}
 		if !changed {
-			return remote.ErrStale
+			if key == "" {
+				return remote.ErrStale
+			}
+			// ClearOverride retains the node lock in this transaction. While
+			// the returning app starts, supersede its previous tune in place.
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT FROM nodes n JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation
+ JOIN playback_requests p ON p.assignment_id=a.id AND p.resumed
+ WHERE n.id=$1 AND n.desired_generation=$2)`, node, generation).Scan(&current); err != nil {
+				return err
+			}
+			if !current {
+				return remote.ErrStale
+			}
+			a.DesiredGeneration = generation
 		}
 		if key == "" {
 			return nil
 		}
-		_, _, app, err := s.SignalAssignment(ctx, node, a.DesiredGeneration)
+		assignmentID, _, app, err := s.SignalAssignment(ctx, node, a.DesiredGeneration)
 		if err != nil {
 			return err
 		}
@@ -82,7 +103,7 @@ func (s *Store) ReturnFromPhone(ctx context.Context, node string, generation int
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO node_signals(node_id,event_epoch,assignment_id,id,type,payload,expires_at)
  SELECT id,event_epoch,$2,$3,'remote.tune.v1',json_build_object('key',$4::text),clock_timestamp()+interval '45 seconds' FROM nodes WHERE id=$1
- ON CONFLICT(node_id) DO UPDATE SET event_epoch=excluded.event_epoch,assignment_id=excluded.assignment_id,id=excluded.id,type=excluded.type,payload=excluded.payload,expires_at=excluded.expires_at,result=NULL,status=NULL`, node, a.ID, id, key)
+ ON CONFLICT(node_id) DO UPDATE SET event_epoch=excluded.event_epoch,assignment_id=excluded.assignment_id,id=excluded.id,type=excluded.type,payload=excluded.payload,expires_at=excluded.expires_at,result=NULL,status=NULL`, node, assignmentID, id, key)
 		return err
 	})
 }

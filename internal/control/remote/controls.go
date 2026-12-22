@@ -7,6 +7,7 @@ import (
 	"math"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -49,6 +50,10 @@ type ControlSnapshot struct {
 	Override bool        `json:"override,omitempty"`
 	Revision string      `json:"revision"`
 	Controls *ControlSet `json:"controls"`
+}
+
+func interruptionRevision(generation int64) string {
+	return "active_interruption_" + strconv.FormatInt(generation, 10)
 }
 
 func label(s string, limit int) bool {
@@ -230,7 +235,7 @@ func (s *Service) ReadControls(ctx context.Context, id, token, after string, wai
 		page, changed := v.controls, v.changed
 		page.Override = policy.Override
 		if page.Override {
-			page.Revision = "active_interruption"
+			page.Revision = interruptionRevision(current)
 			page.Controls = nil
 		}
 		// Assignments can change outside this process, without closing changed.

@@ -29,6 +29,8 @@ const (
 	tooLarge StatusError = 413
 )
 
+var screenChanged = errors.New("The screen changed. Check it before playing again.")
+
 func message(err error) string {
 	if failure, ok := errors.AsType[*importer.HTTPError](err); ok {
 		err = StatusError(failure.Status)
@@ -37,6 +39,8 @@ func message(err error) string {
 	switch {
 	case errors.Is(err, store.ErrNoBase), errors.Is(err, store.ErrDuration):
 		return err.Error()
+	case errors.Is(err, screenChanged):
+		return screenChanged.Error()
 	case errors.Is(err, denied):
 		return denied.Error()
 	case errors.Is(err, invalid):
@@ -66,6 +70,11 @@ var imports = importer.New()
 func (s *service) runImport(ctx context.Context, p principal, id string, args map[string]any) (json.RawMessage, error) {
 	var policy store.ReturnPolicy
 	if id == "play" {
+		if args["nodeId"] != nil || args["expectedGeneration"] != nil {
+			if validID(args["nodeId"]) == "" || args["expectedGeneration"] == nil || args["mediaId"] == nil || args["override"] == false {
+				return nil, invalid
+			}
+		}
 		raw, err := json.Marshal(args)
 		if err != nil || json.Unmarshal(raw, &policy) != nil || policy.Validate() != nil || (args["override"] == false && policy != (store.ReturnPolicy{})) || (args["mediaId"] != nil && validID(args["mediaId"]) == "") {
 			return nil, invalid
@@ -95,7 +104,7 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 				return nil, denied
 			}
 			if sub == "putNodeAssignment" && args["override"] != false {
-				return s.playMedia(ctx, p, input, policy)
+				return s.playMedia(ctx, p, input, args, policy)
 			}
 		default:
 			return nil, denied
@@ -117,7 +126,11 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 		return out, err
 	}
 	if id == "play" {
-		return imports.Play(ctx, call, text(args["node"]), text(args["url"]), text(args["mediaId"]))
+		out, err := imports.Play(ctx, call, text(args["node"]), text(args["url"]), text(args["mediaId"]))
+		if args["expectedGeneration"] != nil && errors.Is(err, importer.ErrNodeName) {
+			return nil, screenChanged
+		}
+		return out, err
 	}
 	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }

@@ -69,7 +69,7 @@ func withAPIURL(token Token, r *http.Request) Token {
 type RemoteSessions interface {
 	AppSession(ctx context.Context, nodeID string) (remote.SessionCreated, error)
 	SetControls(ctx context.Context, nodeID string, generation int64, next remote.ControlSnapshot) error
-	Poll(ctx context.Context, nodeID, id string, after int64, wait time.Duration) (remote.EventPage, error)
+	PollApp(ctx context.Context, nodeID, id string, generation, after int64, wait time.Duration) (remote.EventPage, error)
 }
 
 type SignalMailbox interface {
@@ -336,7 +336,7 @@ func (h appHandler) remoteEvents(w http.ResponseWriter, r *http.Request, grant G
 		session, sessionErr = h.deps.Remote.AppSession(r.Context(), grant.NodeID)
 	}
 	if sessionErr == nil {
-		events, err := h.deps.Remote.Poll(r.Context(), grant.NodeID, session.ID, after, wait)
+		events, err := h.deps.Remote.PollApp(r.Context(), grant.NodeID, session.ID, grant.Generation, after, wait)
 		switch {
 		case err == nil:
 			response.Events, response.NextSequence = events.Events, events.NextSequence

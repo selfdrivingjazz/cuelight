@@ -19,8 +19,9 @@ var (
 )
 
 type PlaybackRequest struct {
-	Route, ID string
-	Policy    *ReturnPolicy
+	Route, ID    string
+	Policy       *ReturnPolicy
+	ExpectedName string
 }
 type playbackKey struct{}
 
@@ -69,7 +70,7 @@ func (t *assignmentTransaction) interrupt(v assignment.Assignment, policy Return
 		return err
 	}
 	var limited bool
-	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FILTER(WHERE actor_id=$1)>=4 OR count(*) FILTER(WHERE node_id=$2)>=4 FROM playback_requests WHERE temporary AND requested_at>statement_timestamp()-interval '10 seconds'`, v.CreatedBy, v.NodeID).Scan(&limited); err != nil {
+	if err := t.tx.QueryRowContext(t.ctx, `SELECT count(*) FILTER(WHERE actor_id=$1)>=4 OR count(*) FILTER(WHERE node_id=$2)>=4 FROM playback_requests WHERE temporary AND stop_reason IS DISTINCT FROM 'republished' AND requested_at>statement_timestamp()-interval '10 seconds'`, v.CreatedBy, v.NodeID).Scan(&limited); err != nil {
 		return err
 	}
 	if limited {
@@ -102,12 +103,23 @@ func (t *assignmentTransaction) interrupt(v assignment.Assignment, policy Return
  SELECT a.node_id,$2,$7,a.id,a.media_id,a.playlist_id,a.composition_id,$4,$5,$6,left(playback_label(s.state->>'resumeLabel'),160)
  FROM assignments a JOIN nodes n ON n.id=a.node_id LEFT JOIN node_program_state s ON s.assignment_id=a.id AND s.event_epoch=n.event_epoch
  WHERE a.node_id=$1 AND a.desired_generation=$3
- ON CONFLICT(node_id) DO UPDATE SET assignment_id=excluded.assignment_id,media_id=excluded.media_id,policy=excluded.policy,deadline=excluded.deadline,duration_seconds=excluded.duration_seconds`, v.NodeID, v.ID, v.ExpectedGeneration, kind, deadline, duration, v.MediaID)
+ ON CONFLICT(node_id) DO UPDATE SET assignment_id=excluded.assignment_id,media_id=excluded.media_id,policy=excluded.policy,deadline=excluded.deadline,duration_seconds=excluded.duration_seconds,adopted=false`, v.NodeID, v.ID, v.ExpectedGeneration, kind, deadline, duration, v.MediaID)
 	return err
 }
 
 func (t *assignmentTransaction) trackAssignment(v assignment.Assignment, restoring string) error {
 	req, _ := t.ctx.Value(playbackKey{}).(PlaybackRequest)
+	if req.ExpectedName != "" {
+		// The node row is locked through commit. A generated upload cannot
+		// follow a rename (even one that kept the same generation).
+		var matches bool
+		if err := t.tx.QueryRowContext(t.ctx, `SELECT name=$2 FROM nodes WHERE id=$1`, v.NodeID, req.ExpectedName).Scan(&matches); err != nil {
+			return err
+		}
+		if !matches {
+			return assignment.ErrGenerationConflict
+		}
+	}
 	reason := "reassigned"
 	if req.Route == "" {
 		req.Route = "operator"
@@ -131,8 +143,8 @@ func (t *assignmentTransaction) trackAssignment(v assignment.Assignment, restori
 	if restoring != "" && (req.Route == "phone" || req.Route == "automatic") {
 		actor = ""
 	}
-	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO playback_requests(assignment_id,node_id,media_id,title,actor_id,requester,route,request_id,temporary)
- SELECT a.id,a.node_id,a.media_id,playback_label(m.title),u.id,u.name,$3,coalesce(nullif($4,'')::uuid,gen_random_uuid()),$5 FROM assignments a LEFT JOIN media m ON m.id=a.media_id LEFT JOIN actors u ON u.id=nullif($2,'')::uuid WHERE a.id=$1`, v.ID, actor, req.Route, req.ID, req.Policy != nil); err != nil {
+	if _, err := t.tx.ExecContext(t.ctx, `INSERT INTO playback_requests(assignment_id,node_id,media_id,title,actor_id,requester,route,request_id,temporary,resumed)
+ SELECT a.id,a.node_id,a.media_id,playback_label(m.title),u.id,u.name,$3,coalesce(nullif($4,'')::uuid,gen_random_uuid()),$5,$6 FROM assignments a LEFT JOIN media m ON m.id=a.media_id LEFT JOIN actors u ON u.id=nullif($2,'')::uuid WHERE a.id=$1`, v.ID, actor, req.Route, req.ID, req.Policy != nil, restoring != ""); err != nil {
 		return err
 	}
 	if restoring != "" {
@@ -157,7 +169,8 @@ func (s *Store) ClearOverride(ctx context.Context, node string, generation int64
 		t := tx.(*assignmentTransaction)
 		base, found, err := t.assignment(`SELECT b.id::text,b.node_id::text,coalesce(b.media_id::text,''),coalesce(b.playlist_id::text,''),coalesce(b.composition_id::text,''),b.release_id::text,b.release_digest,b.delivery_mode,n.desired_generation,n.desired_generation+1,b.remote_input,b.show_qr,b.created_by::text
  FROM node_overrides o JOIN nodes n ON n.id=o.node_id JOIN assignments a ON a.id=o.assignment_id AND a.desired_generation=n.desired_generation JOIN assignments b ON b.id=o.base_id
- WHERE o.node_id=$1 AND ($2::bigint=0 OR n.desired_generation=$2) AND ($3='' OR b.media_id::text=$3)
+ WHERE o.node_id=$1 AND ($2::bigint=0 OR n.desired_generation=$2)
+ AND ($3='' OR b.media_id::text=$3 AND EXISTS (SELECT FROM assignments a JOIN releases r ON r.id=a.release_id WHERE a.id=b.id AND `+signedAppSQL+`))
  AND ($4<>'expired' OR o.deadline<=clock_timestamp())`, node, generation, pin, reason)
 		if err != nil || !found {
 			return err
@@ -220,7 +233,7 @@ func (s *Store) RunOverrides(ctx context.Context) {
 		if err := s.expireOverrides(ctx, ""); err != nil && ctx.Err() == nil {
 			slog.Error("return expired overrides", "error", err)
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=last_seen,outcome='unknown',stop_reason='observation_gap' WHERE ended_at IS NULL AND last_seen<clock_timestamp()-interval '30 seconds'`); err != nil && ctx.Err() == nil {
+		if _, err := s.db.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=last_seen,outcome='unknown',stop_reason='observation_gap' WHERE ended_at IS NULL AND last_seen<statement_timestamp()-$1*interval '1 second'`, playbackFreshness.Seconds()); err != nil && ctx.Err() == nil {
 			slog.Error("close stale playback intervals", "error", err)
 		}
 		select {
@@ -236,10 +249,18 @@ func (s *Store) RunOverrides(ctx context.Context) {
 func (s *Store) AdoptOverride(ctx context.Context, node, media string, generation int64) error {
 	return s.Transact(ctx, node, func(tx assignment.Transaction) error {
 		t := tx.(*assignmentTransaction)
-		result, err := t.tx.ExecContext(t.ctx, `INSERT INTO node_overrides(node_id,assignment_id,media_id,base_id,base_media,policy,resume_label)
- SELECT n.id,c.id,c.media_id,a.id,a.media_id,'until_cleared',left(playback_label(s.state->>'resumeLabel'),160) FROM nodes n JOIN assignments c ON c.node_id=n.id AND c.desired_generation=n.desired_generation JOIN media m ON m.id=c.media_id AND NOT m.app_access JOIN assignments a ON a.node_id=n.id AND a.desired_generation<c.desired_generation JOIN releases r ON r.id=a.release_id
+		result, err := t.tx.ExecContext(t.ctx, `INSERT INTO node_overrides(node_id,assignment_id,media_id,base_id,base_media,policy,resume_label,adopted)
+ SELECT n.id,c.id,c.media_id,a.id,a.media_id,'until_cleared',left(playback_label(s.state->>'resumeLabel'),160),true
+ FROM nodes n JOIN assignments c ON c.node_id=n.id AND c.desired_generation=n.desired_generation
+ JOIN assignments a ON a.node_id=n.id AND a.desired_generation<c.desired_generation
+ JOIN releases r ON r.id=a.release_id JOIN media m ON m.id=a.media_id AND m.app_access
  LEFT JOIN node_program_state s ON s.assignment_id=a.id AND s.event_epoch=n.event_epoch
- WHERE n.id=$1 AND n.desired_generation=$2 AND a.media_id=$3 AND `+signedAppSQL+` ORDER BY a.desired_generation DESC LIMIT 1 ON CONFLICT DO NOTHING`, node, generation, media)
+ WHERE n.id=$1 AND n.desired_generation=$2 AND a.media_id=$3 AND `+signedAppSQL+`
+ AND c.media_id IS NOT NULL AND NOT EXISTS (
+   SELECT FROM assignments a JOIN releases r ON r.id=a.release_id WHERE a.id=c.id AND `+signedAppSQL+`)
+ ORDER BY a.desired_generation DESC LIMIT 1 FOR SHARE OF m
+ ON CONFLICT (node_id) DO UPDATE SET adopted=true
+ WHERE node_overrides.adopted AND node_overrides.assignment_id=excluded.assignment_id AND node_overrides.base_id=excluded.base_id`, node, generation, media)
 		if err != nil {
 			return err
 		}
@@ -263,12 +284,12 @@ func (s *Store) NowPlaying(ctx context.Context, node string) (json.RawMessage, e
 	err := s.q(ctx).QueryRowContext(ctx, `SELECT jsonb_build_object('node',n.name,'nodeId',n.id,'generation',n.desired_generation,
  'base',CASE WHEN b.id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('mediaId',b.media_id,'playlistId',b.playlist_id,'compositionId',b.composition_id,'title',playback_label(coalesce(bm.title,p.name,c.name)),'resumeLabel',o.resume_label,'deliveryMode',b.delivery_mode,'remoteInput',b.remote_input,'showQr',b.show_qr)) END,
  'override',CASE WHEN o.node_id IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object('mediaId',a.media_id,'title',coalesce(q.title,playback_label(m.title)),'requestedBy',coalesce(q.requester,u.name),'route',q.route,'requestId',q.request_id,'returnPolicy',o.policy,'deadline',o.deadline,'fallbackSeconds',o.duration_seconds)) END,
- 'state',CASE WHEN least(s.updated_at,(s.report->>'reportedAt')::timestamptz)>clock_timestamp()-interval '30 seconds'
+ 'state',CASE WHEN least(s.updated_at,(s.report->>'reportedAt')::timestamptz)>statement_timestamp()-$2*interval '1 second'
  AND s.report->>'observedGeneration'=n.desired_generation::text AND s.report->>'renderingReleaseDigest'=a.release_digest
  AND s.report#>>'{currentContent,releaseDigest}'=a.release_digest
  AND (a.media_id IS NULL OR m.app_access OR coalesce(nullif(s.report#>>'{currentContent,mediaId}',''),a.media_id::text)=a.media_id::text)
  THEN coalesce(s.report#>>'{currentContent,state}','unknown') ELSE 'unknown' END)
- FROM nodes n LEFT JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation LEFT JOIN node_overrides o ON o.assignment_id=a.id LEFT JOIN assignments b ON b.id=coalesce(o.base_id,a.id) LEFT JOIN media m ON m.id=a.media_id LEFT JOIN media bm ON bm.id=b.media_id LEFT JOIN playlists p ON p.id=b.playlist_id LEFT JOIN compositions c ON c.id=b.composition_id LEFT JOIN actors u ON u.id=a.created_by LEFT JOIN playback_requests q ON q.assignment_id=a.id LEFT JOIN node_report_snapshots s ON s.node_id=n.id AND s.event_epoch=n.event_epoch WHERE n.id=$1 AND n.credential_state<>'revoked'`, node).Scan(&out)
+ FROM nodes n LEFT JOIN assignments a ON a.node_id=n.id AND a.desired_generation=n.desired_generation LEFT JOIN node_overrides o ON o.assignment_id=a.id LEFT JOIN assignments b ON b.id=coalesce(o.base_id,a.id) LEFT JOIN media m ON m.id=a.media_id LEFT JOIN media bm ON bm.id=b.media_id LEFT JOIN playlists p ON p.id=b.playlist_id LEFT JOIN compositions c ON c.id=b.composition_id LEFT JOIN actors u ON u.id=a.created_by LEFT JOIN playback_requests q ON q.assignment_id=a.id LEFT JOIN node_report_snapshots s ON s.node_id=n.id AND s.event_epoch=n.event_epoch WHERE n.id=$1 AND n.credential_state<>'revoked'`, node, playbackFreshness.Seconds()).Scan(&out)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, pki.ErrNodeNotFound
 	}

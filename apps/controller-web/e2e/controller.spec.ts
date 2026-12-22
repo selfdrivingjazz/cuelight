@@ -526,7 +526,7 @@ test("releases are a read-only audit", async ({ page }) => {
 
 test("an interrupted phone remote offers only tuning and Back to TV", async ({ page }) => {
   const remote = await installFakeControls(page);
-  remote.set({ revision: "override", override: true, controls: null });
+  remote.set({ revision: "active_interruption_12", override: true, controls: null });
   await page.goto("/remote/session#token=remote-token");
   const back = page.getByRole("button", { name: "Back to TV" });
   await expect(back).toBeVisible();
@@ -535,7 +535,7 @@ test("an interrupted phone remote offers only tuning and Back to TV", async ({ p
   await expect(page.getByRole("tab", { name: "Trackpad" })).toHaveCount(0);
   const posted = page.waitForRequest("**/api/v1/remote/sessions/session/events");
   await back.click();
-  expect((await posted).postDataJSON()).toMatchObject({ type: "clear_override" });
+  expect((await posted).postDataJSON()).toMatchObject({ type: "clear_override", revision: "active_interruption_12" });
   remote.set(plainChannel);
   await expect(back).toHaveCount(0);
   await expect(page.getByRole("button", { name: "VOL UP" })).toBeVisible();

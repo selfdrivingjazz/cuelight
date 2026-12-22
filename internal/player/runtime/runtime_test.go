@@ -247,6 +247,21 @@ func TestSignatureAndDigestMismatchAreRejected(t *testing.T) {
 	})
 }
 
+func TestHealthProbeFailureIsNotRendererDeath(t *testing.T) {
+	h := newHarness(t, []byte("playing"), DeliveryStream)
+	if err := h.runtime.Reconcile(t.Context(), h.assignment(1, DeliveryStream)); err != nil {
+		t.Fatal(err)
+	}
+	h.renderer.failOp = "health"
+	if h.runtime.inspectActive(t.Context()) || h.runtime.conditions["PlaybackHealthy"].Reason == "ActiveRendererDied" {
+		t.Fatal("a failed probe stopped the active assignment")
+	}
+	h.renderer.failOp = "dead"
+	if !h.runtime.inspectActive(t.Context()) || h.runtime.conditions["PlaybackHealthy"].Reason != "ActiveRendererDied" {
+		t.Fatal("missing definitive death report")
+	}
+}
+
 func TestRendererFailureBeforeCommitNeverAdvancesObserved(t *testing.T) {
 	for _, operation := range []string{"prepare", "start", "health"} {
 		t.Run(operation, func(t *testing.T) {
@@ -409,7 +424,7 @@ func (c *softwareSlotController) GetAssignment(_ context.Context, etag string, _
 }
 
 func (c *softwareSlotController) ControllerReachable(context.Context) {}
-func (c *softwareSlotController) DrainEvents() []ExternalEvent       { return nil }
+func (c *softwareSlotController) DrainEvents() []ExternalEvent        { return nil }
 func (c *softwareSlotController) AssignmentReceived(_ context.Context, a playerclient.Assignment) {
 	if a.Software == nil {
 		c.offers = append(c.offers, "withdrawn")
@@ -760,6 +775,9 @@ func (r *fakeRenderer) Start(_ context.Context, candidate renderer.Candidate) er
 	return nil
 }
 func (r *fakeRenderer) Health(_ context.Context, candidate renderer.Candidate) (renderer.Status, error) {
+	if r.fails("dead", candidate) {
+		return renderer.Status{ReleaseDigest: candidate.ReleaseDigest}, nil
+	}
 	if r.fails("health", candidate) {
 		return renderer.Status{}, errors.New("health")
 	}
