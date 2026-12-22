@@ -100,7 +100,7 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 				return nil, denied
 			}
 		case "listNodes", "getNodeStatus", "putNodeAssignment":
-			if id != "play" || sub != "listNodes" && !allowsNode(p, text(input["nodeId"])) {
+			if id != "play" {
 				return nil, denied
 			}
 			if sub == "putNodeAssignment" {
@@ -110,6 +110,9 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 				delete(input, "expectedChoiceRevision")
 				req := store.PlaybackRequest{Route: p.origin + ":play", ID: p.correlation, ExpectedChoiceRevision: &revision}
 				if args["override"] != false {
+					if !allowsNode(p, text(input["nodeId"])) {
+						return nil, denied
+					}
 					req.Policy = &policy
 					return s.playMedia(ctx, p, input, args, req)
 				}
@@ -144,9 +147,6 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }
 func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {
-	if node := text(args["nodeId"]); node != "" && !allowsNode(p, node) {
-		return nil, denied
-	}
 	r, body, err := op.request(ctx, args)
 	if err != nil {
 		return nil, err

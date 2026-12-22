@@ -69,7 +69,7 @@ func TestCatalog(t *testing.T) {
 	}
 	kiosk.grant.ProgramMediaID = randomID()
 	for id, op := range ops {
-		if op.allowed(kiosk) != (id == "nodeSignal" || id == "getProgramState") {
+		if op.allowed(kiosk) != (id == "importMedia" || id == "nodeSignal" || id == "getProgramState") {
 			t.Fatal("unexpected program access", id)
 		}
 	}
@@ -185,9 +185,14 @@ func TestDelegatedWorkflows(t *testing.T) {
 	list.Scopes = []string{"node_read", "assignment_write", "import", "media_write", "media_read"}
 	list.KioskSubject = "kiosk:lobby"
 	list.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("list-only")))
-	restricted := list
+	restricted := g
 	restricted.TokenSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte("single-screen")))
 	restricted.NodeIDs = []string{node}
+	invalidList := list
+	invalidList.NodeIDs = restricted.NodeIDs
+	if _, err := parseGrants(string(enc([]grant{invalidList}))); err == nil {
+		t.Fatal("accepted a program screen list on a non-program grant")
+	}
 	program := g
 	program.EditorService = ""
 	program.KioskSubject = list.KioskSubject
@@ -596,7 +601,7 @@ func TestDelegatedWorkflows(t *testing.T) {
 						t.Fatal(out)
 					}
 				case "kiosk":
-					unauthorized := delegation(list.KioskSubject, "kiosk", "service:bridge", "clear_override", target)
+					unauthorized := delegation("ana", "member", "service:bridge", "clear_override", target)
 					if out := rpc("single-screen", unauthorized, "tools/call", args{"name": "clear_override", "arguments": target}); out["isError"] != true {
 						t.Fatal("out-of-scope screen", out)
 					}

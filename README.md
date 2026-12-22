@@ -348,10 +348,9 @@ on REST. Restart control after rotating or removing a grant.
 To allow a signed kiosk, pin its `kioskSubject` (for example `kiosk:lobby`)
 on the delegate. The `kiosk` role requires a matching `sub` and `via:
 service:NAME`. On the gateway's `node_read` grant it can list screens.
-Adding `assignment_write` also allows `clear_override`; narrow this to
-specific screens with `nodeIds` (UUIDs).
-On a separate program grant without `node_read`, it may only signal the
-pinned program or read its state, within the grant's existing
+Adding `assignment_write` also allows `clear_override`, never `play`.
+On a separate program grant without `node_read`, it may only import media,
+signal the pinned program or read its state, within the grant's existing
 scopes and screen restrictions. Never use this subject for a member.
 
 `node_signal` sends a message to one assigned program by screen name or ID.

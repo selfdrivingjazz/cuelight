@@ -49,7 +49,7 @@ func (o *operation) allowed(p principal) bool {
 		}
 		// Only a separate, program-pinned delegate can act on the kiosk's behalf.
 		if p.grant.ProgramMediaID != "" {
-			if o.Name != "node_signal" && o.Name != "get_program_state" {
+			if o.Name != "import_media" && o.Name != "node_signal" && o.Name != "get_program_state" {
 				return false
 			}
 		} else if !o.Kiosk {
