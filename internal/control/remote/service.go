@@ -452,8 +452,10 @@ func (s *Service) Post(ctx context.Context, id, token string, event Event) error
 	}
 	value.windowCount++
 	tune := event.isTune()
+	// A delayed guide confirmation must not reach a replacement video.
+	// Only ordinary apps accept navigation without a choice revision.
 	if event.Type == "key" && (event.Key == "Enter" || event.Key == "Escape" || event.Key == "Backspace") &&
-		policy.Cable && event.ChoiceRevision != policy.ChoiceRevision {
+		(policy.Cable || event.ChoiceRevision != 0) && event.ChoiceRevision != policy.ChoiceRevision {
 		return ErrStale
 	}
 	if event.Type == "clear_override" && (!policy.Override || event.Revision != value.interruptionRevision(current)) {

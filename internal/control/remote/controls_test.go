@@ -46,6 +46,41 @@ func TestControlSchemaAndValues(t *testing.T) {
 	}
 }
 
+func TestDelayedGuideNavigationCannotControlReplacementVideo(t *testing.T) {
+	ctx := t.Context()
+	h := &policies{Policy{Enabled: true, Cable: true, ChoiceRevision: 7}}
+	s := &Service{Policies: h, PublicURL: "https://control.example"}
+	phone, err := s.Create(ctx, "screen", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	guide, err := s.ReadControls(ctx, phone.ID, phone.Token, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	post := func(key string, revision int64) error {
+		return s.Post(ctx, phone.ID, phone.Token, Event{Sequence: 1, Type: "key", Key: key, ChoiceRevision: revision})
+	}
+	if err := post("Enter", 0); !errors.Is(err, ErrStale) {
+		t.Fatalf("unversioned guide selection: %v", err)
+	}
+	h.policy = Policy{Enabled: true, Override: true, ChoiceRevision: 8}
+	for _, key := range []string{"Enter", "Escape", "Backspace"} {
+		if err := post(key, guide.ChoiceRevision); !errors.Is(err, ErrStale) {
+			t.Fatalf("delayed guide %s: %v", key, err)
+		}
+	}
+	for _, revision := range []int64{0, 8} {
+		if err := post("Enter", revision); err != nil {
+			t.Fatalf("video navigation at revision %d: %v", revision, err)
+		}
+	}
+	page, err := s.Poll(ctx, "screen", phone.ID, 0, 0)
+	if err != nil || len(page.Events) != 2 || page.Events[0].ChoiceRevision != 0 || page.Events[1].ChoiceRevision != 8 {
+		t.Fatal("unexpected keys delivered to video", page, err)
+	}
+}
+
 func TestPhoneControlsDuringInterruption(t *testing.T) {
 	ctx := t.Context()
 	s := &Service{Policies: policies{Policy{Enabled: true, Override: true, ChoiceRevision: 3}}, PublicURL: "https://control.example"}
