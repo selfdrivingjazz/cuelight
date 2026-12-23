@@ -84,7 +84,7 @@ func parseGrants(raw string) ([]grant, error) {
 		}
 		if g.PagePrefix != "" || g.PageService != "" {
 			u, err := url.Parse(g.PagePrefix)
-			if err != nil || u.Scheme != "https" || u.Hostname() == "" ||
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.HasSuffix(u.Hostname(), ".") ||
 				!pagePrefix.MatchString(g.PagePrefix) || !strings.HasPrefix(g.PageService, "service:") ||
 				!via.MatchString(g.PageService) || !slices.Contains(g.Scopes, "media_write") {
 				return nil, bad

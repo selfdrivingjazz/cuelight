@@ -18,6 +18,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/appaccess"
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
+	"github.com/selfdrivingjazz/cuelight/internal/control/importer"
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
@@ -33,11 +34,52 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
 
+func TestGeneratedPageURL(t *testing.T) {
+	const site = "https://pages.example:8443"
+	const directory = "/bell-below/chiba-pages/"
+	const prefix = site + directory
+	g := &grant{PageService: "service:generator", PagePrefix: prefix}
+	p := principal{origin: g.PageService, grant: g, role: "member"}
+	body := fields{"kind": "web", "appAccess": false, "entryPoint": "chiba-generated", "generationRef": randomID()}
+	file := strings.Repeat("a", 64) + "/index.html"
+	for _, tc := range []struct {
+		name, base string
+		want       bool
+	}{
+		{"canonical", prefix, true},
+		{"parent", prefix + "../", false},
+		{"encoded parent", prefix + "%2e%2e/", false},
+		{"encoded percent", prefix + "%252e/", false},
+		{"extra slash", prefix + "/", false},
+		{"backslash", prefix + `\`, false},
+		{"other host", "https://other.example:8443" + directory, false},
+		{"userinfo", "https://user@pages.example:8443" + directory, false},
+		{"absolute host", "https://pages.example.:8443" + directory, false},
+		{"mixed case", "https://Pages.example:8443" + directory, false},
+		{"other port", "https://pages.example:8444" + directory, false},
+		{"other scheme", "http://pages.example:8443" + directory, false},
+		{"query", site + "/?" + directory, false},
+		{"fragment", site + "/#" + directory, false},
+		{"sibling", site + "/bell-below/chiba-pages-x/", false},
+		{"Cable", site + "/bell-below/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body["url"] = tc.base + file
+			if got := generatedPage(p, "createMedia", body); got != tc.want {
+				t.Fatalf("accepted = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestGeneratedPageGrant(t *testing.T) {
 	const prefix = "https://127.0.0.1:8443/pages/"
 	g := &grant{PageService: "service:generator", PagePrefix: prefix}
 	p := principal{origin: g.PageService, grant: g, role: "member"}
 	url := prefix + strings.Repeat("b", 64) + "/index.html"
+	if importer.ValidateURL(context.Background(), url) == nil {
+		t.Fatal("general import accepted private page URL")
+	}
 	body := fields{"url": url, "kind": "web", "appAccess": false, "entryPoint": "chiba-generated", "generationRef": randomID()}
 	if !generatedPage(p, "createMedia", body) || generatedPage(p, "updateMedia", body) {
 		t.Fatal("incorrect allowed operation")

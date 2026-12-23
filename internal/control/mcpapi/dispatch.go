@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -148,7 +149,7 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }
 
-var pagePrefix = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]+)?/([a-zA-Z0-9_-]+/)+$`)
+var pagePrefix = regexp.MustCompile(`^https://[a-z0-9.-]+(:[0-9]+)?/([a-zA-Z0-9_-]+/)+$`)
 var pagePath = regexp.MustCompile(`^[0-9a-f]{64}/index\.html$`)
 
 // Only the configured signing bridge can register an immutable page. Never
@@ -160,8 +161,18 @@ func generatedPage(p principal, id string, body map[string]any) bool {
 		body["entryPoint"] != "chiba-generated" || !uuid.MatchString(text(body["generationRef"])) {
 		return false
 	}
-	path, ok := strings.CutPrefix(text(body["url"]), g.PagePrefix)
-	return ok && pagePath.MatchString(path)
+	raw, ok := body["url"].(string)
+	if !ok || !pagePrefix.MatchString(g.PagePrefix) {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Scheme != "https" || strings.HasSuffix(u.Hostname(), ".") {
+		return false
+	}
+	// Rebuild from the decoded path. Only the canonical spelling is eligible.
+	canonical := "https://" + strings.ToLower(u.Host) + path.Clean(u.Path)
+	suffix, underPrefix := strings.CutPrefix(canonical, g.PagePrefix)
+	return raw == canonical && underPrefix && pagePath.MatchString(suffix)
 }
 
 func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {

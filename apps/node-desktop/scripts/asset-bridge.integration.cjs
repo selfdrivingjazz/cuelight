@@ -83,13 +83,15 @@ async function run() {
       return res.writeHead(200, { "Content-Type": "text/html" }).end(`<video autoplay muted src="data:video/mp4;base64,${fallback}"></video>`);
     }
     if (req.url === "/generated/index.html") {
-      return res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "sandbox allow-scripts" })
+      return res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'" })
         .end(`<body><script>
           let blocked = false;
           try { localStorage.getItem("test"); } catch { blocked = true; }
-          if (blocked && self.origin === "null" && !location.hash && !location.search &&
-              !window.cuelightAssets && !window.cuelightNode && !window.require && !window.process)
-            document.body.textContent = "isolated";
+          document.body.textContent = JSON.stringify({
+            origin: self.origin, blocked, hash: location.hash, search: location.search,
+            assets: typeof window.cuelightAssets, node: typeof window.cuelightNode,
+            require: typeof window.require, process: typeof window.process
+          });
         </script></body>`);
     }
     if (req.url.startsWith("/held")) return held.resolve(res);
@@ -354,7 +356,10 @@ async function run() {
   // The exemption must not leak to plain websites after an app launch.
   assert.equal((await launch("app", null)).status, 201);
   assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/generated/index.html" })).status, 201);
-  assert.equal(await contents().executeJavaScript("document.body.innerText"), "isolated");
+  assert.deepEqual(JSON.parse(await contents().executeJavaScript("document.body.innerText")), {
+    origin: "null", blocked: true, hash: "", search: "",
+    assets: "undefined", node: "undefined", require: "undefined", process: "undefined",
+  }, "generated web page has an opaque origin, no storage, bridges or Node globals");
   assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/ordinary" })).status, 201);
   const quitting = once(app, "before-quit");
   await crash(contents());
