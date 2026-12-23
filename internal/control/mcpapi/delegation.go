@@ -35,6 +35,8 @@ type grant struct {
 	TokenSHA256, PublicKey, Issuer, Audience, Role string
 	Scopes                                         []string
 	EditorService                                  string   `json:"editorService,omitempty"`
+	PageService                                    string   `json:"pageService,omitempty"`
+	PagePrefix                                     string   `json:"pagePrefix,omitempty"`
 	KioskSubject                                   string   `json:"kioskSubject,omitempty"`
 	ProgramMediaID                                 string   `json:"programMediaId,omitempty"`
 	NodeIDs                                        []string `json:"nodeIds,omitempty"`
@@ -79,6 +81,14 @@ func parseGrants(raw string) ([]grant, error) {
 		if slices.Contains(g.Scopes, "editor_mint") != (g.EditorService != "") ||
 			g.EditorService != "" && (!strings.HasPrefix(g.EditorService, "service:") || !via.MatchString(g.EditorService)) {
 			return nil, bad
+		}
+		if g.PagePrefix != "" || g.PageService != "" {
+			u, err := url.Parse(g.PagePrefix)
+			if err != nil || u.Scheme != "https" || u.Hostname() == "" ||
+				!pagePrefix.MatchString(g.PagePrefix) || !strings.HasPrefix(g.PageService, "service:") ||
+				!via.MatchString(g.PageService) || !slices.Contains(g.Scopes, "media_write") {
+				return nil, bad
+			}
 		}
 		send := slices.Contains(g.Scopes, "node_signal")
 		program := send || slices.Contains(g.Scopes, "program_state")

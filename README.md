@@ -345,6 +345,14 @@ SPKI), `role` (`member` or `organizer`, the maximum role) and `scopes`
 grant cannot list the library or control screens. These bearers do not work
 on REST. Restart control after rotating or removing a grant.
 
+To let a trusted generator register static pages on a private HTTPS server,
+set `pageService` (for example `service:generator`) and `pagePrefix` (for
+example `https://screens.example/pages/`) on its `media_write` grant.
+Only that signed service can register `<prefix><64 lowercase hex digits>/index.html`
+as `chiba-generated` web media with a generation UUID and `appAccess: false`.
+Serve the prefix with `Content-Security-Policy: sandbox allow-scripts`.
+This grant does not permit private URL imports.
+
 To allow a signed kiosk, pin its `kioskSubject` (for example `kiosk:lobby`)
 on the delegate. The `kiosk` role requires a matching `sub` and `via:
 service:NAME`. On the gateway's `node_read` grant it can list screens.

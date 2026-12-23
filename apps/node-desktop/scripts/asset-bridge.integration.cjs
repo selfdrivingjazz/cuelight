@@ -82,6 +82,16 @@ async function run() {
     if (req.url.startsWith("/fallback")) {
       return res.writeHead(200, { "Content-Type": "text/html" }).end(`<video autoplay muted src="data:video/mp4;base64,${fallback}"></video>`);
     }
+    if (req.url === "/generated/index.html") {
+      return res.writeHead(200, { "Content-Type": "text/html", "Content-Security-Policy": "sandbox allow-scripts" })
+        .end(`<body><script>
+          let blocked = false;
+          try { localStorage.getItem("test"); } catch { blocked = true; }
+          if (blocked && self.origin === "null" && !location.hash && !location.search &&
+              !window.cuelightAssets && !window.cuelightNode && !window.require && !window.process)
+            document.body.textContent = "isolated";
+        </script></body>`);
+    }
     if (req.url.startsWith("/held")) return held.resolve(res);
     if (req.url.startsWith("/slow-guide")) return slowGuide.resolve(res);
     if (req.url.startsWith("/slow-item")) return slowItem.resolve(res);
@@ -343,6 +353,8 @@ async function run() {
 
   // The exemption must not leak to plain websites after an app launch.
   assert.equal((await launch("app", null)).status, 201);
+  assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/generated/index.html" })).status, 201);
+  assert.equal(await contents().executeJavaScript("document.body.innerText"), "isolated");
   assert.equal((await call("/v1/windows", "POST", { kind: "web", url: site + "/ordinary" })).status, 201);
   const quitting = once(app, "before-quit");
   await crash(contents());

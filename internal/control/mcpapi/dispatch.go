@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -146,6 +147,23 @@ func (s *service) runImport(ctx context.Context, p principal, id string, args ma
 	}
 	return imports.Import(ctx, call, text(args["url"]), text(args["frameOrigin"]))
 }
+
+var pagePrefix = regexp.MustCompile(`^https://[a-zA-Z0-9.-]+(:[0-9]+)?/([a-zA-Z0-9_-]+/)+$`)
+var pagePath = regexp.MustCompile(`^[0-9a-f]{64}/index\.html$`)
+
+// Only the configured signing bridge can register an immutable page. Never
+// extend this exception to imports, arbitrary nested URLs or media updates.
+func generatedPage(p principal, id string, body map[string]any) bool {
+	g := p.grant
+	if g == nil || g.PageService == "" || p.origin != g.PageService || p.role == "kiosk" ||
+		id != "createMedia" || body["kind"] != "web" || body["appAccess"] != false ||
+		body["entryPoint"] != "chiba-generated" || !uuid.MatchString(text(body["generationRef"])) {
+		return false
+	}
+	path, ok := strings.CutPrefix(text(body["url"]), g.PagePrefix)
+	return ok && pagePath.MatchString(path)
+}
+
 func (s *service) run(ctx context.Context, p principal, id string, op *operation, args map[string]any, e *event) (json.RawMessage, error) {
 	r, body, err := op.request(ctx, args)
 	if err != nil {
@@ -168,7 +186,7 @@ func (s *service) run(ctx context.Context, p principal, id string, op *operation
 			v, ok := obj["url"].(string)
 			return !ok || len(v) <= 2048 && importer.ValidateURL(ctx, v) == nil
 		}
-		if !check(body) || !check(objectValue(body["content"])) {
+		if (!generatedPage(p, id, body) && !check(body)) || !check(objectValue(body["content"])) {
 			return nil, denied
 		}
 		for _, layer := range arrayValue(body["layers"]) {

@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,6 +32,35 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/usage"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 )
+
+func TestGeneratedPageGrant(t *testing.T) {
+	const prefix = "https://127.0.0.1:8443/pages/"
+	g := &grant{PageService: "service:generator", PagePrefix: prefix}
+	p := principal{origin: g.PageService, grant: g, role: "member"}
+	url := prefix + strings.Repeat("b", 64) + "/index.html"
+	body := fields{"url": url, "kind": "web", "appAccess": false, "entryPoint": "chiba-generated", "generationRef": randomID()}
+	if !generatedPage(p, "createMedia", body) || generatedPage(p, "updateMedia", body) {
+		t.Fatal("incorrect allowed operation")
+	}
+	for _, v := range []string{url + "?x", url + "#x", prefix + "../index.html", strings.Replace(url, "/pages/", "/other/", 1), strings.Replace(url, "index.html", "%2e%2e", 1)} {
+		body["url"] = v
+		if generatedPage(p, "createMedia", body) {
+			t.Fatalf("accepted %q", v)
+		}
+	}
+	body["url"] = url
+	for _, origin := range []string{"oauth", "service:other", "eval"} {
+		p.origin = origin
+		if generatedPage(p, "createMedia", body) {
+			t.Fatal(origin)
+		}
+	}
+	p.origin = g.PageService
+	body["appAccess"] = true
+	if generatedPage(p, "createMedia", body) {
+		t.Fatal("accepted app")
+	}
+}
 
 type args = map[string]any
 
