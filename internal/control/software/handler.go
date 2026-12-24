@@ -382,8 +382,14 @@ func NewPublicHandler(service *Service) http.Handler {
 		defer file.Close()
 		w.Header().Set("Content-Type", contentType(artifact.Name))
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": artifact.Name}))
-		if p := service.PiRollout; p != nil && artifact.OS == "linux" && artifact.Arch == "arm64" && artifact.Format == "appimage" {
+		if p := service.PiRollout; p != nil && artifact.OS == "linux" && artifact.Arch == "arm64" && (artifact.Format == "appimage" || artifact.Format == "pi-setup" || strings.HasPrefix(artifact.Format, updates.PiDeltaPrefix)) {
 			w = p.throttle(w, r.Context())
+		}
+		if artifact.Name == updates.PiSetupName {
+			w.Header().Set("Cache-Control", "no-cache")
+			w.Header().Set("ETag", `"`+artifact.SHA256+`"`)
+			http.ServeContent(w, r, artifact.Name, time.Time{}, file)
+			return
 		}
 		serveImmutable(w, r, artifact.Name, artifact.SHA256, file)
 	})

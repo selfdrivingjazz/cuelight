@@ -255,10 +255,25 @@ jobs:
         run: |
           rm -rf dist/builder-debug.yml dist/builder-effective-config.yaml dist/app-update.yml dist/*-unpacked
           ls -l dist
+      - name: fetch previous stable Pi bases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/pi-bases"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=20" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/pi-tags"
+          count=0
+          while read -r tag; do
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$tag" != "v$VERSION" ]] || continue
+            gh release download "$tag" --dir "$RUNNER_TEMP/pi-bases/$tag" \
+              --pattern cuelight-release.json --pattern "Cuelight-${tag#v}-linux-arm64.AppImage"
+            count=$((count + 1))
+            if [ "$count" = 2 ]; then break; fi
+          done < "$RUNNER_TEMP/pi-tags"
       - name: sign cuelight-release.json
         env:
           CUELIGHT_RELEASE_SIGNING_KEY: ${{ secrets.CUELIGHT_RELEASE_SIGNING_KEY }}
-        run: go run ./cmd/cuelight-release manifest --version "$VERSION" --key-id cuelight-2026a --dir dist --out dist/cuelight-release.json
+        run: go run ./cmd/cuelight-release manifest --version "$VERSION" --key-id cuelight-2026a --dir dist --pi-bases "$RUNNER_TEMP/pi-bases" --out dist/cuelight-release.json
       - name: verify
         run: go run ./cmd/cuelight-release verify --manifest dist/cuelight-release.json --dir dist
       - name: gh release create

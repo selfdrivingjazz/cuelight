@@ -72,6 +72,32 @@ version.
    refuses unknown file names), verifies it against the files, and runs `gh release
    create v<v>` with everything.
 
+**Linux arm64 kiosks.** The publish job downloads the signed manifests and
+AppImages of the last two stable releases. `cuelight-release manifest --pi-bases DIR`
+expects one previous release per subdirectory; it verifies the signature and
+image before using `zstd --patch-from` and checks reconstruction before signing.
+A patch saving less than 10% is omitted. The signed release still contains
+the full AppImage; older clients ignore the extra `pi-delta-*.cpb` assets.
+Mirror the patches where available. An absent patch is optional; a present
+one must verify. The Pi checks its exact local base,
+patch signature, chunks and final AppImage before the normal A/B trial.
+
+An operator can place a **separately signed** `pi-setup.cpb` alongside the
+stable release before `cuelight-control updates import DIR`. It contains
+site-specific setup files, not credentials. Keep it off GitHub. Import verifies
+the header against the release's Linux arm64 image and checks every chunk
+before replacing `/updates/<version>/pi-setup.cpb`. Importing a different
+setup for that version replaces the site profile, not the software release.
+The setup route has the same access and Pi bandwidth budget as the installer.
+
+Upgrade control before using the setup route. Back up its state and database
+together, restart only control, check health and import the signed release.
+A range request for bytes 0–3 of the setup must return 206 and four bytes.
+Check existing assignments and playback before targeting any kiosk. Players
+on 0.6 and 0.7.0 use the full installer; patches take effect on a later upgrade
+from a patch-capable player. To revert control, use the rollback procedure
+above. The older controller will not serve the setup archive.
+
 Check a published release locally:
 
 ```sh

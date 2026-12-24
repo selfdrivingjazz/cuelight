@@ -380,12 +380,9 @@ func (m *Manager) stageDesktop(ctx context.Context, target playerclient.Software
 		if !ok || !slices.Contains(files, image) {
 			return permanent("feed lacks a signed linux/%s AppImage", m.config.Arch)
 		}
-		files = []updates.Artifact{image}
-	}
-	if err := m.fetchAll(ctx, target.ArtifactsBaseURL, dir, files); err != nil {
-		return err
-	}
-	if m.config.Kiosk {
+		if err := m.fetchKiosk(ctx, target.ArtifactsBaseURL, dir, manifest, image); err != nil {
+			return err
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -394,6 +391,8 @@ func (m *Manager) stageDesktop(ctx context.Context, target playerclient.Software
 		if err := atomicWrite(filepath.Join(m.config.Dir, RequestFileName), envelope, 0o600); err != nil {
 			return err
 		}
+	} else if err := m.fetchAll(ctx, target.ArtifactsBaseURL, dir, files); err != nil {
+		return err
 	}
 	absolute, err := filepath.Abs(dir)
 	if err != nil {
@@ -475,14 +474,14 @@ func (m *Manager) fetchEnvelope(ctx context.Context, manifestURL string) ([]byte
 	return document, nil
 }
 
-// pruneStaging removes staged versions other than keep.
+// A trial may roll back. Retain its running base until the next handoff.
 func (m *Manager) pruneStaging(keep string) {
 	entries, err := os.ReadDir(m.config.Dir)
 	if err != nil {
 		return
 	}
 	for _, entry := range entries {
-		if !entry.IsDir() || entry.Name() == keep {
+		if !entry.IsDir() || entry.Name() == keep || (m.config.Kiosk && entry.Name() == m.config.RunningVersion) {
 			continue
 		}
 		if _, err := updates.ParseVersion(entry.Name()); err == nil {
