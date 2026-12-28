@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -145,7 +145,10 @@ async function publish(api, dir, width, duration = 6, height = 180, fastStart = 
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${fps}:duration=${duration}`,
     "-c:v", "libx264", "-threads", "2", "-g", String(fps * 2), ...(long ? ["-preset", "veryfast", "-crf", "40"] : []),
     ...(fastStart ? ["-movflags", "+faststart"] : ["-preset", "ultrafast"]), file]);
-  const bytes = readFileSync(file);
+  return uploadVideo(api, name, readFileSync(file));
+}
+
+async function uploadVideo(api, name, bytes) {
   const upload = await api("uploads", { name, length: bytes.length, mediaType: "video/mp4" });
   for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
     await api(`uploads/${upload.id}`, bytes.subarray(offset, offset + 512 * 1024), "PATCH",
@@ -473,6 +476,200 @@ test("Managed rotation streams while surfing, caches once, and reopens locally",
   await api(`app-assets/grants/${grant.id}`, undefined, "DELETE");
   await until("withdrawn handle", () => next.evaluate(async file => !await window.cuelightAssets.resolveAsset(file.id, file.digest), files[1]), 30000);
   t.diagnostic(`One ${files[1].size} byte transfer, ${totals.bytesServed} bytes served, revocation effective`);
+});
+
+test("A cold tune retries after both servers become reachable", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
+  const { browser, assign, media, origin, files, intact, server, guide } = await fixture(t, {
+    single: true, managed: true, async prepare({ api, dir, post, base, origin }) {
+      const file = await publish(api, dir, 480, 18);
+      const channel = await post(`${base}/channels`, { number: 16, name: "Film" });
+      await request(`${origin}/api/channels/${channel.id}/lineup`, null, { mediaId: file.id }, "POST", { "If-Match": `"v${channel.version}"` });
+      return [file];
+    },
+  });
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("guide", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+  await page.locator('[data-runtime-state="ready"]').waitFor();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
+  guide.enable(false);
+  server.enable(false);
+  await delay(30000);
+  const report = page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/signals:exchange") &&
+    r.request().postDataJSON().state?.state === "playing" && r.ok(), { timeout: 40000 });
+  server.enable(true);
+  guide.enable(true);
+  await report;
+  await until("cold nomination retry", () => intact(files[0]), 60000);
+});
+
+// Explicit long outage trial. The gateways sever control and guide sockets
+// only. The OS stays online and the test never dispatches a reconnect event.
+test("Managed sparse recovery across server-only outages", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
+  let source;
+  const { browser, assign, media, origin, files, cas, intact, api, nodeId, server, guide, events } = await fixture(t, {
+    single: true, managed: true, cacheBytes: 512 << 20, async prepare({ api, dir, post, base }) {
+      const block = join(dir, "block.mp4"), reel = join(dir, "reel.mp4");
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=6",
+        "-c:v", "libx264", "-threads", "2", "-g", "48", "-b:v", "1500k", "-minrate", "1500k", "-maxrate", "1500k",
+        "-bufsize", "1500k", "-x264-params", "nal-hrd=cbr", block]);
+      execFileSync("ffmpeg", ["-v", "error", "-stream_loop", "199", "-i", block, "-c", "copy", "-movflags", "+faststart", reel]);
+      source = readFileSync(reel);
+      const clip = await uploadVideo(api, "reel.mp4", source);
+      const channel = await post(`${base}/channels`, { number: 86, name: "Film" });
+      const startsAt = Date.now() - 1000;
+      await post(`channels/${channel.id}/blocks`, { title: "Reel", startsAt: new Date(startsAt),
+        endsAt: new Date(startsAt + 1200000), mediaId: clip.id, seekPolicy: "live" });
+      const ready = await until("eligible source", async () => (await api(`media/${clip.id}`, undefined, "GET")).renditions?.[0], 30000);
+      assert.equal(ready.digest, clip.digest);
+      return [clip];
+    },
+  });
+  const [film] = files;
+  const tmp = resolve(dirname(cas(film)), "../../.tmp");
+  const prefix = Math.floor(source.length / 2);
+  const partial = join(tmp, `prefetch-${film.digest}`);
+  const seek = join(tmp, `seek-${film.digest}-${prefix}`);
+  mkdirSync(tmp, { recursive: true });
+  const fd = openSync(seek, "wx", 0o600);
+  try {
+    writeSync(fd, source, 0, prefix, 0);
+    writeSync(fd, Buffer.alloc(65536, 0xa5), 0, 65536, source.length - 65536);
+  } finally { closeSync(fd); }
+  assert.ok(statSync(seek).blocks * 512 < source.length * 0.6);
+  const rate = backgroundBytesPerSec => api(`nodes/${nodeId}/cache`, { backgroundBytesPerSec }, "PUT");
+  await rate(125000);
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("guide", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
+  await page.locator('[data-runtime-state="ready"]').waitFor();
+  const reports = [];
+  page.on("response", response => {
+    if (response.request().method() === "POST" && response.url().endsWith("/signals:exchange")) {
+      reports.push(response.ok() ? response.request().postDataJSON().state?.state : response.status());
+    }
+  });
+  const frame = width => page.evaluate(width => new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      const v = document.querySelector("video");
+      reject(new Error(`No ${width}px frame; state=${document.querySelector("[data-runtime-state]")?.dataset.runtimeState}, width=${v?.videoWidth}, ready=${v?.readyState}, paused=${v?.paused}, error=${v?.error?.code}`));
+    }, 30000);
+    const find = () => {
+      const v = document.querySelector("video");
+      if (!v || v.videoWidth !== width || v.paused) return requestAnimationFrame(find);
+      v.requestVideoFrameCallback((_, meta) => {
+        clearTimeout(timeout);
+        resolve({ at: meta.mediaTime, local: v.currentSrc.startsWith("cuelight-asset:") });
+      });
+    };
+    find();
+  }), width);
+  const interrupt = async (ms, width) => {
+    guide.enable(false);
+    server.enable(false);
+    await delay(ms);
+    reports.length = 0;
+    const restored = performance.now();
+    server.enable(true);
+    guide.enable(true);
+    const after = await frame(width);
+    t.diagnostic(`${ms}ms outage: first observed ${width}px frame after restoration ${Math.round(performance.now()-restored)}ms, local=${after.local}`);
+    await until("resumed reports", () => reports.includes("playing"), 40000)
+      .finally(() => t.diagnostic(`Exchange responses: ${reports.join(", ")}`));
+  };
+  const tuned = performance.now();
+  page.on("response", r => {
+    if (r.request().resourceType() === "media") t.diagnostic(`Media response ${r.status()}, ${r.headers()["content-range"]}`);
+  });
+  await page.keyboard.press("Enter");
+  assert.equal((await frame(640)).local, false);
+  t.diagnostic(`Half of ${source.length} bytes on disk; first stream frame ${Math.round(performance.now()-tuned)}ms`);
+  await until("paced native policy", async () => (await api(`nodes/${nodeId}/cache`, undefined, "GET")).policy.backgroundBytesPerSec === 125000);
+  const joinFilm = () => page.evaluate(({ id, digest }) => window.cuelightAssets.joinAsset(id, digest), film);
+  await until("background recovery", async () => {
+    if (existsSync(partial) && statSync(partial).size > prefix) return true;
+    assert.equal(await joinFilm(), null);
+  }, 50000);
+  const probe = async () => {
+    const start = performance.now();
+    assert.equal(await joinFilm(), null);
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 5000);
+    t.diagnostic(`Native join deferred after ${Math.ceil(elapsed)}ms`);
+    assert.equal(await page.evaluate(({ id, digest }) => window.cuelightAssets.resolveAsset(id, digest), film), null);
+    const digest = await page.evaluate(async size => {
+      const url = document.querySelector("video").currentSrc;
+      if (url.startsWith("cuelight-asset:")) throw Error("unverified local video");
+      const response = await fetch(url, { headers: { Range: `bytes=${size - 65536}-` } });
+      if (response.status !== 206) throw Error(`unexpected range ${response.status}`);
+      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer())), b => b.toString(16).padStart(2, "0")).join("");
+    }, film.size);
+    assert.equal(digest, sha256(source.subarray(-65536)));
+  };
+  await probe();
+  await delay(6500);
+  await probe();
+  const retained = statSync(partial).size;
+  assert.ok(retained - prefix > 0 && retained - prefix < 2 << 20);
+  await interrupt(130000, 640);
+  await until("resume after outage", async () => {
+    if (existsSync(partial) && statSync(partial).size > retained + 65536) return true;
+    assert.equal(await joinFilm(), null);
+  }, 35000);
+  await probe();
+  // Only the interrupted native fill is rate-limited. Finish the remaining
+  // large transfer at loopback speed instead of benchmarking the link.
+  await rate(0);
+  // A broken connection may end a lease. Exercise the real bridge on
+  // subsequent join attempts just as we do at the next programme boundary.
+  let last = performance.now();
+  await until("verified resumed file", async () => {
+    if (intact(film)) return true;
+    if (performance.now() - last >= 5000) {
+      const { report, policy } = await api(`nodes/${nodeId}/cache`, undefined, "GET");
+      t.diagnostic(`Prefix ${existsSync(partial) ? statSync(partial).size : "-"}, requested rate ${policy.backgroundBytesPerSec}, fetched ${report?.bytesFetched}, error ${report?.lastError ?? "-"}`);
+      await joinFilm();
+      last = performance.now();
+    }
+  }, 85000);
+  assert.ok(await joinFilm());
+  const stats = await until("native transfer report", async () => (await events()).find(e => e.type === "app_assets_cache" &&
+    e.data.bytesFetched >= film.size - prefix)?.data, 40000);
+  assert.ok(stats.bytesFetched <= film.size - prefix + 65536, `duplicate native transfer: ${stats.bytesFetched}`);
+  t.diagnostic(`Verified ${film.size} bytes, native bytes including interrupted reads: ${stats.bytesFetched}`);
+});
+
+test("A silent assigned app recovers after a network change", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
+  const { browser, assign, media, origin, events } = await fixture(t, {
+    single: true, managed: true, async prepare({ post, base }) {
+      await post(`${base}/channels`, { number: 17, name: "Station" });
+      return [];
+    },
+  });
+  const appPage = previous => browser.contexts().flatMap(c => c.pages()).find(p => p !== previous && p.url().startsWith(`${origin}/guide/`));
+  const reported = page => page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/signals:exchange") && r.ok(), { timeout: 45000 });
+  await assign({ mediaId: media.id }, "stream", 0);
+  const page = await until("assigned app", () => appPage());
+  await reported(page);
+  const session = await page.context().newCDPSession(page);
+  await session.send("Network.enable");
+  const change = offline => session.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+  await change(true);
+  // Simulate a committed guide whose heartbeat no longer reaches control.
+  // Keep control and the guide page itself reachable after reconnection.
+  let dropped = 0;
+  await page.route("**/app/signals:exchange", route => { dropped++; return route.abort("connectionreset"); });
+  await change(false);
+  const restored = performance.now();
+  await until("first missed heartbeat", () => dropped > 0, 40000);
+  assert.ok(await page.evaluate(() => navigator.onLine));
+  const next = await until("fresh app session", () => appPage(page), 265000);
+  const elapsed = performance.now() - restored;
+  assert.ok(elapsed >= 150000, "reloaded before the silence threshold");
+  await reported(next);
+  assert.ok(next !== page && page.isClosed());
+  const changes = (await events()).filter(e => e.type === "assignment_changed");
+  assert.ok(changes.length < 2, "recovered only after reassignment");
+  t.diagnostic(`Relaunched after ${Math.round(elapsed)}ms; ${dropped} missed exchanges, new page reported successfully`);
 });
 
 async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {

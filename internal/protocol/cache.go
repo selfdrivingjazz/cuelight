@@ -26,7 +26,7 @@ type CacheReport struct {
 	UsedBytes      int64        `json:"usedBytes"`
 	ReservedBytes  int64        `json:"reservedBytes"`
 	FreeBytes      int64        `json:"freeBytes"`
-	BudgetBytes    int64        `json:"budgetBytes"`
+	BudgetBytes    int64        `json:"budgetBytes,omitempty"` // Unknown until the player learns its first policy.
 	BytesFetched   int64        `json:"bytesFetched"`
 	BytesServed    int64        `json:"bytesServed"`
 	Files          []CacheEntry `json:"files"`

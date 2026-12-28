@@ -75,11 +75,10 @@ func (s *Store) Put(reader io.Reader, expectedDigest string) (Object, error) {
 		temporary.Close()
 		return Object{}, copyErr
 	}
-	return s.commit(temporary, size, hex.EncodeToString(hash.Sum(nil)), expectedDigest)
+	return s.commit(temporary, temporaryName, size, hex.EncodeToString(hash.Sum(nil)), expectedDigest)
 }
 
-func (s *Store) commit(temporary *os.File, size int64, digest, expectedDigest string) (Object, error) {
-	temporaryName := temporary.Name()
+func (s *Store) commit(temporary *os.File, temporaryName string, size int64, digest, expectedDigest string) (Object, error) {
 	if err := temporary.Sync(); err != nil {
 		temporary.Close()
 		return Object{}, err

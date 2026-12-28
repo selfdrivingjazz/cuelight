@@ -478,6 +478,24 @@ func TestManagedCacheClearInterruptsFillAndOffFencesNewWrites(t *testing.T) {
 	})
 }
 
+func TestManagedCacheHandoffSurvivesClearBeforeFirstDecoderByte(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h, c, f, m := managedHarness(t, 64)
+		h.runtime.syncCache(t.Context())
+		path := playPath(t, f, m.Assets[0])
+		synctest.Wait()
+		c.policy.ClearID = "between-promotion-and-play"
+		h.runtime.syncCache(t.Context())
+		h.runtime.syncCache(t.Context())
+		if c.report.ProtectedBytes != 4 || c.report.ReclaimedBytes != 0 {
+			t.Fatalf("clear evicted a pending decoder handoff: %+v", c.report)
+		}
+		if got := bridgeRequest(f.bridge, f.token, "GET", path, "", "").Body.String(); got != "abcd" || len(c.gets) != 1 {
+			t.Fatalf("first read %q, transfers %v", got, c.gets)
+		}
+	})
+}
+
 func TestManagedCachePlayingAcrossDecoderGap(t *testing.T) {
 	h, c, f, m := managedHarness(t, 64)
 	h.runtime.syncCache(t.Context())

@@ -41,7 +41,7 @@ func (flight *assetFlight) acquire(ctx context.Context) bool {
 	return flight.urgent || ok && err == nil
 }
 
-// Runs only on the lease goroutine; never wait for a control round trip
+// Called by the lease goroutine, or the owner after joining it. Never wait
 // under the feed lock. An unreachable controller expires the slot itself.
 func (flight *assetFlight) releaseLease() {
 	if !flight.heldLease {

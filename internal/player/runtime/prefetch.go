@@ -169,13 +169,7 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 		if !flight.acquire(ctx) {
 			return errLeaseUnavailable
 		}
-		leaseCtx, cancel := context.WithCancel(ctx)
-		done := make(chan struct{})
-		go flight.renewLease(leaseCtx, done)
-		defer func() {
-			cancel()
-			<-done
-		}()
+		defer flight.releaseLease()
 	}
 	// A lease can take seconds. Snapshot pins and admit while holding
 	// the same lock as the decoder's range-to-range playback pin.
@@ -191,9 +185,28 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 		plan.Priorities[a.SHA256] = -1
 	}
 	reservation, err := f.cache.Reserve(plan)
+	if err == nil && managed && reservation.Recovered() {
+		// Return a miss immediately. Recovered extents are not safe to
+		// serve progressively, and a whole-file hash can take minutes.
+		flight.urgent = false
+		close(flight.deferred)
+	}
 	f.mu.Unlock()
 	if err != nil {
 		return err
+	}
+	if f.leases != nil {
+		if flight.recovering() && !flight.heldLease && !flight.acquire(ctx) {
+			reservation.Release()
+			return errLeaseUnavailable
+		}
+		leaseCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go flight.renewLease(leaseCtx, done)
+		defer func() {
+			cancel()
+			<-done
+		}()
 	}
 	obj, err := reservation.Resume(ctx, flight.admitted, flight.fill)
 	if err != nil {
@@ -275,11 +288,14 @@ func (f *assetFeed) checkCached(ctx context.Context, a appassets.Asset) error {
 }
 
 func (f *assetFeed) pinsLocked() map[string]bool {
-	if len(f.playing) == 0 {
+	if len(f.playing) == 0 && len(f.handoffs) == 0 {
 		return f.pins
 	}
-	pins := make(map[string]bool, len(f.pins)+len(f.playing))
+	pins := make(map[string]bool, len(f.pins)+len(f.playing)+len(f.handoffs))
 	maps.Copy(pins, f.pins)
+	for digest := range f.handoffs {
+		pins[digest] = true
+	}
 	for _, digest := range f.playing {
 		pins[digest] = true
 	}

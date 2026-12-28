@@ -173,7 +173,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 	defer r.stopAssets()
 	backoff := r.config.ReconnectMinimum
 	capabilitiesSent := false
-	var retry, activeApp *playerclient.Assignment
+	var retry, awaitingPolicy, activeApp *playerclient.Assignment
 	retryDelay := r.config.ReconnectMinimum
 	for {
 		if err := ctx.Err(); err != nil {
@@ -220,6 +220,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		}
 		r.syncCache(ctx)
+		if awaitingPolicy != nil && r.cachePolicy().MaxBytes > 0 {
+			// Reuse the assignment only after control confirms the same
+			// validator. A new generation or withdrawal always wins.
+			retry, awaitingPolicy = awaitingPolicy, nil
+		}
 		wait := min(r.config.PollWait, 25*time.Second)
 		if retry != nil {
 			wait = 0 // The retry already waited. Check for supersession first.
@@ -257,7 +262,7 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		}
 		if !result.NotModified {
-			activeApp = nil
+			activeApp, awaitingPolicy = nil, nil
 			if result.Assignment.ReleaseID == "" {
 				r.stopAssets()
 				r.stopSignals()
@@ -271,7 +276,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				r.deps.Hooks.AssignmentReceived(ctx, result.Assignment)
 			}
 		}
-		if retry != nil && result.NotModified {
+		replaying := retry != nil && result.NotModified
+		if replaying {
 			result.Assignment = *retry
 			result.NotModified = false
 		} else {
@@ -285,9 +291,11 @@ func (r *Reconciler) Run(ctx context.Context) error {
 				var statusErr *playerclient.StatusError
 				transport := errors.As(reconcileErr, &requestErr)
 				httpError := errors.As(reconcileErr, &statusErr)
-				// A retry may lose the connection before reaching the token
-				// mint. Never strand a web assignment on that intermediate 304.
-				if errors.Is(reconcileErr, errAppLaunch) || (result.Assignment.PresentationKind == release.PresentationWeb &&
+				// A retry may lose the connection while fetching the release
+				// or minting a token. Keep it through that intermediate 304.
+				if errors.Is(reconcileErr, errCachePolicyPending) {
+					awaitingPolicy = &result.Assignment
+				} else if errors.Is(reconcileErr, errAppLaunch) || ((replaying || result.Assignment.PresentationKind == release.PresentationWeb) &&
 					(transport || httpError && statusErr.StatusCode >= 500)) {
 					retry = &result.Assignment
 				}

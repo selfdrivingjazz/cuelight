@@ -61,6 +61,54 @@ func TestReservationAccountsForOnlyMissingRangesAcrossWriters(t *testing.T) {
 	}
 }
 
+func TestReservationDeclinedJoinKeepsRecoveryBoundary(t *testing.T) {
+	for _, kind := range []string{"cold", "prefix", "seek", "complete"} {
+		t.Run(kind, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			p := specPlan("abcdefgh")
+			p.Managed = true
+			want := int64(2)
+			switch kind {
+			case "cold":
+				want = 0
+			case "prefix":
+				err = os.WriteFile(s.prefetchPath(p.Prefetch), []byte("ab"), 0600)
+			case "seek":
+				err = os.WriteFile(s.seekPath(p.Prefetch)+"-2", []byte("ab\x00\x00\x00\x00gh"), 0600)
+			case "complete":
+				err = os.WriteFile(s.prefetchPath(p.Prefetch), []byte("abcdefgh"), 0600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := s.Reserve(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Recovered() != (kind != "cold") {
+				t.Fatalf("wrong join decision for %s", kind)
+			}
+			res.Release()
+			obj, err := s.ResumePut(t.Context(), p, nil, func(dst io.WriterAt, offset int64) error {
+				if kind == "complete" || offset != want {
+					t.Fatalf("lost saved bytes: requested offset %d", offset)
+				}
+				_, err := dst.WriteAt([]byte("abcdefgh"[offset:]), offset)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if data, err := os.ReadFile(obj.Path); err != nil || string(data) != "abcdefgh" {
+				t.Fatalf("bad bytes after declined join: %q %v", data, err)
+			}
+		})
+	}
+}
+
 func TestReservationKeepsFilesystemHeadroomAcrossWriters(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {

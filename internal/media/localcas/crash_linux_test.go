@@ -49,6 +49,104 @@ func TestBootInventoryDoesNotReadAbandonedSeek(t *testing.T) {
 	}
 }
 
+func TestDeclinedSparseJoinCannotExposeAnOldTail(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const extent = 4096
+	data := bytes.Repeat([]byte("abcd"), 128<<10)
+	p := specPlan(string(data))
+	p.Managed = true
+	p.MaxBytes, p.PrefetchLimit, p.Available = p.Required, p.Required, 1<<20
+	p.AvailableNow = func() (int64, error) { return p.Available, nil }
+	p.DiskHeadroom = WriteHeadroom
+	seek, err := os.Create(s.seekPath(p.Prefetch) + "-4096")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seek.Write(data[:extent]); err != nil {
+		t.Fatal(err)
+	}
+	// An interrupted late range left a stale last block beyond a real
+	// hole. Its EOF matches the expected complete object.
+	if _, err := seek.WriteAt(bytes.Repeat([]byte("x"), extent), p.Required-extent); err != nil {
+		t.Fatal(err)
+	}
+	info, err := seek.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := seek.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != p.Required || info.Sys().(*syscall.Stat_t).Blocks*512 >= p.Required {
+		t.Fatal("fixture did not leave a sparse file")
+	}
+	belowFloor := p
+	belowFloor.MinFreeBytes = p.Available + 1
+	if _, err := s.Reserve(belowFloor); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("admitted recovered seek below disk floor: %v", err)
+	}
+	r, err := s.Reserve(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !r.Recovered() {
+		t.Fatal("mistook sparse tail for a fresh transfer")
+	}
+	r.Release()
+
+	entered, proceed := make(chan int64, 1), make(chan struct{})
+	done := make(chan error, 1)
+	admitted := make(chan struct{})
+	go func() {
+		_, err := s.ResumePut(t.Context(), p, admitted, func(dst io.WriterAt, off int64) error {
+			entered <- off
+			select {
+			case <-proceed:
+			case <-t.Context().Done():
+				return t.Context().Err()
+			}
+			_, err := dst.WriteAt(data[off:], off)
+			return err
+		})
+		done <- err
+	}()
+	select {
+	case off := <-entered:
+		if off != extent {
+			t.Fatalf("recovery started at %d instead of the saved prefix boundary", off)
+		}
+	case err := <-done:
+		t.Fatalf("skipped recovery: %v", err)
+	}
+	select {
+	case <-admitted:
+		t.Fatal("admitted reader during sparse recovery")
+	default:
+	}
+	if _, release, err := s.OpenPartialPinned(p.Prefetch); !errors.Is(err, os.ErrNotExist) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("unverified tail reachable: %v", err)
+	}
+	close(proceed)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	f, release, err := s.OpenPinned(p.Prefetch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	tail := make([]byte, extent)
+	if _, err := f.ReadAt(tail, p.Required-extent); err != nil || !bytes.Equal(tail, data[len(data)-extent:]) {
+		t.Fatalf("served stale decoder tail: %v", err)
+	}
+}
+
 type crashTrial struct {
 	data                     []byte
 	prefix, tail, cut, phase int
@@ -119,7 +217,7 @@ func (x crashTrial) runUntilKilled(t *testing.T, root string) {
 			}
 			kill()
 		case 10: // Link durable, temporary hard link still present.
-			if _, err := s.commit(file, p.Required, p.Prefetch, p.Prefetch); err != nil {
+			if _, err := s.commit(file, file.Name(), p.Required, p.Prefetch, p.Prefetch); err != nil {
 				t.Fatal(err)
 			}
 			kill()

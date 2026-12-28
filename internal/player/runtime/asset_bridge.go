@@ -98,22 +98,37 @@ func (f *assetFeed) preparePlayback(ctx context.Context, path string) bool {
 			return true
 		}
 	}
+	// Cover the gap between CAS promotion (which drops the writer's
+	// reservation) and the first decoder byte (which pins playback).
+	if f.handoffs == nil {
+		f.handoffs = make(map[string]int)
+	}
+	f.handoffs[g.asset.SHA256]++
 	f.mu.Unlock()
 	reader := &progressiveReader{ctx: ctx}
-	if !reader.open(f, g.asset) {
+	release := func() {
 		reader.close()
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.handoffs[g.asset.SHA256]--
+		if f.handoffs[g.asset.SHA256] == 0 {
+			delete(f.handoffs, g.asset.SHA256)
+		}
+	}
+	if !reader.open(f, g.asset) {
+		release()
 		return false
 	}
 	f.mu.Lock()
 	valid := f.allowedLocked(g.asset) && !reader.flight.streamOnly
 	f.mu.Unlock()
 	if !valid {
-		reader.close()
+		release()
 		return false
 	}
 	// The first GET joins the same flight. Close our provisional reader
 	// even when the tab changed channel before it could use the URL.
-	time.AfterFunc(5*time.Second, reader.close)
+	time.AfterFunc(5*time.Second, release)
 	return true
 }
 

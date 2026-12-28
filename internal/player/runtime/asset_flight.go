@@ -21,6 +21,7 @@ type assetFlight struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
 	admitted       chan struct{}
+	deferred       chan struct{}
 	done           chan struct{}
 	err            error
 	changed        chan struct{}
@@ -54,12 +55,26 @@ func (flight *assetFlight) renewLocked() {
 	}
 }
 
+// A surviving partial is private until the whole digest verifies. A decoder
+// must keep its stream; subsequent joins must not promote or restart the fill.
+func (flight *assetFlight) recovering() bool {
+	select {
+	case <-flight.deferred:
+		return true
+	default:
+		return false
+	}
+}
+
 func (f *assetFeed) startFlightLocked(a appassets.Asset, urgent bool) *assetFlight {
 	if f.flights == nil {
 		f.flights = make(map[string]*assetFlight)
 	}
 	ctx, cancel := context.WithCancel(f.ctx)
 	flight := &assetFlight{feed: f, asset: a, ctx: ctx, cancel: cancel, done: make(chan struct{}), admitted: make(chan struct{}), urgent: urgent}
+	if f.current.Manifest.V == 2 {
+		flight.deferred = make(chan struct{})
+	}
 	flight.renewLocked()
 	f.flights[a.SHA256] = flight
 	origin := f.current
@@ -126,6 +141,10 @@ func (f *assetFeed) joinPlayback(ctx context.Context, a appassets.Asset) *assetF
 			return flight
 		}
 		flight := f.flights[a.SHA256]
+		if flight != nil && flight.recovering() {
+			f.mu.Unlock()
+			return nil
+		}
 		var wait chan struct{}
 		if flight != nil && flight.ctx.Err() != nil {
 			wait = flight.done
@@ -193,6 +212,8 @@ func (r *progressiveReader) open(f *assetFeed, a appassets.Asset) bool {
 	select {
 	case <-r.flight.admitted:
 		return true
+	case <-r.flight.deferred:
+		return false
 	case <-r.flight.done:
 		return r.flight.err == nil || r.flight.streamOnly && r.flight.etag != ""
 	case <-r.ctx.Done():
@@ -218,13 +239,13 @@ func (r *progressiveReader) close() {
 	if flight.readers == 0 && f.fallbacks[flight.asset.SHA256] == flight {
 		delete(f.fallbacks, flight.asset.SHA256)
 	}
-	if flight.readers == 0 && flight.ctx.Err() == nil && (r.ctx.Err() != nil || f.managed) {
+	if flight.readers == 0 && flight.ctx.Err() == nil && !flight.recovering() && (r.ctx.Err() != nil || f.managed) {
 		// Chromium often aborts a response and immediately opens a new
 		// range for a seek. Keep the same upstream alive across that gap.
 		time.AfterFunc(time.Second, func() {
 			f.mu.Lock()
 			defer f.mu.Unlock()
-			if flight.readers != 0 || flight.ctx.Err() != nil {
+			if flight.readers != 0 || flight.ctx.Err() != nil || flight.recovering() {
 				return
 			}
 			if !f.managed || !f.allowedContentLocked(flight.asset) || f.byDigest[flight.asset.SHA256].Streaming || !f.retainLocked(flight.asset, f.policy().MaxBytes) {

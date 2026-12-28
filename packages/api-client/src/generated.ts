@@ -2514,8 +2514,11 @@ export interface components {
             reservedBytes: number;
             /** Format: int64 */
             freeBytes: number;
-            /** Format: int64 */
-            budgetBytes: number;
+            /**
+             * Format: int64
+             * @description Effective player limit. Absent until the player learns its limit.
+             */
+            budgetBytes?: number;
             /** Format: int64 */
             bytesFetched: number;
             /** Format: int64 */

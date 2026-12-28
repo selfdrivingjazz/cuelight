@@ -25,6 +25,14 @@ describe("cacheState", () => {
     expect(cacheState(cache({ supported: false }), status(3600), now)).toEqual({ offline: true, old: true, reason: "old" });
   });
 
+  it("waits for the player's limit before reporting saving on", () => {
+    for (const budgetBytes of [undefined, 0]) {
+      const first = cache({ report: { ...report, budgetBytes } });
+      expect(cacheState(first, status(5), now).reason).toBe("pending");
+    }
+    expect(cacheState(cache({ report }), status(5), now).reason).toBeUndefined();
+  });
+
   it("does not call an unreachable screen old", () => {
     expect(cacheState(cache({ report: undefined, reportedAt: undefined }), status(3600), now)).toEqual({ offline: true, old: false });
     expect(cacheState(cache({ report: undefined, reportedAt: undefined }), null, now)).toEqual({ offline: true, old: false });

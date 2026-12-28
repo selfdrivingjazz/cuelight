@@ -1,15 +1,14 @@
 package runtime
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 )
@@ -72,17 +71,23 @@ func TestCacheRecoveredBytesNeverReachDecoderBeforeVerification(t *testing.T) {
 				src := &heldSource{c.assetController, map[string]*io.PipeWriter{}}
 				f.source = src
 				defer f.stopFlights()
-				grant := make(chan *httptest.ResponseRecorder, 1)
-				go func() {
-					grant <- bridgeRequest(f.bridge, f.token, "POST", "/play", fmt.Sprintf(`{"id":%q,"sha256":%q}`, a.ID, a.SHA256), "")
-				}()
+				join := func() {
+					t.Helper()
+					start := time.Now()
+					w := bridgeRequest(f.bridge, f.token, "POST", "/play", fmt.Sprintf(`{"id":%q,"sha256":%q}`, a.ID, a.SHA256), "")
+					if w.Code != 404 || time.Since(start) >= 5*time.Second {
+						t.Fatalf("uncertain join did not immediately defer: %d after %v", w.Code, time.Since(start))
+					}
+				}
+				join()
 				for _, chunk := range []string{"cd", "abcd"} {
 					synctest.Wait()
-					select {
-					case w := <-grant:
-						t.Fatalf("premature playback response: %d %s", w.Code, w.Body)
-					default:
-					}
+					m.Revision++
+					m.Assets[0].Streaming = true
+					activateAssets(t, h, f, m)
+					time.Sleep(6 * time.Second)
+					join()
+					synctest.Wait()
 					if f.resolve(a.ID, a.SHA256) != "" {
 						t.Fatal("corrupt prefix became a verified hit")
 					}
@@ -94,12 +99,11 @@ func TestCacheRecoveredBytesNeverReachDecoderBeforeVerification(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				w := <-grant
-				var v struct{ Path string }
-				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil || !slices.Equal(c.gets, []string{"cd", "abcd"}) {
-					t.Fatalf("repair failed: %d %s %v", w.Code, w.Body, c.gets)
+				synctest.Wait()
+				if !slices.Equal(c.gets, []string{"cd", "abcd"}) || c.releases != 1 {
+					t.Fatalf("repair restarted or failed: %v leases released %d", c.gets, c.releases)
 				}
-				got := bridgeRequest(f.bridge, f.token, "GET", v.Path, "", "")
+				got := bridgeRequest(f.bridge, f.token, "GET", playPath(t, f, a), "", "")
 				if got.Code != 200 || got.Body.String() != "abcd" {
 					t.Fatalf("wrong decoder bytes: %d %q", got.Code, got.Body.String())
 				}

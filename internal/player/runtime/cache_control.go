@@ -83,6 +83,9 @@ func (r *Reconciler) cacheInventory(ctx context.Context, disk *localcas.Store, p
 		for digest := range f.pins {
 			pins[digest] = true
 		}
+		for digest := range f.handoffs {
+			pins[digest] = true
+		}
 		if f.validLocked() {
 			for _, digest := range f.playing {
 				pins[digest] = true

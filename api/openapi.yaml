@@ -3608,12 +3608,12 @@ components:
         title: {type: string, description: "Library title, when the file is a library item."}
     NodeCacheReport:
       type: object
-      required: [usedBytes, reservedBytes, freeBytes, budgetBytes, bytesFetched, bytesServed, reclaimedBytes, protectedBytes, files, truncated]
+      required: [usedBytes, reservedBytes, freeBytes, bytesFetched, bytesServed, reclaimedBytes, protectedBytes, files, truncated]
       properties:
         usedBytes: {type: integer, format: int64}
         reservedBytes: {type: integer, format: int64}
         freeBytes: {type: integer, format: int64}
-        budgetBytes: {type: integer, format: int64}
+        budgetBytes: {type: integer, format: int64, minimum: 1, description: "Effective player limit. Absent until the player learns its limit."}
         bytesFetched: {type: integer, format: int64}
         bytesServed: {type: integer, format: int64}
         reclaimedBytes: {type: integer, format: int64}

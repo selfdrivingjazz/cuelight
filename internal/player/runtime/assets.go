@@ -59,6 +59,7 @@ type assetFeed struct {
 	mu               sync.Mutex
 	paused           bool
 	playing          map[string]string
+	handoffs         map[string]int
 	priorities       map[string]int
 	byID             map[string]appassets.Asset
 	byDigest         map[string]appassets.Asset
@@ -173,7 +174,8 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 		}
 	}
 	for _, flight := range f.flights {
-		if !f.allowedContentLocked(flight.asset) || !flight.urgent && (f.byDigest[flight.asset.SHA256].Streaming || !f.retainLocked(flight.asset, f.policy().MaxBytes)) {
+		blocked := f.byDigest[flight.asset.SHA256].Streaming && !flight.recovering()
+		if !f.allowedContentLocked(flight.asset) || !flight.urgent && (blocked || !f.retainLocked(flight.asset, f.policy().MaxBytes)) {
 			flight.cancel()
 		} else {
 			flight.renewLocked()

@@ -22,8 +22,8 @@ async function getNodeCache(nodeId: string) { return readApiResult(await api.GET
 /** Players sync their cache at least every 30 seconds while running. */
 const staleAfterMs = 120_000;
 
-export type NotSavingReason = "off" | "old" | "stale" | "unknown" | "low";
-export const notSavingLabel: Record<NotSavingReason, string> = { off: "Off", old: "Old player", low: "Low disk space", stale: "No recent report", unknown: "Disk space unknown" };
+export type NotSavingReason = "off" | "old" | "stale" | "unknown" | "low" | "pending";
+export const notSavingLabel: Record<NotSavingReason, string> = { off: "Off", old: "Old player", low: "Low disk space", stale: "No recent report", unknown: "Disk space unknown", pending: "Waiting for settings" };
 
 /**
  * `status` is null for a screen that has never connected. `old` says the player
@@ -38,6 +38,7 @@ export function cacheState(cache: NodeCache, status: NodeReport | null, now = Da
     : !offline && (reported === undefined || now - reported > staleAfterMs) ? "stale"
     : cache.report?.diskUnknown ? "unknown"
     : cache.report && cache.report.freeBytes <= cache.policy.minFreeBytes ? "low"
+    : cache.report && !cache.report.budgetBytes ? "pending"
     : undefined;
   return { offline, old, reason };
 }
@@ -179,10 +180,10 @@ export function NodeCacheCard({ nodeId }: { nodeId: string }) {
         <div className="space-y-2">
           <dl className="grid grid-cols-3 gap-3">
             <Figure label="Used" value={formatBytes(shown.usedBytes)} />
-            <Figure label="Player limit" value={formatBytes(shown.budgetBytes)} />
+            <Figure label="Player limit" value={shown.budgetBytes ? formatBytes(shown.budgetBytes) : "Unknown"} />
             <Figure label="Free disk" value={shown.diskUnknown ? "Unknown" : formatBytes(shown.freeBytes)} />
           </dl>
-          <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${Math.min(100, (shown.usedBytes / Math.max(shown.budgetBytes, 1)) * 100)}%` }} /></div>
+          {shown.budgetBytes ? <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${Math.min(100, (shown.usedBytes / shown.budgetBytes) * 100)}%` }} /></div> : null}
           {shown.reservedBytes > 0 && <p className="text-sm">{formatBytes(shown.reservedBytes)} reserved for downloads</p>}
           <p className="text-sm text-muted-foreground">Since launch: {formatBytes(shown.bytesFetched)} downloaded · {formatBytes(shown.bytesServed)} served</p>
           {(offline || reason === "stale") && reportedAt && <p className="text-sm text-muted-foreground">As of <time dateTime={reportedAt}>{formatWhen(reportedAt)}</time></p>}

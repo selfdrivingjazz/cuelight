@@ -73,7 +73,14 @@ func (s *Store) Reserve(plan CachePlan) (*Reservation, error) {
 	if err := s.prepareLocked(plan, nil, false, p); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(s.prefetchPath(digest), os.O_CREATE|os.O_RDWR, 0o600)
+	path := s.prefetchPath(digest)
+	var file *os.File
+	var err error
+	if p.seek != "" {
+		file, err = os.OpenFile(p.seek, os.O_RDWR, 0)
+	} else {
+		file, err = os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -93,14 +100,21 @@ func (s *Store) Reserve(plan CachePlan) (*Reservation, error) {
 	p.written.Store(info.Size())
 	p.recovering = info.Size() > 0
 	s.pending[digest] = p
-	return &Reservation{writer: rangeFile{store: s, file: file, digest: digest, size: plan.Required, pending: p, plan: plan}}, nil
+	return &Reservation{writer: rangeFile{store: s, file: file, path: path, digest: digest, size: plan.Required, pending: p, plan: plan}}, nil
 }
+
+// Recovered reports whether this admission found saved bytes. Even an
+// apparent full length can contain holes, so it is not a joinable hit.
+func (r *Reservation) Recovered() bool { return r.writer.pending.recovering }
 
 func (r *Reservation) Release() {
 	w := &r.writer
 	_ = w.file.Close()
 	w.store.cacheMu.Lock()
 	defer w.store.cacheMu.Unlock()
+	if w.store.pending[w.digest] != w.pending {
+		return
+	}
 	delete(w.store.pending, w.digest)
 	if w.pending.written.Load() == 0 {
 		_ = os.Remove(w.file.Name())
@@ -130,15 +144,15 @@ func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill
 		if !committing {
 			s.cacheMu.Lock()
 		}
-		if p.seek != "" {
+		if p.seek != "" && p.recoverPrefix < 0 {
 			if os.Truncate(p.seek, w.prefix) == nil {
-				_ = os.Rename(p.seek, file.Name())
+				_ = os.Rename(p.seek, w.path)
 			}
 		}
 		delete(s.pending, digest)
 		s.cacheMu.Unlock()
 	}()
-	recovered := p.recovering
+	recovered := r.Recovered()
 	if admitted != nil && !recovered {
 		close(admitted)
 	}
@@ -150,10 +164,10 @@ func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill
 	if w.prefix == w.size && p.recoverPrefix >= 0 && !w.matches() {
 		// A plausible sparse EOF did not prove completeness. Keep at
 		// most the prefix recorded before the first seek, still private.
+		recovered = p.recoverPrefix > 0
 		if err := w.reset(p.recoverPrefix); err != nil {
 			return Object{}, err
 		}
-		recovered = p.recoverPrefix > 0
 	}
 	for {
 		if w.prefix < w.size {
@@ -187,7 +201,7 @@ func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill
 		s.cacheMu.Lock()
 		committing = true
 		_ = file.Close()
-		path := file.Name()
+		path := w.path
 		if p.seek != "" {
 			path, p.seek = p.seek, ""
 		}
@@ -202,7 +216,7 @@ func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill
 	s.cacheMu.Lock()
 	committing = true
 	if p.seek != "" {
-		if err := os.Rename(p.seek, file.Name()); err != nil {
+		if err := os.Rename(p.seek, w.path); err != nil {
 			return Object{}, err
 		}
 		p.seek = ""
@@ -210,12 +224,12 @@ func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill
 	if err := w.checkSpaceLocked(); err != nil {
 		return Object{}, err
 	}
-	obj, err := s.commit(file, w.size, digest, digest)
+	obj, err := s.commit(file, w.path, w.size, digest, digest)
 	if err != nil {
 		return Object{}, err
 	}
 	if w.plan.RequiredFiles[digest] != 0 {
-		return obj, os.Remove(file.Name())
+		return obj, os.Remove(w.path)
 	}
 	return obj, s.markPrefetch(digest)
 }
@@ -260,7 +274,16 @@ func (w *rangeFile) reset(prefix int64) error {
 	w.store.cacheMu.Lock()
 	err := w.file.Truncate(prefix)
 	if err == nil {
+		w.prefix = prefix
 		w.pending.written.Store(prefix)
+		if w.pending.seek != "" {
+			err = os.Rename(w.pending.seek, w.path)
+			if err == nil {
+				w.pending.seek, w.pending.recoverPrefix = "", -1
+			}
+		}
+	}
+	if err == nil {
 		err = w.checkSpaceLocked()
 	}
 	w.store.cacheMu.Unlock()
@@ -274,6 +297,7 @@ func (w *rangeFile) reset(prefix int64) error {
 type rangeFile struct {
 	store        *Store
 	file         *os.File
+	path         string // ordinary prefix name, even while the inode has a seek name
 	digest       string
 	size, prefix int64
 	hash         hash.Hash
@@ -307,7 +331,7 @@ func (w *rangeFile) WriteAt(p []byte, off int64) (int, error) {
 			// Persist the last known contiguous offset before making a
 			// hole. On power loss never reuse sparse EOF as a prefix.
 			path := w.store.seekPath(w.digest) + "-" + strconv.FormatInt(w.prefix, 10)
-			if err = os.Rename(w.file.Name(), path); err == nil {
+			if err = os.Rename(w.path, path); err == nil {
 				w.pending.seek = path
 				err = syncDirectory(filepath.Dir(path))
 			}

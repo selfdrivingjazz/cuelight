@@ -6,6 +6,7 @@ import path from "node:path";
 import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
 import { AppAssetDocument, type AssetEndpoint, assetEndpoint, assetPreferences, supportsAppAssets } from "./app-assets";
+import { AppWatchdog, type WatchdogTiming, watchdogTiming } from "./app-watchdog";
 import { blendInto, parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
 import { watchAppRenderer } from "./kiosk";
@@ -23,12 +24,15 @@ interface ManagedOutput {
   origin: string;
   appContext?: boolean;
   qr?: string;
+  /** Reported dead so the sidecar relaunches it; its picture stays until then. */
+  silent?: boolean;
 }
 
 interface PendingApp {
   view?: WebContentsView;
   overlay?: WebContentsView;
   assets?: AppAssetDocument;
+  reachable?: () => Promise<boolean>;
 }
 
 /** The desktop side a membership's renderer endpoint reports to. */
@@ -88,8 +92,15 @@ export class RendererServer {
   private sentScreenContext?: string;
   /** Set while a closed output's frame is held for a replacement (see handoverMs). */
   private handover?: NodeJS.Timeout;
+  private readonly watchdog: AppWatchdog;
+  private watchdogTick?: NodeJS.Timeout;
+  private reachable?: () => Promise<boolean>;
+  /** Where the app's last accepted report went, up to `/app`. */
+  private reportBase?: string;
 
-  constructor(private readonly delegate: OutputHost, private readonly webPartition: string, private readonly tunnel?: NetworkTunnel) {}
+  constructor(private readonly delegate: OutputHost, private readonly webPartition: string, private readonly tunnel?: NetworkTunnel, private readonly timing: WatchdogTiming = watchdogTiming) {
+    this.watchdog = new AppWatchdog(timing);
+  }
 
   async start(): Promise<string> {
     if (this.baseUrl) return this.baseUrl;
@@ -100,7 +111,53 @@ export class RendererServer {
     const address = this.server.address();
     if (!address || typeof address === "string") throw new Error("renderer server did not bind TCP");
     this.baseUrl = `http://127.0.0.1:${address.port}`;
+    this.watchdogTick = setInterval(() => void this.checkApp(), this.timing.tickMs);
     return this.baseUrl;
+  }
+
+  private async checkApp(): Promise<void> {
+    const output = this.output;
+    const reachable = this.reachable;
+    if (!output?.appContext || output.silent || this.pendingApp || this.viewKind !== "app" || !reachable) return;
+    if (await this.watchdog.silent(this.onAir, reachable) && this.output === output) output.silent = true;
+  }
+
+  /** Watches the reports an app document with control access sends, before it loads. */
+  private watchReports(view: WebContentsView, target: URL): (() => Promise<boolean>) | undefined {
+    const api = new URLSearchParams(target.hash.slice(1)).get("cuelight-api")?.replace(/\/+$/, "");
+    const control = api ? webURL(api) : undefined;
+    if (!control) return;
+    const contents = view.webContents;
+    const session = contents.session;
+    const page = target.origin + target.pathname;
+    // Each membership has its own partitions, hence its own session. Its live and
+    // staged views may share one, so the replacement listener serves both.
+    session.webRequest.onCompleted({ urls: ["*://*/*app/signals:*"] }, (details) => {
+      const current = [this.view, this.pendingApp?.view].some((candidate) => candidate && !candidate.webContents.isDestroyed() && candidate.webContents.id === details.webContentsId);
+      const url = webURL(details.url);
+      // An app reports to control directly, or through a relay on its own origin.
+      if (!current || !url || (url.origin !== control.origin && url.origin !== target.origin)) return;
+      const { method, statusCode: status } = details;
+      const ok = status >= 200 && status < 300;
+      if (method === "GET" && ok && url.pathname.endsWith("/app/signals:sequence")) return this.watchdog.sequenced();
+      if (method !== "POST" || !url.pathname.endsWith("/app/signals:exchange")) return;
+      if (ok) {
+        this.reportBase = url.origin + url.pathname.slice(0, -"/signals:exchange".length);
+        this.watchdog.reported();
+      // A missing endpoint sends an app to its legacy route; that is no refusal.
+      } else if (status >= 400 && status < 500 && status !== 404 && status !== 405) this.watchdog.rejected();
+    });
+    this.watchdog.watch(`${this.assignment} ${page}`);
+    // Any answer below 500 counts: the question is whether the network and both servers are there.
+    const answers = async (url: string, method: string, headers?: Record<string, string>) => {
+      const response = await session.fetch(url, { method, headers, cache: "no-store", credentials: "omit", signal: AbortSignal.timeout(5000) });
+      await response.body?.cancel();
+      return response.status < 500;
+    };
+    // Ask along the path reports take, which may be all the app can use to
+    // reach control. A made-up bearer makes a relay ask control to refuse it.
+    return () => Promise.all([answers(`${this.reportBase ?? `${api}/app`}/signals:sequence`, "GET", { Authorization: "Bearer reachability-probe" }), answers(page, "HEAD")])
+      .then((results) => results.every(Boolean), () => false);
   }
 
   hasOutput(): boolean { return Boolean(this.output) || this.handover !== undefined; }
@@ -205,6 +262,7 @@ export class RendererServer {
   }
 
   async close(): Promise<void> {
+    clearInterval(this.watchdogTick);
     this.cancelPendingApp();
     this.endHandover();
     this.output = undefined;
@@ -461,6 +519,7 @@ export class RendererServer {
       }
       prepareAppLaunch(target, this.screenContext(Boolean(output.qr)));
       if (endpoint) pending.assets = new AppAssetDocument(view.webContents, target, endpoint);
+      pending.reachable = this.watchReports(view, target);
       let failed = false;
       view.webContents.once("did-navigate", (_event, _url, status) => { failed = status >= 400; });
       await view.webContents.loadURL(target.href);
@@ -479,6 +538,7 @@ export class RendererServer {
     this.closeStage();
     this.output = output;
     this.assets = pending.assets;
+    this.reachable = pending.reachable;
     this.appSlot = slot;
     this.overlay = pending.overlay;
     this.sentScreenContext = undefined;
@@ -754,7 +814,7 @@ export class RendererServer {
     const windowID = match?.[1];
     if (windowID && request.method === "GET") {
       const contents = this.view?.webContents;
-      const active = this.output?.id === decodeURIComponent(windowID) && (this.stage ? this.stage.alive()
+      const active = this.output?.id === decodeURIComponent(windowID) && !this.output.silent && (this.stage ? this.stage.alive()
         : contents && !contents.isDestroyed() && !contents.isCrashed() && (!this.assets || this.assets.active()));
       return active ? this.json(response, 200, { alive: true }) : this.problem(response, 404, "renderer window not found");
     }

@@ -55,6 +55,10 @@ func (r *Reconciler) cacheFailure(err error) error {
 	return err
 }
 
+// Allow a signed stream fallback as for any capacity failure, but a missing
+// policy, unlike a full disk, has a definite retry trigger on the next sync.
+var errCachePolicyPending = fmt.Errorf("%w: waiting for cache policy", ErrInsufficientCapacity)
+
 func (r *Reconciler) prepareCache(ctx context.Context, pins map[string]bool, files map[string]int64, required int64) (localcas.CachePlan, error) {
 	if r.unknownPlayback {
 		// No trustworthy pin set: don't try to make room by unlinking.
@@ -73,7 +77,7 @@ func (r *Reconciler) prepareCache(ctx context.Context, pins map[string]bool, fil
 	}
 	if _, managed := r.deps.Controller.(cacheController); managed {
 		if p.MaxBytes <= 0 {
-			return plan, ErrInsufficientCapacity
+			return plan, errCachePolicyPending
 		}
 		plan.DiskHeadroom = localcas.WriteHeadroom
 	}

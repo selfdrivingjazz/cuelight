@@ -51,7 +51,7 @@ type CachePlan struct {
 
 type reservation struct {
 	size          int64
-	written       atomic.Int64 // distinct bytes, never a sparse file's logical EOF
+	written       atomic.Int64 // bytes charged; includes sparse EOF only until verification
 	seek          string       // protected by cacheMu
 	headroom      int64
 	recoverPrefix int64 // offset before the first hole in an abandoned seek
@@ -332,10 +332,13 @@ func (s *Store) inventoryLocked(plan CachePlan, purge bool, incoming *reservatio
 					prefix = 0
 				}
 				if info.Size() == plan.Required {
-					// It may already be complete. Rehash lazily in Resume;
-					// a hole must never count as a verified range.
-					incoming.recoverPrefix = prefix
-				} else if err := os.Truncate(path, prefix); err != nil {
+					// Preserve the seek boundary through declined joins,
+					// failed admissions and interrupted verification.
+					incoming.seek, incoming.recoverPrefix = path, prefix
+					add(path, digest, info, true, true)
+					continue
+				}
+				if err := os.Truncate(path, prefix); err != nil {
 					return nil, err
 				}
 				if err := os.Rename(path, s.prefetchPath(digest)); err != nil {
