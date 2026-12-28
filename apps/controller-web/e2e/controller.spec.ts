@@ -85,6 +85,9 @@ async function installControllerApi(page: Page, requireToken = false): Promise<A
     }
     if (path === "/health") return reply({ status: "ok", version: "browser-test" });
     if (path === "/nodes") return reply({ items: [node], page: pageInfo });
+    const cachePolicy = { enabled: true, maxBytes: 2 ** 33, minFreeBytes: 2 ** 31, backgroundBytesPerSec: 250_000 };
+    if (path === "/cache-policy") return reply(cachePolicy);
+    if (path === `/nodes/${node.id}/cache`) return reply({ nodeId: node.id, policy: cachePolicy, override: {}, clearPending: false });
     if (path === `/nodes/${node.id}`) return reply(node, 200, { ETag: '"node:4:4"' });
     if (path === `/nodes/${node.id}/status`) return reply({ eventEpoch: "44444444-4444-4444-4444-444444444444", sequence: 4, desiredGenerationSeen: 4, observedGeneration: 4, presentationKind: "web", conditions: [] });
     if (path === `/nodes/${node.id}/assignment` && request.method() === "PUT") {
@@ -200,6 +203,38 @@ test("operator authenticates and drills from the screen list into a screen's sec
   await expect(page).toHaveURL("/screens");
 });
 
+test("a screen can stop saving and clear its files without changing the fleet limit", async ({ page }) => {
+  await installControllerApi(page);
+  await page.route("**/operator/me", route => route.fulfill({ json: { id: "operator-one", scopes: ["node_read", "node_write"], capabilities: { node_read: true, node_write: true } } }));
+  const policy = { enabled: true, maxBytes: 2 ** 33, minFreeBytes: 2 ** 31, backgroundBytesPerSec: 250_000 };
+  const report = { usedBytes: 2 ** 20, reservedBytes: 0, freeBytes: 10 * 2 ** 30, budgetBytes: 2 ** 32,
+    bytesFetched: 2 ** 20, bytesServed: 2 ** 21, reclaimedBytes: 0, protectedBytes: 0, truncated: false,
+    files: [{ digest: videoAsset.artifact.digest, title: videoAsset.name, bytes: 2 ** 20, state: "ready" }] };
+  let override = {};
+  let clearPending = false;
+  await page.route(`**/nodes/${node.id}/cache{,/clear}`, async route => {
+    if (route.request().method() === "PUT") override = route.request().postDataJSON();
+    if (route.request().method() === "POST") clearPending = true;
+    return route.fulfill({ json: { policy: { ...policy, ...override }, supported: true, nodeId: node.id, override, clearPending, report, reportedAt: new Date().toISOString() } });
+  });
+  await page.goto(`/screens/${node.id}/system`);
+  await expect(page.getByRole("cell", { name: videoAsset.name })).toBeVisible();
+  await expect(page.getByText("4 GiB", { exact: true })).toBeVisible();
+  const settings = page.getByRole("region", { name: "Storage settings" });
+  await settings.getByRole("combobox").selectOption("off");
+  await settings.getByLabel(/Minimum free space/).fill("2.5");
+  await settings.getByLabel(/Background download limit/).fill("1");
+  await settings.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Not saving: Off")).toBeVisible();
+  expect(override).toEqual({ enabled: false, minFreeBytes: 2.5 * 2 ** 30, backgroundBytesPerSec: 125_000 });
+  await page.getByRole("button", { name: "Clear saved files" }).click();
+  await page.getByRole("group", { name: "Confirm clear" }).getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByText(/Clearing…|Clear waiting/)).toBeVisible();
+  await settings.getByRole("button", { name: "Use default" }).click();
+  await expect(settings.getByText("Fleet default")).toBeVisible();
+  expect(override).toEqual({});
+});
+
 test("Play now preserves the base and Back to TV clears only the displayed generation", async ({ page }) => {
   const capture = await installControllerApi(page);
   let generation = 4;
@@ -226,6 +261,57 @@ test("Play now preserves the base and Back to TV clears only the displayed gener
   await expect(page.getByText(/requested by Ana/)).toHaveCount(0);
   expect(requests).toEqual([{ mediaId: createdMedia.id, expectedGeneration: 4, expectedChoiceRevision: 12 }, { expectedGeneration: "5", expectedChoiceRevision: "13" }]);
   expect(capture.assignmentBodies).toEqual([]);
+});
+
+test("playback history follows a programme from its screen to every screen showing the media", async ({ page }) => {
+  await installControllerApi(page);
+  const programme = { id: 2, nodeId: node.id, screen: node.name, generation: 4, source: "app", title: "Night train", channel: "25 First Light", mediaId: videoMedia.id, startedAt: "2026-12-25T21:00:00Z", lastSeen: "2026-12-25T21:19:00Z", endedAt: "2026-12-25T21:19:00Z", outcome: "unknown", stopReason: "observation_gap" };
+  const direct = { ...programme, id: 1, source: "direct", title: "Afternoon", channel: undefined, requester: "Ana", outcome: "played", stopReason: "cleared" };
+  await page.route("**/api/v1/playback-history*", route => {
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get("mediaId") === videoMedia.id) return route.fulfill({ json: { items: [programme, { ...direct, screen: "Kitchen" }], page: pageInfo } });
+    if (q.get("nodeId") !== node.id) return route.fulfill({ status: 400 });
+    if (q.has("cursor")) return route.fulfill({ json: { items: [direct], page: pageInfo } });
+    if (q.has("from") && q.has("until")) return route.fulfill({ json: { items: [programme], page: pageInfo } });
+    return route.fulfill({ json: { items: [programme], page: { ...pageInfo, nextCursor: "older", hasMore: true } } });
+  });
+  await page.goto(`/screens/${node.id}/events`);
+  const history = page.getByRole("table", { name: "Playback history" });
+  await expect(history).toContainText("App programme · 25 First Light");
+  await expect(history).toContainText("Last seen");
+  await expect(history).toContainText("Reports stopped");
+  await page.getByRole("button", { name: "Next", exact: true }).click();
+  await expect(history).toContainText("Ana");
+  await expect(history).toContainText("Cleared");
+  await page.getByLabel("Date", { exact: true }).fill("2026-12-25");
+  await expect(page.getByRole("navigation", { name: "Pagination" })).toHaveCount(0);
+  await history.getByRole("link", { name: "Night train" }).click();
+  const locations = page.getByRole("table", { name: "Where this played" });
+  await expect(locations).toContainText(node.name);
+  await expect(locations).toContainText("Kitchen");
+  await expect(locations).toContainText("Direct");
+});
+
+test("dated history refreshes an open programme and shows the time without reports", async ({ page }) => {
+  await installControllerApi(page);
+  await page.clock.install();
+  let ended = false;
+  await page.route("**/api/v1/playback-history*", route => {
+    const dated = new URL(route.request().url()).searchParams.has("from");
+    const item = { id: 1, nodeId: node.id, screen: node.name, source: "app", title: "Afternoon reel", gapCount: 2, gapSeconds: 87,
+      startedAt: "2026-12-25T12:00:00Z", lastSeen: "2026-12-25T12:05:00Z", outcome: "playing",
+      ...(ended && { endedAt: "2026-12-25T12:05:01Z", outcome: "played", stopReason: "channel_changed" }) };
+    return route.fulfill({ json: { items: dated ? [item] : [], page: pageInfo } });
+  });
+  await page.goto(`/screens/${node.id}/events`);
+  await page.getByLabel("Date", { exact: true }).fill("2026-12-25");
+  const history = page.getByRole("table", { name: "Playback history" });
+  await expect(history).toContainText("Playing");
+  await expect(history).toContainText("87 s unobserved · 2 gaps");
+  ended = true;
+  await page.clock.fastForward(16_000);
+  await expect(history).toContainText("Channel changed");
+  await expect(history).not.toContainText("Playing");
 });
 
 test("screen remote tab mints a phone link with a scannable QR", async ({ page }) => {
@@ -481,6 +567,9 @@ test("bulk assignment refreshes after a tune and retries only unfinished screens
   await page.route(`**/api/v1/nodes/${second.id}/status`, route => route.fulfill({ json: {
     eventEpoch: second.id, sequence: 4, desiredGenerationSeen: 4, observedGeneration: 4, presentationKind: "web", conditions: [],
   } }));
+  await page.route(`**/api/v1/nodes/${second.id}/cache`, route => route.fulfill({ json: {
+    nodeId: second.id, policy: { enabled: true, maxBytes: 2 ** 33, minFreeBytes: 2 ** 31, backgroundBytesPerSec: 250_000 }, override: {}, clearPending: false,
+  } }));
   await page.route(`**/api/v1/nodes/${second.id}/assignment`, async route => {
     if (route.request().method() === "GET") return route.fulfill({ json: {}, headers: { ETag: '"generation:4"' } });
     attempts.push(route.request().postDataJSON().expectedChoiceRevision);
@@ -557,15 +646,17 @@ test("releases are a read-only audit", async ({ page }) => {
   await expect(page.getByRole("button", { name: /assign|publish/i })).toHaveCount(0);
 });
 
-test("an interrupted phone remote offers only tuning and Back to TV", async ({ page }) => {
+test("an interrupted phone remote keeps volume and trackpad alongside Back to TV", async ({ page }) => {
   const remote = await installFakeControls(page);
   remote.set({ revision: "active_interruption_12", choiceRevision: 25, override: true, controls: null });
   await page.goto("/remote/session#token=remote-token");
   const back = page.getByRole("button", { name: "Back to TV" });
   await expect(back).toBeVisible();
   await expect(page.getByRole("button", { name: "CH UP" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "VOL UP" })).toHaveCount(0);
-  await expect(page.getByRole("tab", { name: "Trackpad" })).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "Trackpad" })).toBeEnabled();
+  const volume = page.waitForRequest("**/api/v1/remote/sessions/session/events");
+  await page.getByRole("button", { name: "VOL UP" }).click();
+  expect((await volume).postDataJSON()).toMatchObject({ type: "key", key: "VolumeUp" });
   const posted = page.waitForRequest("**/api/v1/remote/sessions/session/events");
   await page.getByRole("button", { name: "6", exact: true }).click();
   await back.click();

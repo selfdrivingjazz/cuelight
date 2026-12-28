@@ -44,6 +44,7 @@ func (s Services) adapters() map[string]http.HandlerFunc {
 		"listProfiles": s.metadata("listProfiles"), "getProfile": projected(s.profile),
 		"getNodeCapabilities": projected(s.capabilities),
 		"listNodeEvents":      s.metadata("listNodeEvents"),
+		"listPlaybackHistory": projected(s.playbackHistory),
 		"createScreenshot":    projected(s.screenshot), "getScreenshot": projected(s.screenshot),
 		"listBrowserNodes":     s.metadata("listBrowserNodes"),
 		"getSoftwareOverview":  projected(s.overview),
@@ -74,6 +75,22 @@ func projected(read func(*http.Request) (any, error)) http.HandlerFunc {
 		}
 		_ = json.NewEncoder(w).Encode(value)
 	}
+}
+
+func (s Services) playbackHistory(r *http.Request) (any, error) {
+	q, err := page.Parse(r.URL.Query())
+	if err != nil {
+		return nil, invalid
+	}
+	p, _ := r.Context().Value(principalKey{}).(principal)
+	if !allowsNode(p, q.Filters["nodeId"]) {
+		return nil, usage.ErrForbidden
+	}
+	result, err := s.store.PlaybackHistory(r.Context(), q)
+	if errors.Is(err, store.ErrHistoryFilter) {
+		return nil, invalid
+	}
+	return result, err
 }
 
 func (s Services) metadata(operation string) http.HandlerFunc {

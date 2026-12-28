@@ -43,6 +43,7 @@ type AppAssetBridge struct {
 	BaseURL string `json:"baseUrl"`
 	Token   string `json:"token"`
 	Join    bool   `json:"join,omitempty"`
+	Managed bool   `json:"managed,omitempty"`
 }
 
 // WebBrowserLauncher is optional: only launchers that can present arbitrary

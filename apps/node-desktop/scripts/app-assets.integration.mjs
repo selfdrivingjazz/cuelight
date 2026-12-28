@@ -308,7 +308,7 @@ test("A changing playlist cannot supersede the pending guide at a slot boundary"
   t.diagnostic("Guide committed on the first attempt; no playlist frame remained");
 });
 
-async function fixture(t, { binary = player, single = false, tail, prepare, live = !single, cacheBytes, streaming = false } = {}) {
+async function fixture(t, { binary = player, single = false, tail, prepare, live = !single, cacheBytes, streaming = false, managed = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "cue-assets-"));
   const cleanup = new AsyncDisposableStack();
   t.after(() => cleanup.disposeAsync());
@@ -369,11 +369,12 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
     await post(`channels/${feature.id}/blocks`, { title: `${duration / 60} minutes`, startsAt: new Date(startsAt),
       endsAt: new Date(startsAt + duration * 1000), mediaId: long.id, seekPolicy: live ? "live" : "restart" });
   }
-  const files = prepare ? await prepare({ api, dir, post, base }) : [...clips, long];
+  const files = prepare ? await prepare({ api, dir, post, base, origin }) : [...clips, long];
   const { media } = await post(`${base}/cuelight-media`);
   let grant;
   if (!streaming) {
-    grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id, mediaIds: files.map(c => c.id) });
+    grant = await api("app-assets/grants", { appMediaId: media.id, appOrigin: origin, deploymentId: deployment.id,
+      ...(managed ? { readyFiles: true } : { mediaIds: files.map(c => c.id) }) });
     await stop();
     cableEnv.CABLE_APP_ASSETS = JSON.stringify([{ deploymentId: deployment.id, token: grant.token }]);
     startCable();
@@ -402,8 +403,77 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
   const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
     { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
-  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files, startControl, stopControl };
+  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files, startControl, stopControl, nodeId };
 }
+
+test("Managed rotation streams while surfing, caches once, and reopens locally", async t => {
+  const { browser, assign, media, origin, files, intact, api, nodeId, events, grant } = await fixture(t, {
+    single: true, managed: true, async prepare({ api, dir, post, base, origin }) {
+      const files = [];
+      for (const width of [320, 480]) {
+        const clip = await publish(api, dir, width, 6);
+        const channel = await post(`${base}/channels`, { number: 86 + files.length, name: `Reel ${width}` });
+        await request(`${origin}/api/channels/${channel.id}/lineup`, null, { mediaId: clip.id }, "POST", { "If-Match": `"v${channel.version}"` });
+        const ready = await until("playable rendition", async () => (await api(`media/${clip.id}`, undefined, "GET")).renditions?.[0], 30000);
+        files.push({ ...clip, digest: ready.digest, size: ready.size });
+      }
+      return files;
+    },
+  });
+  const open = async (generation, previous) => {
+    await assign({ mediaId: media.id }, "stream", generation);
+    return until("managed guide", async () => {
+      const page = browser.contexts().flatMap(c => c.pages()).find(p => p !== previous && p.url().startsWith(`${origin}/guide/`));
+      return page && await page.evaluate(() => window.cuelightAssets?.managed).catch(() => false) && page;
+    });
+  };
+  const playing = (page, width, local) => page.waitForFunction(({ width, local }) => {
+    const v = document.querySelector("video");
+    return v?.videoWidth === width && v.currentTime > 0.05 && !v.paused && v.currentSrc.startsWith("cuelight-asset:") === local;
+  }, { width, local }, { timeout: 32000 });
+  const page = await open(0);
+  await page.locator('[data-runtime-state="ready"]').waitFor();
+  const nominations = [];
+  page.on("request", req => {
+    if (req.url().endsWith("/assets") && req.method() === "POST" && req.postDataJSON().channelId) nominations.push(req.postDataJSON());
+  });
+  await page.keyboard.press("Enter");
+  await playing(page, 320, false);
+  await page.keyboard.press("PageUp");
+  await playing(page, 480, false);
+  assert.deepEqual(nominations, []);
+  await playing(page, 480, true);
+  await until("verified local reel", () => intact(files[1]));
+  assert.equal(intact(files[0]), false);
+  assert.equal(nominations[0]?.streaming?.[0], files[1].digest);
+  const cached = await until("first fetch", async () => (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched > 0)?.data);
+  assert.equal(cached.bytesFetched, files[1].size);
+  const local = await page.locator("video").elementHandle();
+  await local.evaluate(video => new Promise((resolve, reject) => {
+    let wraps = 0;
+    const timer = setTimeout(() => reject(new Error("Did not see two local wraps")), 16000);
+    const seek = () => {
+      if (video.currentTime < 1 && ++wraps === 2) {
+        clearTimeout(timer);
+        video.removeEventListener("seeked", seek);
+        resolve();
+      }
+    };
+    video.addEventListener("seeked", seek);
+  }));
+  assert.ok(await local.evaluate(v => v.isConnected && !v.paused));
+  const policy = await api(`nodes/${nodeId}/cache`, undefined, "GET");
+  assert.equal(policy.supported, true);
+  assert.ok(policy.policy.enabled);
+  const next = await open(1, page);
+  await playing(next, 480, true);
+  const totals = await until("local reads", async () => (await events()).find(e => e.type === "app_assets_cache" &&
+    e.data.bytesServed > cached.bytesServed)?.data);
+  assert.equal(totals.bytesFetched, files[1].size);
+  await api(`app-assets/grants/${grant.id}`, undefined, "DELETE");
+  await until("withdrawn handle", () => next.evaluate(async file => !await window.cuelightAssets.resolveAsset(file.id, file.digest), files[1]), 30000);
+  t.diagnostic(`One ${files[1].size} byte transfer, ${totals.bytesServed} bytes served, revocation effective`);
+});
 
 async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {
   const stack = await fixture(t, { single: true, async prepare({ api, dir, post, base }) {

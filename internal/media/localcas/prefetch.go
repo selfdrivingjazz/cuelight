@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -27,26 +28,32 @@ func (s *Store) prefetchPath(digest string) string {
 
 func (s *Store) markPrefetch(digest string) error {
 	path := s.prefetchPath(digest)
-	// commit uses link(2). Never truncate the temporary name in place.
-	if err := os.Remove(path); err != nil {
-		return err
-	}
-	marker, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	// commit uses link(2). Replace its temporary name atomically; never
+	// truncate the canonical object or leave a gap in marker ownership.
+	marker, err := os.CreateTemp(filepath.Dir(path), "marker-")
 	if err != nil {
 		return err
 	}
-	return marker.Close()
+	if err := marker.Close(); err != nil {
+		_ = os.Remove(marker.Name())
+		return err
+	}
+	if err := os.Rename(marker.Name(), path); err != nil {
+		_ = os.Remove(marker.Name())
+		return err
+	}
+	return nil
 }
 
 // reserve atomically admits and protects the growing prefix. Other media
 // (e.g. a simultaneous audio bed) can start without waiting for this download.
-func (s *Store) reserve(plan CachePlan) (*os.File, error) {
+func (s *Store) reserve(plan CachePlan, p *reservation) (*os.File, error) {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	digest := plan.Prefetch
-	if plan.Required <= 0 || ValidateDigest(digest) != nil || s.pending[digest] != 0 {
+	if plan.Required <= 0 || ValidateDigest(digest) != nil || s.pending[digest] != nil {
 		return nil, errors.New("invalid or duplicate prefetch")
 	}
 	if _, err := s.Stat(digest); err == nil {
@@ -54,17 +61,28 @@ func (s *Store) reserve(plan CachePlan) (*os.File, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err := s.prepareLocked(plan); err != nil {
+	if err := s.prepareLocked(plan, nil, false); err != nil {
 		return nil, err
 	}
 	file, err := os.OpenFile(s.prefetchPath(digest), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, err
 	}
-	if s.pending == nil {
-		s.pending = make(map[string]int64)
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
 	}
-	s.pending[digest] = plan.Required
+	if info.Size() > plan.Required {
+		file.Close()
+		_ = os.Remove(file.Name())
+		return nil, errors.New("prefetch partial exceeds declared size")
+	}
+	if s.pending == nil {
+		s.pending = make(map[string]*reservation)
+	}
+	p.written.Store(info.Size())
+	s.pending[digest] = p
 	return file, nil
 }
 
@@ -72,21 +90,21 @@ func (s *Store) reserve(plan CachePlan) (*os.File, error) {
 // ranges. Only a complete, verified object can acquire the canonical name.
 func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- struct{}, fill func(io.WriterAt, int64) error) (Object, error) {
 	digest, size := plan.Prefetch, plan.Required
-	file, err := s.reserve(plan)
+	p := &reservation{size: size}
+	file, err := s.reserve(plan, p)
 	if err != nil {
 		return Object{}, err
 	}
-	w := &rangeFile{store: s, file: file, digest: digest, size: size, hash: sha256.New()}
+	w := &rangeFile{store: s, file: file, digest: digest, size: size, hash: sha256.New(), pending: p, plan: plan}
 	committing := false
 	defer func() {
 		file.Close()
 		if !committing {
 			s.cacheMu.Lock()
 		}
-		if w.sparse {
-			// A cancelled seek can retain only the contiguous prefix.
-			if path := s.seekPath(digest); os.Truncate(path, w.prefix) == nil {
-				_ = os.Rename(path, file.Name())
+		if p.seek != "" {
+			if os.Truncate(p.seek, w.prefix) == nil {
+				_ = os.Rename(p.seek, file.Name())
 			}
 		}
 		delete(s.pending, digest)
@@ -97,18 +115,17 @@ func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- s
 	}
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
 	defer stop()
-	w.prefix, err = io.Copy(w.hash, io.LimitReader(file, size+1))
+	w.prefix, err = io.CopyN(w.hash, file, p.written.Load())
 	if err != nil {
 		return Object{}, err
-	}
-	if w.prefix > size {
-		_ = os.Remove(file.Name())
-		return Object{}, errors.New("prefetch partial exceeds declared size")
 	}
 	if w.prefix < size {
 		if err := fill(w, w.prefix); err != nil {
 			return Object{}, err
 		}
+	}
+	if p.written.Load() != size {
+		return Object{}, io.ErrUnexpectedEOF
 	}
 	// In-order transfers hash as they arrive. Only the out-of-order
 	// suffix needs a disk pass, after the gaps preceding it are filled.
@@ -122,16 +139,27 @@ func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- s
 	}
 	s.cacheMu.Lock()
 	committing = true
-	if w.sparse {
-		if err := os.Rename(s.seekPath(digest), file.Name()); err != nil {
+	if p.seek != "" {
+		if err := os.Rename(p.seek, file.Name()); err != nil {
 			return Object{}, err
 		}
-		w.sparse = false
+		p.seek = ""
 	}
-	obj, err := s.commit(file, size, hex.EncodeToString(w.hash.Sum(nil)), digest)
-	if err != nil {
+	if hex.EncodeToString(w.hash.Sum(nil)) != digest {
+		_ = file.Close()
 		_ = os.Remove(file.Name())
+		return Object{}, errors.New("cache digest mismatch")
+	}
+	if err := w.checkSpaceLocked(); err != nil {
 		return Object{}, err
+	}
+	obj, err := s.commit(file, size, digest, digest)
+	if err != nil {
+		// Preserve the verified prefix even on ENOSPC or a failed link.
+		return Object{}, err
+	}
+	if plan.RequiredFiles[digest] != 0 {
+		return obj, os.Remove(file.Name())
 	}
 	return obj, s.markPrefetch(digest)
 }
@@ -142,28 +170,48 @@ type rangeFile struct {
 	digest       string
 	size, prefix int64
 	hash         hash.Hash
-	sparse       bool
+	pending      *reservation
+	plan         CachePlan
+}
+
+func (w *rangeFile) checkSpaceLocked() error {
+	if w.plan.AvailableNow == nil {
+		return nil
+	}
+	remaining := w.store.remainingLocked()
+	free, err := w.plan.available()
+	if err != nil {
+		return err
+	}
+	if free < remaining {
+		return ErrCacheFull
+	}
+	return nil
 }
 
 func (w *rangeFile) WriteAt(p []byte, off int64) (int, error) {
 	if off < w.prefix || off > w.size-int64(len(p)) {
 		return 0, errors.New("invalid prefetch write range")
 	}
-	if off != w.prefix && !w.sparse {
-		// Change names durably *before* making a hole. A killed player
-		// (or a downgrade) must not mistake sparse length for usable data.
+	if w.plan.AvailableNow != nil || off != w.prefix && w.pending.seek == "" {
 		w.store.cacheMu.Lock()
-		err := os.Rename(w.file.Name(), w.store.seekPath(w.digest))
+		err := w.checkSpaceLocked()
+		if err == nil && off != w.prefix && w.pending.seek == "" {
+			// Persist the last known contiguous offset before making a
+			// hole. On power loss never reuse sparse EOF as a prefix.
+			path := w.store.seekPath(w.digest) + "-" + strconv.FormatInt(w.prefix, 10)
+			if err = os.Rename(w.file.Name(), path); err == nil {
+				w.pending.seek = path
+				err = syncDirectory(filepath.Dir(path))
+			}
+		}
 		w.store.cacheMu.Unlock()
 		if err != nil {
 			return 0, err
 		}
-		w.sparse = true
-		if err := syncDirectory(filepath.Dir(w.file.Name())); err != nil {
-			return 0, err
-		}
 	}
 	n, err := w.file.WriteAt(p, off)
+	w.pending.written.Add(int64(n))
 	if off == w.prefix {
 		w.hash.Write(p[:n])
 		w.prefix += int64(n)
@@ -222,13 +270,15 @@ func (s *Store) OpenPinned(digest string) (*os.File, func(), error) {
 func (s *Store) OpenPartialPinned(digest string) (*os.File, func(), error) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	if s.pending[digest] == 0 {
+	p := s.pending[digest]
+	if p == nil {
 		return nil, nil, os.ErrNotExist
 	}
-	f, err := os.Open(s.prefetchPath(digest))
-	if errors.Is(err, os.ErrNotExist) {
-		f, err = os.Open(s.seekPath(digest))
+	path := p.seek
+	if path == "" {
+		path = s.prefetchPath(digest)
 	}
+	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}

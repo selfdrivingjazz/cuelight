@@ -29,6 +29,7 @@ import { MediaDropzone } from "./components/MediaDropzone";
 import { NodeAssignmentComposer } from "./assignment";
 import { MediaThumbnail, previewKind, useMediaThumbnail } from "./media-thumbnail";
 import { mediaKindLabel } from "./components/MediaPicker";
+import { PlaybackHistory } from "./playback-history";
 
 export type Media = components["schemas"]["Media"];
 type MediaPage = components["schemas"]["MediaPage"];
@@ -608,6 +609,7 @@ function WebMediaDetail({ media, etag }: { media: Media; etag: string }) {
         </CardContent>
       </Card>
     </div>
+    {!libraryEditor && <PlaybackHistory key={media.id} mediaId={media.id} />}
   </PageFrame>;
 }
 
@@ -659,5 +661,6 @@ function FileMediaDetail({ media, artifact, playback, etag }: { media: Media; ar
         ]} />
       </aside>
     </div>
+    {!libraryEditor && <PlaybackHistory key={media.id} mediaId={media.id} />}
   </PageFrame>;
 }

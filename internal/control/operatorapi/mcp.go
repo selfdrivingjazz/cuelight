@@ -19,6 +19,7 @@ func MCPHandlers(deps Dependencies) map[string]http.HandlerFunc {
 	}
 	handlers := map[string]http.HandlerFunc{
 		"listNodes": h.listNodes, "getNode": h.getNode,
+		"getCachePolicy": h.getCachePolicy, "getNodeCache": h.getNodeCache,
 		"listAssets": h.listAssets, "getAsset": h.getAsset, "getActiveProfile": h.getActiveProfile,
 		"updateNode": h.updateNode, "updateScreenPreferences": h.updateScreenPreferences,
 		"listAssignments": h.listAssignments, "getNodeAssignment": h.getNodeAssignment, "putNodeAssignment": h.putNodeAssignment,

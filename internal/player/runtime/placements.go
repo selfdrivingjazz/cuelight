@@ -93,6 +93,9 @@ func (r *Reconciler) stopPlacements() {
 	r.placements = nil
 	feed.cancel()
 	<-feed.done
+	r.placementMu.Lock()
+	r.placementPending = nil
+	r.placementMu.Unlock()
 }
 
 func (r *Reconciler) runPlacements(ctx context.Context, source PlacementSource, target renderer.PlacementRenderer, assignmentID, releaseDigest string, composition release.CompositionPresentation) {
@@ -204,6 +207,9 @@ func (r *Reconciler) resolvePlacements(ctx context.Context, snapshot playerclien
 					}
 				}
 			}
+			r.placementMu.Lock()
+			r.placementPending = pins
+			r.placementMu.Unlock()
 			object, err := r.cachePlacementMedia(ctx, placement.Content.ArtifactDigest, pins)
 			if err != nil {
 				if ctx.Err() != nil {
@@ -238,7 +244,7 @@ func validatePlacement(placement playerclient.Placement, assignmentID string, co
 // cachePlacementMedia returns the committed cache object for digest,
 // downloading it through the authenticated artifact API when missing.
 func (r *Reconciler) cachePlacementMedia(ctx context.Context, digest string, pins map[string]bool) (localcas.Object, error) {
-	if object, err := r.deps.CAS.Stat(digest); err == nil && object.Digest == digest && object.Path != "" {
+	if object, err := r.cachedObject(ctx, digest); err == nil && object.Digest == digest && object.Path != "" {
 		return object, nil
 	}
 	metadata, err := r.deps.Controller.HeadArtifact(ctx, digest)
@@ -248,10 +254,11 @@ func (r *Reconciler) cachePlacementMedia(ctx context.Context, digest string, pin
 	if metadata.Size <= 0 {
 		return localcas.Object{}, ErrReleaseBinding
 	}
-	if err := r.prepareCache(ctx, pins, metadata.Size); err != nil {
+	plan, err := r.prepareCache(ctx, pins, map[string]int64{digest: metadata.Size}, metadata.Size)
+	if err != nil {
 		return localcas.Object{}, err
 	}
-	object, err := r.download(ctx, release.Artifact{Digest: digest, Size: metadata.Size}, metadata)
+	object, err := r.download(ctx, release.Artifact{Digest: digest, Size: metadata.Size}, metadata, plan)
 	if err != nil {
 		return localcas.Object{}, err
 	}

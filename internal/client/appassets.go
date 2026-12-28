@@ -10,7 +10,8 @@ type AppAssetScope struct {
 	AppMediaID   string   `json:"appMediaId"`
 	AppOrigin    string   `json:"appOrigin"`
 	DeploymentID string   `json:"deploymentId"`
-	MediaIDs     []string `json:"mediaIds"`
+	MediaIDs     []string `json:"mediaIds,omitempty"`
+	ReadyFiles   bool     `json:"readyFiles,omitempty"`
 }
 
 type AppAssetToken struct {

@@ -10,6 +10,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/assignment"
 	"github.com/selfdrivingjazz/cuelight/internal/control/auth"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
+	"github.com/selfdrivingjazz/cuelight/internal/control/page"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/store"
 )
@@ -26,6 +27,20 @@ func mountPlayback(api *http.ServeMux, repo *store.Store, d operatorapi.Dependen
 			}
 		}
 		data, err := repo.Imports(r.Context(), before)
+		playbackResponse(w, data, err)
+	})))
+	api.Handle("GET /playback-history", d.MiddlewareForScope(operatorapi.ScopeAssignmentRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q, err := page.Parse(r.URL.Query())
+		if err != nil {
+			playbackResponse(w, nil, store.ErrHistoryFilter)
+			return
+		}
+		history, err := repo.PlaybackHistory(r.Context(), q)
+		if err != nil {
+			playbackResponse(w, nil, err)
+			return
+		}
+		data, err := json.Marshal(history)
 		playbackResponse(w, data, err)
 	})))
 	api.Handle("GET /nodes/{nodeId}/now-playing", d.MiddlewareForScope(operatorapi.ScopeAssignmentRead, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -92,6 +107,8 @@ func playbackResponse(w http.ResponseWriter, data json.RawMessage, err error) {
 	if err != nil {
 		code, detail := 500, "Could not update playback."
 		switch {
+		case errors.Is(err, store.ErrHistoryFilter), errors.Is(err, page.ErrCursorInvalid):
+			code, detail = 400, "Check the screen or media ID, dates and page cursor."
 		case errors.Is(err, assignment.ErrInvalidAssignment):
 			code, detail = 400, "Check the screen, media and return time."
 		case errors.Is(err, assignment.ErrGenerationConflict):

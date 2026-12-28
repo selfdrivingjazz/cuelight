@@ -20,6 +20,9 @@ import (
 
 const (
 	MaxEnvelopeBytes = 64 << 10
+	MaxManagedBytes  = 1 << 20
+	MaxManagedAssets = 4096
+	PageAssets       = 256
 	MaxAssets        = 128
 	MaxAssetBytes    = 512 << 20
 	MaxPrefetchBytes = 1 << 30
@@ -28,11 +31,12 @@ const (
 )
 
 type Asset struct {
-	ID       string `json:"id"`
-	SHA256   string `json:"sha256"`
-	Bytes    int64  `json:"bytes"`
-	MIME     string `json:"mime"`
-	Priority int    `json:"priority"`
+	ID        string `json:"id"`
+	SHA256    string `json:"sha256"`
+	Bytes     int64  `json:"bytes"`
+	MIME      string `json:"mime"`
+	Priority  int    `json:"priority"`
+	Streaming bool   `json:"streaming,omitempty"`
 }
 
 type Manifest struct {
@@ -109,7 +113,7 @@ func AllowedMIME(mime string) bool {
 }
 
 func (m Manifest) validate() error {
-	if m.V != 1 || !uuid.MatchString(m.Node) || !uuid.MatchString(m.CredentialEpoch) || m.Generation <= 0 || m.Revision <= 0 || release.ValidateDigest(m.ReleaseDigest) != nil {
+	if (m.V != 1 && m.V != 2) || !uuid.MatchString(m.Node) || !uuid.MatchString(m.CredentialEpoch) || m.Generation <= 0 || m.Revision <= 0 || release.ValidateDigest(m.ReleaseDigest) != nil {
 		return errors.New("invalid app asset binding")
 	}
 	if origin, err := Origin(m.AppOrigin); err != nil || origin != m.AppOrigin {
@@ -118,14 +122,20 @@ func (m Manifest) validate() error {
 	if m.IssuedAt.IsZero() || !m.IssuedAt.Before(m.ExpiresAt) || m.ExpiresAt.Sub(m.IssuedAt) > MaxLifetime {
 		return errors.New("invalid app asset lifetime")
 	}
-	if m.Assets == nil || len(m.Assets) > MaxAssets {
+	count, perFile := MaxAssets, int64(MaxAssetBytes)
+	if m.V == 2 {
+		// V2 is authority, not admission. The player retains the stable
+		// subset fitting both its effective policy and actual disk.
+		count, perFile = MaxManagedAssets, 1<<50
+	}
+	if m.Assets == nil || len(m.Assets) > count {
 		return errors.New("invalid app asset list")
 	}
 	ids := make(map[string]bool, len(m.Assets))
 	objects := make(map[string]Asset, len(m.Assets))
 	var total int64
 	for _, a := range m.Assets {
-		if !uuid.MatchString(a.ID) || ids[a.ID] || a.Priority < 0 || a.Priority >= MaxAssets || !AllowedMIME(a.MIME) || a.Bytes <= 0 || a.Bytes > MaxAssetBytes || release.ValidateDigest(a.SHA256) != nil {
+		if !uuid.MatchString(a.ID) || ids[a.ID] || a.Priority < 0 || a.Priority >= count || (a.Streaming && m.V != 2) || !AllowedMIME(a.MIME) || a.Bytes <= 0 || a.Bytes > perFile || release.ValidateDigest(a.SHA256) != nil {
 			return errors.New("invalid or duplicate app asset")
 		}
 		ids[a.ID] = true
@@ -137,7 +147,7 @@ func (m Manifest) validate() error {
 		}
 		objects[a.SHA256] = a
 		total += a.Bytes
-		if total > MaxPrefetchBytes {
+		if m.V == 1 && total > MaxPrefetchBytes {
 			return errors.New("app asset byte budget exceeded")
 		}
 	}
@@ -154,6 +164,9 @@ func (m Manifest) message() ([]byte, error) {
 	body, err := json.Marshal(m)
 	if err != nil {
 		return nil, err
+	}
+	if m.V == 2 {
+		return append([]byte("cuelight/app-assets.v2\x00"), body...), nil
 	}
 	return append([]byte(signatureDomain), body...), nil
 }
@@ -191,14 +204,14 @@ func Verify(e Envelope, expectedKeyID string, publicKey ed25519.PublicKey, now t
 }
 
 func Decode(r io.Reader) (Envelope, error) {
-	limit := &io.LimitedReader{R: r, N: MaxEnvelopeBytes + 1}
+	limit := &io.LimitedReader{R: r, N: MaxManagedBytes + 1}
 	dec := json.NewDecoder(limit)
 	dec.DisallowUnknownFields()
 	var e Envelope
 	if err := dec.Decode(&e); err != nil {
 		return Envelope{}, err
 	}
-	if dec.Decode(new(any)) != io.EOF || limit.N == 0 {
+	if dec.Decode(new(any)) != io.EOF || limit.N == 0 || (e.Manifest.V != 2 && MaxManagedBytes+1-limit.N > MaxEnvelopeBytes) {
 		return Envelope{}, errors.New("trailing data or oversized app asset envelope")
 	}
 	return e, nil

@@ -216,6 +216,16 @@ func (s *Store) expireOverrides(ctx context.Context, node string) error {
 	return failures
 }
 
+func (s *Store) expirePlayback(ctx context.Context) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE playback_intervals i SET ended_at=last_seen,outcome='unknown',stop_reason='observation_gap'
+ WHERE ended_at IS NULL AND last_seen<statement_timestamp()-interval '1 second' * CASE
+ WHEN NOT app_program THEN $1::float8
+ WHEN EXISTS (SELECT FROM nodes n WHERE n.id=i.node_id AND n.desired_generation=i.generation
+              AND n.event_epoch=i.app_epoch AND n.credential_state='active') THEN $2::float8
+ ELSE $3::float8 END`, playbackFreshness.Seconds(), programContinuity.Seconds(), programFreshness.Seconds())
+	return err
+}
+
 func (s *Store) RunOverrides(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -223,7 +233,7 @@ func (s *Store) RunOverrides(ctx context.Context) {
 		if err := s.expireOverrides(ctx, ""); err != nil && ctx.Err() == nil {
 			slog.Error("return expired overrides", "error", err)
 		}
-		if _, err := s.db.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=last_seen,outcome='unknown',stop_reason='observation_gap' WHERE ended_at IS NULL AND last_seen<statement_timestamp()-$1*interval '1 second'`, playbackFreshness.Seconds()); err != nil && ctx.Err() == nil {
+		if err := s.expirePlayback(ctx); err != nil && ctx.Err() == nil {
 			slog.Error("close stale playback intervals", "error", err)
 		}
 		select {

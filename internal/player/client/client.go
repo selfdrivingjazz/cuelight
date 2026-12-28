@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/selfdrivingjazz/cuelight/internal/appassets"
 	"github.com/selfdrivingjazz/cuelight/internal/control/preview"
 	"github.com/selfdrivingjazz/cuelight/internal/release"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -40,6 +42,7 @@ type Config struct {
 }
 
 type Client struct {
+	lastAssets     atomic.Pointer[appassets.Envelope]
 	baseURL        string
 	httpClient     *http.Client
 	requestTimeout time.Duration
@@ -330,7 +333,7 @@ func (c *Client) CreateAppToken(ctx context.Context, mediaID string) (AppToken, 
 	if err != nil {
 		return AppToken{}, err
 	}
-	response, cancel, err := c.do(ctx, http.MethodPost, path, nil, body, http.Header{"Content-Type": {"application/json"}}, "", 0)
+	response, cancel, err := c.do(ctx, http.MethodPost, path, nil, body, http.Header{"Content-Type": {"application/json"}, "X-Cuelight-Managed-Cache": {"2"}}, "", 0)
 	if err != nil {
 		return AppToken{}, err
 	}

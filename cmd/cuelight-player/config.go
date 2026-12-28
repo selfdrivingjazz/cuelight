@@ -215,6 +215,9 @@ func playerFeatures(configured []string) []string {
 	if !slices.Contains(features, release.FeatureGallery) {
 		features = append(features, release.FeatureGallery)
 	}
+	if !slices.Contains(features, "managed-cache-v2") {
+		features = append(features, "managed-cache-v2")
+	}
 	return features
 }
 

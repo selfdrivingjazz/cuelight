@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
@@ -21,6 +22,7 @@ type AssetScope struct {
 	AppOrigin    string   `json:"appOrigin"`
 	DeploymentID string   `json:"deploymentId"`
 	MediaIDs     []string `json:"mediaIds"`
+	ReadyFiles   bool     `json:"readyFiles,omitempty"`
 }
 
 type AssetGrant struct {
@@ -29,11 +31,13 @@ type AssetGrant struct {
 }
 
 type Nomination struct {
+	Managed      bool   `json:"-"`
 	DeploymentID string `json:"deploymentId"`
 	Assets       []struct {
-		ID       string `json:"id"`
-		Priority *int   `json:"priority"`
-		SHA256   string `json:"sha256,omitempty"`
+		ID        string `json:"id"`
+		Priority  *int   `json:"priority"`
+		Streaming bool   `json:"streaming,omitempty"`
+		SHA256    string `json:"sha256,omitempty"`
 	} `json:"assets"`
 }
 
@@ -55,9 +59,9 @@ type AssetHandler struct {
 	Native     Identity
 }
 
-func decodeAssets(w http.ResponseWriter, r *http.Request, dst any) bool {
+func decodeAssets(w http.ResponseWriter, r *http.Request, dst any, limit int64) bool {
 	w.Header().Set("Cache-Control", "no-store")
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, appassets.MaxEnvelopeBytes))
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
 	err := dec.Decode(dst)
 	if err == nil {
@@ -68,7 +72,7 @@ func decodeAssets(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		writeProblem(w, http.StatusRequestEntityTooLarge, errors.New("request exceeds 64 KiB"))
+		writeProblem(w, http.StatusRequestEntityTooLarge, tooLarge)
 	} else {
 		writeError(w, ErrInvalid)
 	}
@@ -77,10 +81,10 @@ func decodeAssets(w http.ResponseWriter, r *http.Request, dst any) bool {
 
 func (h AssetHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var scope AssetScope
-	if !decodeAssets(w, r, &scope) {
+	if !decodeAssets(w, r, &scope, appassets.MaxEnvelopeBytes) {
 		return
 	}
-	if !assetID.MatchString(scope.AppMediaID) || !assetID.MatchString(scope.DeploymentID) || len(scope.MediaIDs) == 0 || len(scope.MediaIDs) > 1024 {
+	if !assetID.MatchString(scope.AppMediaID) || !assetID.MatchString(scope.DeploymentID) || (scope.ReadyFiles && scope.MediaIDs != nil) || (!scope.ReadyFiles && len(scope.MediaIDs) == 0) || len(scope.MediaIDs) > 1024 {
 		writeError(w, ErrInvalid)
 		return
 	}
@@ -141,18 +145,22 @@ func (h AssetHandler) Nominate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, ErrUnauthorized)
 		return
 	}
-	var input Nomination
-	if !decodeAssets(w, r, &input) {
+	input := Nomination{Managed: r.Header.Get("X-Cuelight-Managed-Cache") == "2"}
+	limit, count := int64(appassets.MaxEnvelopeBytes), appassets.MaxAssets
+	if input.Managed {
+		limit, count = appassets.MaxManagedBytes, appassets.MaxManagedAssets
+	}
+	if !decodeAssets(w, r, &input, limit) {
 		return
 	}
-	if !assetID.MatchString(input.DeploymentID) || input.Assets == nil || len(input.Assets) > appassets.MaxAssets {
+	if !assetID.MatchString(input.DeploymentID) || input.Assets == nil || len(input.Assets) > count {
 		writeError(w, ErrInvalid)
 		return
 	}
 	seen := make(map[string]bool, len(input.Assets))
 	for _, a := range input.Assets {
-		if !assetID.MatchString(a.ID) || seen[a.ID] || a.Priority == nil || *a.Priority < 0 || *a.Priority >= appassets.MaxAssets ||
-			(a.SHA256 != "" && release.ValidateDigest(a.SHA256) != nil) {
+		if !assetID.MatchString(a.ID) || seen[a.ID] || a.Priority == nil || *a.Priority < 0 || *a.Priority >= count ||
+			(a.Streaming && !input.Managed) || (a.SHA256 != "" && release.ValidateDigest(a.SHA256) != nil) {
 			writeError(w, ErrInvalid)
 			return
 		}
@@ -180,11 +188,41 @@ func (h AssetHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if e == nil {
+	if e == nil || (e.Manifest.V == 2 && r.Header.Get("X-Cuelight-Managed-Cache") != "2") {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	// Recheck the live grant on *every* page and conditional poll. Pages
+	// share a single signature, verified only after atomic reassembly.
+	tag := `"` + e.Signature + `"`
+	w.Header().Set("ETag", tag)
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	if e.Manifest.V == 1 {
+		writeJSON(w, http.StatusOK, e)
+		return
+	}
+	first := 0
+	if offset := r.Header.Get("X-Cuelight-Offset"); offset != "" {
+		if r.Header.Get("If-Match") != tag {
+			w.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
+		first, err = strconv.Atoi(offset)
+		if err != nil || first <= 0 || first%appassets.PageAssets != 0 || first >= len(e.Manifest.Assets) {
+			writeError(w, ErrInvalid)
+			return
+		}
+	}
+	page := *e
+	last := min(first+appassets.PageAssets, len(e.Manifest.Assets))
+	page.Manifest.Assets = e.Manifest.Assets[first:last]
+	if last < len(e.Manifest.Assets) {
+		w.Header().Set("X-Cuelight-Next", strconv.Itoa(last))
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 // Authorize is the native-only fallback when the signed release and live

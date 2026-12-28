@@ -19,6 +19,7 @@ var _ media.MediaRepository = (*Store)(nil)
 const (
 	authoredMediaCreate = "media.create"
 	authoredMediaUpdate = "media.update"
+	playableMediaSQL    = `(m.kind = 'web' OR (r.state = 'ready' AND (r.media_type LIKE 'audio/%' OR r.media_type LIKE 'video/%' OR r.media_type LIKE 'image/%')))`
 )
 
 func (s *Store) CreateMedia(ctx context.Context, mutation media.Mutation, value media.Media) (media.Media, error) {
@@ -343,7 +344,7 @@ func (s *Store) ListMedia(ctx context.Context, request page.PageRequest, filter 
 		clauses = append(clauses, "(LOWER(m.title) LIKE $"+strconv.Itoa(len(args))+" OR LOWER(COALESCE(m.artist,'')) LIKE $"+strconv.Itoa(len(args))+" OR LOWER(COALESCE(m.url,'')) LIKE $"+strconv.Itoa(len(args))+" OR LOWER(m.id::text) LIKE $"+strconv.Itoa(len(args))+")")
 	}
 	if filter.Playable != nil && *filter.Playable {
-		clauses = append(clauses, "(m.kind = 'web' OR (r.state = 'ready' AND (r.media_type LIKE 'audio/%' OR r.media_type LIKE 'video/%' OR r.media_type LIKE 'image/%')))")
+		clauses = append(clauses, playableMediaSQL)
 	}
 	if filter.Kind != "" {
 		args = append(args, filter.Kind)

@@ -2,50 +2,74 @@ package localcas
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 )
 
 var ErrCacheFull = errors.New("cache budget exhausted")
+var ErrSpaceUnknown = errors.New("free disk space unavailable")
 
-// CachePlan describes a single player's next batch of downloads. Required is
-// the size of misses only. Pinned includes hits needed by the batch as well
-// as any files the renderer may still open. Control's authoritative CAS must
-// never be pruned as a cache.
+// CachePlan is only for the player, never control's authoritative CAS.
+// Required is the final size of misses, before crediting saved prefixes.
+// RequiredFiles also pins a mandatory batch during sequential downloads.
 type CachePlan struct {
-	Pinned       map[string]bool
-	MaxBytes     int64
-	Required     int64
-	Available    int64
-	PartialGrace time.Duration
-	Now          time.Time
+	Pinned        map[string]bool
+	RequiredFiles map[string]int64
+	MaxBytes      int64
+	Required      int64
+	Available     int64
+	AvailableNow  func() (int64, error)
+	MinFreeBytes  int64
+	PartialGrace  time.Duration
+	Now           time.Time
 
-	// Prefetch names one speculative miss. Priorities are lower-is-better;
-	// absent speculative objects are stale. Count saved prefixes only once.
+	// Prefetch names the growing file. Managed rotations may replace stale
+	// ordinary files too. Lower priorities win, independent of read order.
 	Prefetch      string
 	PrefetchLimit int64
 	Priorities    map[string]int
-	// Concurrent prefetchers sample usable free space inside admission.
-	AvailableNow func() (int64, error)
+	Managed       bool
 }
 
-type victim struct {
-	digest   string
-	size     int64
-	when     time.Time
-	priority int
-	partial  bool
+type reservation struct {
+	size    int64
+	written atomic.Int64 // distinct bytes, never a sparse file's logical EOF
+	seek    string       // protected by cacheMu
+}
+
+type CacheFile struct {
+	Digest          string
+	Bytes           int64
+	Partial, Pinned bool
+}
+
+type CacheStats struct {
+	Used, Reserved, Reclaimed, Protected int64
+	Files                                []CacheFile
+}
+
+type cacheItem struct {
+	CacheFile
 	spec     bool
+	path     string
+	priority int
+	when     time.Time
 }
 
-// PrepareCache runs before required player writes. Prune speculative
-// objects (including resumable partials) before ordinary unpinned objects.
-// A prefetch can never evict ordinary objects or higher/equal priority data.
+// PrepareCache admits a single batch. Don't destroy useful files for an
+// impossible request. Maintenance, in contrast, trims as far as pins allow.
 func (s *Store) PrepareCache(plan CachePlan) error {
 	if !s.writes.TryLock() {
 		return errors.New("cannot prune cache during a write")
@@ -53,11 +77,42 @@ func (s *Store) PrepareCache(plan CachePlan) error {
 	defer s.writes.Unlock()
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
-	return s.prepareLocked(plan)
+	return s.prepareLocked(plan, nil, false)
 }
 
-func (s *Store) prepareLocked(plan CachePlan) error {
-	if plan.MaxBytes <= 0 || plan.Required < 0 || plan.Available < 0 || plan.PartialGrace < 0 {
+// MaintainCache reports actual bytes after pruning or clearing. Never count
+// an unlink as free disk: another process may have the inode open.
+func (s *Store) MaintainCache(plan CachePlan, purge bool) (CacheStats, error) {
+	s.writes.Lock()
+	defer s.writes.Unlock()
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	var stats CacheStats
+	err := s.prepareLocked(plan, &stats, purge)
+	return stats, err
+}
+
+func (s *Store) remainingLocked() int64 {
+	var remaining int64
+	for _, p := range s.pending {
+		remaining += p.size - p.written.Load()
+	}
+	return remaining
+}
+
+func (plan CachePlan) available() (int64, error) {
+	free := plan.Available
+	if plan.AvailableNow != nil {
+		var err error
+		if free, err = plan.AvailableNow(); err != nil || free < 0 {
+			return 0, ErrSpaceUnknown
+		}
+	}
+	return free - plan.MinFreeBytes, nil
+}
+
+func (s *Store) prepareLocked(plan CachePlan, stats *CacheStats, purge bool) error {
+	if plan.MaxBytes <= 0 || plan.Required < 0 || plan.Available < 0 || plan.MinFreeBytes < 0 || plan.PartialGrace < 0 {
 		return errors.New("invalid cache plan")
 	}
 	for digest := range plan.Pinned {
@@ -65,51 +120,235 @@ func (s *Store) prepareLocked(plan CachePlan) error {
 			return err
 		}
 	}
-	priority, prefetch := plan.Priorities[plan.Prefetch]
-	if plan.Prefetch != "" && (!prefetch || ValidateDigest(plan.Prefetch) != nil || plan.Required > plan.PrefetchLimit) {
+	priority, ranked := plan.Priorities[plan.Prefetch]
+	speculative := plan.Prefetch != "" && plan.RequiredFiles[plan.Prefetch] == 0
+	if speculative && (!ranked || ValidateDigest(plan.Prefetch) != nil || plan.Required > plan.PrefetchLimit) || plan.Required > plan.MaxBytes {
 		return ErrCacheFull
 	}
-	if plan.Required > plan.MaxBytes {
-		return fmt.Errorf("%w: need %d bytes, limit %d", ErrCacheFull, plan.Required, plan.MaxBytes)
+	// Sample reservations first. Progress between here and statfs can
+	// under-admit, but can never make us count the same free byte twice.
+	reserved := s.remainingLocked()
+	free, spaceErr := plan.available()
+	if spaceErr != nil && stats == nil {
+		return spaceErr
 	}
-	if plan.AvailableNow != nil {
-		free, err := plan.AvailableNow()
-		if err != nil {
-			return err
-		}
-		plan.Available = free
-	}
-	staged := make(map[string]fs.FileInfo)
-	used, reclaimed, err := s.scanPartials(plan.PartialGrace, plan.Now, staged, s.RemovePartial)
+	items, err := s.inventoryLocked(plan, purge)
 	if err != nil {
 		return err
 	}
-	var victims []victim
-	var evictable, speculative int64
-	account := func(digest string, info fs.FileInfo, spec, partial bool) {
-		used += info.Size()
-		if spec {
-			speculative += info.Size()
-		}
-		if plan.Pinned[digest] || s.readers[digest] > 0 || digest == plan.Prefetch {
-			return
-		}
-		rank := -1 // ordinary files are last
-		if spec {
-			var active bool
-			if rank, active = plan.Priorities[digest]; !active {
-				rank = 1 << 30
+	var used, spec, evictable int64
+	var victims []*cacheItem
+	for i := range items {
+		item := &items[i]
+		digest := item.Digest
+		size := item.Bytes
+		if p := s.pending[digest]; p != nil {
+			size = p.size
+		} else if item.Partial && digest != "" {
+			if digest == plan.Prefetch || plan.Prefetch == "" && plan.RequiredFiles[digest] > 0 {
+				plan.Required -= min(plan.Required, size)
 			}
 		}
-		if prefetch && rank <= priority {
-			return
+		used += size
+		if item.spec {
+			spec += size
+		}
+		if item.Pinned || digest != "" && (digest == plan.Prefetch || plan.RequiredFiles[digest] > 0) {
+			continue
+		}
+		if digest == "" && stats == nil || speculative && !item.spec && !plan.Managed {
+			continue
+		}
+		item.priority = -1
+		if item.spec || plan.Managed {
+			var active bool
+			if item.priority, active = plan.Priorities[digest]; !active {
+				item.priority = 1 << 30
+			}
+		}
+		if speculative && item.priority <= priority {
+			continue
+		}
+		evictable += size
+		victims = append(victims, item)
+	}
+	need := used - (plan.MaxBytes - plan.Required)
+	if speculative {
+		need = max(need, spec-(plan.PrefetchLimit-plan.Required))
+	}
+	if spaceErr == nil && (plan.Required > 0 || reserved > 0 || stats != nil) {
+		need = max(need, plan.Required+reserved-free)
+	}
+	if stats == nil && need > evictable {
+		return fmt.Errorf("%w: must reclaim %d bytes, only %d unpinned", ErrCacheFull, need, evictable)
+	}
+	if !purge && need > 0 {
+		slices.SortFunc(victims, func(a, b *cacheItem) int {
+			return cmp.Or(cmp.Compare(b.priority, a.priority), a.when.Compare(b.when), cmp.Compare(a.Digest, b.Digest))
+		})
+	}
+	var dirs map[string]bool
+	if purge {
+		dirs = make(map[string]bool)
+	}
+	for _, v := range victims {
+		if !purge && need <= 0 {
+			break
+		}
+		// Keep the marker until the canonical name is gone. A crash in
+		// between leaves only an empty orphan, never unclassified data.
+		if err := os.Remove(v.path); err != nil {
+			return err
+		}
+		if purge {
+			dirs[filepath.Dir(v.path)] = true
+		}
+		if v.spec && !v.Partial {
+			if err := os.Remove(s.prefetchPath(v.Digest)); err != nil {
+				return err
+			}
+		}
+		delete(s.usedAt, v.Digest)
+		need -= v.Bytes
+		if stats != nil {
+			stats.Reclaimed += v.Bytes
+		}
+		v.path = ""
+	}
+	if purge {
+		dirs[filepath.Join(s.root, ".tmp")] = true
+		for dir := range dirs {
+			if err := syncDirectory(dir); err != nil {
+				return err
+			}
+		}
+	}
+	if stats != nil {
+		stats.Files = make([]CacheFile, 0, len(items))
+		for _, item := range items {
+			if item.path == "" {
+				continue
+			}
+			stats.Used += item.Bytes
+			if item.Pinned {
+				stats.Protected += item.Bytes
+			}
+			if p := s.pending[item.Digest]; p != nil {
+				stats.Reserved += p.size - item.Bytes
+			}
+			if item.Digest != "" {
+				stats.Files = append(stats.Files, item.CacheFile)
+			}
+		}
+		if purge {
+			return nil
+		}
+		if need > 0 {
+			return ErrCacheFull
+		}
+	}
+	if plan.AvailableNow != nil {
+		reserved = s.remainingLocked()
+		free, err = plan.available()
+		if err != nil {
+			return err
+		}
+		if free < reserved+plan.Required && (stats != nil || plan.Prefetch != "" || plan.Required > 0) {
+			return ErrCacheFull
+		}
+	}
+	return nil
+}
+
+// inventoryLocked recovers interrupted commits and sparse transfers before
+// accounting. Never infer an extent from a hole or count a hard link twice.
+func (s *Store) inventoryLocked(plan CachePlan, purge bool) ([]cacheItem, error) {
+	var items []cacheItem
+	add := func(path, digest string, info fs.FileInfo, partial, spec bool) {
+		p := s.pending[digest]
+		pinned := p != nil || s.readers[digest] > 0 || !partial && plan.Pinned[digest]
+		size := info.Size()
+		if p != nil {
+			size = p.written.Load()
 		}
 		when := s.usedAt[digest]
 		if when.IsZero() {
 			when = info.ModTime()
 		}
-		evictable += info.Size()
-		victims = append(victims, victim{digest, info.Size(), when, rank, partial, spec})
+		items = append(items, cacheItem{CacheFile: CacheFile{digest, size, partial, pinned}, spec: spec, path: path, when: when})
+	}
+	root := filepath.Join(s.root, ".tmp")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil, err
+	}
+	staged := make(map[string]fs.FileInfo)
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			return nil, errors.New("invalid temporary cache entry")
+		}
+		path := filepath.Join(root, entry.Name())
+		info, err := entry.Info()
+		if err != nil {
+			return nil, err
+		}
+		if suffix, ok := strings.CutPrefix(entry.Name(), seekPrefix); ok {
+			digest, raw, _ := strings.Cut(suffix, "-")
+			if ValidateDigest(digest) == nil {
+				if p := s.pending[digest]; p != nil && p.seek == path {
+					add(path, digest, info, true, true)
+					continue
+				}
+				prefix, _ := strconv.ParseInt(raw, 10, 64)
+				// A cut after the last gap was filled but before the name
+				// changed must not force another download. A hash match is
+				// the only way to trust the EOF of an abandoned seek.
+				if !purge && info.Size() > prefix && info.Size() <= plan.MaxBytes {
+					file, err := os.Open(path)
+					if err != nil {
+						return nil, err
+					}
+					h := sha256.New()
+					_, err = io.Copy(h, file)
+					_ = file.Close()
+					if err != nil {
+						return nil, err
+					}
+					if hex.EncodeToString(h.Sum(nil)) == digest {
+						prefix = info.Size()
+					}
+				}
+				if prefix <= 0 || prefix > info.Size() || staged[digest] != nil {
+					if err := os.Remove(path); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if err := os.Truncate(path, prefix); err != nil {
+					return nil, err
+				}
+				if err := os.Rename(path, s.prefetchPath(digest)); err != nil {
+					return nil, err
+				}
+				info, err = os.Stat(s.prefetchPath(digest))
+				if err != nil {
+					return nil, err
+				}
+				staged[digest] = info
+				continue
+			}
+		}
+		if digest, ok := strings.CutPrefix(entry.Name(), prefetchPrefix); ok && ValidateDigest(digest) == nil {
+			staged[digest] = info
+			continue
+		}
+		if !purge && plan.Now.Sub(info.ModTime()) >= plan.PartialGrace {
+			if err := os.Remove(path); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		add(path, "", info, true, false)
 	}
 	err = filepath.WalkDir(filepath.Join(s.root, "sha256"), func(path string, entry fs.DirEntry, err error) error {
 		if err != nil || entry.IsDir() {
@@ -129,12 +368,18 @@ func (s *Store) prepareLocked(plan CachePlan) error {
 			delete(staged, digest)
 			if prefix.Size() != 0 {
 				if os.SameFile(info, prefix) {
-					// Recovered between commit and marker replacement.
-					if err := s.markPrefetch(digest); err != nil {
+					// A full filesystem may not even have a free inode for
+					// a marker. Unlink the duplicate name so the canonical
+					// file can still be cleared or evicted.
+					if err := s.markPrefetch(digest); errors.Is(err, syscall.ENOSPC) {
+						if err := os.Remove(s.prefetchPath(digest)); err != nil {
+							return err
+						}
+						spec = false
+					} else if err != nil {
 						return err
 					}
 				} else {
-					// A required Put superseded an interrupted prefetch.
 					if err := os.Remove(s.prefetchPath(digest)); err != nil {
 						return err
 					}
@@ -142,68 +387,23 @@ func (s *Store) prepareLocked(plan CachePlan) error {
 				}
 			}
 		}
-		account(digest, info, spec, false)
+		add(path, digest, info, false, spec)
 		return nil
 	})
 	if err != nil {
-		return err
-	}
-	// A growing writer can advance between statfs and the directory scan.
-	// Charge its reservation, never infer physical usage from a sparse EOF.
-	for digest, reserved := range s.pending {
-		delete(staged, digest)
-		used += reserved
-		speculative += reserved
-		plan.Available -= reserved
+		return nil, err
 	}
 	for digest, info := range staged {
-		if s.readers[digest] > 0 {
-			account(digest, info, true, true)
+		path := s.prefetchPath(digest)
+		// Resumable files can survive a long outage. Stale prefixes are
+		// still first in line for eviction under pressure.
+		if s.pending[digest] == nil && s.readers[digest] == 0 && info.Size() == 0 {
+			if err := os.Remove(path); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		// A required miss for this digest supersedes the speculative
-		// prefix. Do not charge the next batch for both copies.
-		if plan.Now.Sub(info.ModTime()) >= plan.PartialGrace || info.Size() == 0 || (!prefetch && plan.Pinned[digest] && plan.Required > 0) {
-			if err := os.Remove(s.prefetchPath(digest)); err != nil {
-				return err
-			}
-			reclaimed += info.Size()
-			continue
-		}
-		if digest == plan.Prefetch {
-			plan.Required -= min(info.Size(), plan.Required)
-		}
-		account(digest, info, true, true)
+		add(path, digest, info, true, true)
 	}
-	need := max(used-(plan.MaxBytes-plan.Required), max(0, plan.Required-plan.Available)-reclaimed)
-	if prefetch {
-		need = max(need, speculative-(plan.PrefetchLimit-plan.Required))
-	}
-	if need <= 0 {
-		return nil
-	}
-	if need > evictable {
-		return fmt.Errorf("%w: must reclaim %d bytes, only %d unpinned", ErrCacheFull, need, evictable)
-	}
-	slices.SortFunc(victims, func(a, b victim) int {
-		return cmp.Or(cmp.Compare(b.priority, a.priority), a.when.Compare(b.when), cmp.Compare(a.digest, b.digest))
-	})
-	for _, v := range victims {
-		if v.spec {
-			if err := os.Remove(s.prefetchPath(v.digest)); err != nil {
-				return err
-			}
-		}
-		if !v.partial {
-			if err := s.RemoveOrphan(v.digest); err != nil {
-				return err
-			}
-		}
-		delete(s.usedAt, v.digest)
-		need -= v.size
-		if need <= 0 {
-			break
-		}
-	}
-	return nil
+	return items, nil
 }

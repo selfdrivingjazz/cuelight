@@ -22,6 +22,7 @@ func runAppAssets(ctx context.Context, args []string, options globalOptions, str
 		flags.StringVar(&scope.AppOrigin, "app-origin", "", "app origin, e.g. https://app.example")
 		flags.StringVar(&scope.DeploymentID, "deployment-id", "", "app deployment UUID")
 		flags.StringVar(&ids, "media-ids", "", "comma-separated file media IDs")
+		flags.BoolVar(&scope.ReadyFiles, "ready-files", false, "include current and future ready file media readable by this app")
 	case "list", "revoke":
 	default:
 		return usageError(streams.stderr, usage)
@@ -29,7 +30,7 @@ func runAppAssets(ctx context.Context, args []string, options globalOptions, str
 	if code := parseCommand(flags, args[1:], streams); code != exitOK {
 		return code
 	}
-	if args[0] == "revoke" && flags.NArg() != 1 || args[0] != "revoke" && flags.NArg() != 0 || args[0] == "grant" && (scope.AppMediaID == "" || scope.AppOrigin == "" || scope.DeploymentID == "" || ids == "") {
+	if args[0] == "revoke" && flags.NArg() != 1 || args[0] != "revoke" && flags.NArg() != 0 || args[0] == "grant" && (scope.AppMediaID == "" || scope.AppOrigin == "" || scope.DeploymentID == "" || (ids != "") == scope.ReadyFiles) {
 		writeCommandUsage(streams.stderr, "app-assets")
 		return exitUsage
 	}
@@ -39,9 +40,11 @@ func runAppAssets(ctx context.Context, args []string, options globalOptions, str
 	}
 	switch args[0] {
 	case "grant":
-		scope.MediaIDs = strings.Split(ids, ",")
-		for i, id := range scope.MediaIDs {
-			scope.MediaIDs[i] = strings.TrimSpace(id)
+		if ids != "" {
+			scope.MediaIDs = strings.Split(ids, ",")
+			for i, id := range scope.MediaIDs {
+				scope.MediaIDs[i] = strings.TrimSpace(id)
+			}
 		}
 		token, err := api.CreateAppAssetGrant(ctx, scope)
 		if err != nil {
@@ -72,7 +75,11 @@ func runAppAssets(ctx context.Context, args []string, options globalOptions, str
 		default:
 			fmt.Fprintln(streams.stdout, "GRANT\tAPP MEDIA\tORIGIN\tDEPLOYMENT\tFILES")
 			for _, item := range items {
-				fmt.Fprintf(streams.stdout, "%s\t%s\t%s\t%s\t%s\n", item.ID, item.AppMediaID, item.AppOrigin, item.DeploymentID, strings.Join(item.MediaIDs, ","))
+				files := strings.Join(item.MediaIDs, ",")
+				if item.ReadyFiles {
+					files = "All ready files"
+				}
+				fmt.Fprintf(streams.stdout, "%s\t%s\t%s\t%s\t%s\n", item.ID, item.AppMediaID, item.AppOrigin, item.DeploymentID, files)
 			}
 		}
 	case "revoke":

@@ -307,8 +307,21 @@ require `media_read,media_write`; playback also requires `node_read,assignment_w
   placements.
 - A non-looping video reports `ended` when it finishes. This ends its playback
   record, not its interruption; the selected return policy still applies.
-- **Library → Uploads** lists completed uploads and imports. Control keeps
-  import metadata and observed direct playback history indefinitely.
+- **Library → Uploads** lists completed uploads and imports. **Screens →
+  Events** shows what played on that screen. Open a media item to see where
+  it played. Control keeps both histories indefinitely.
+- Playback history includes direct plays and programmes reported by apps.
+  It starts with a playing report, not a booking or an assignment. Repeated
+  reports of the same programme stay together. After 25 seconds without
+  an app report, history shows the last observation instead of “Playing”.
+  Matching reports up to ten minutes apart stay in one entry with the
+  missing time marked. Longer gaps and app restarts end the entry at its
+  last observation. A failed start has no start time.
+- Operators with `assignment_read` can use `GET /api/v1/playback-history`;
+  organizers with that scope can use MCP `list_playback_history`. Supply
+  `nodeId`, `mediaId` or both. Use `from` (inclusive) and `until` (exclusive)
+  with timezone offsets to find plays overlapping a date range. Pass
+  `page.nextCursor` as `cursor` for older results.
 - To convert an existing direct assignment without changing what is on
   screen, an operator with `security_admin` can POST `baseMediaId`,
   `expectedGeneration` and `expectedChoiceRevision` to
@@ -589,15 +602,18 @@ example app built on this contract.
 
 ### Cache files for an app
 
-A desktop screen normally streams media inside a web app. To authorize local
-playback, a `security_admin` grants the app's backend access to a fixed list of
-ready file media. This is separate from enabling **app access**. Use the
-published web item's ID and origin, the deployment ID and file **media** IDs,
-not asset IDs. For example, with the operator CLI configured:
+Enabling **app access** alone does not authorize local playback. A
+`security_admin` grants the backend of one published web item permission
+to nominate ready library files. Use `--ready-files` for a trusted app
+whose programming changes: this covers future uploads too. Only native
+players that support managed caches receive this bridge. Others stream.
+For a narrower grant, replace `--ready-files` with `--media-ids "$VIDEO,$AUDIO"`
+using file **media** IDs, not asset IDs. Fixed grants also support desktop
+0.7.0, which does not enforce fleet storage settings.
 
 ```sh
 cuelight --json app-assets grant --app-media-id "$APP" --app-origin "$ORIGIN" \
-  --deployment-id "$DEPLOYMENT" --media-ids "$VIDEO,$AUDIO"
+  --deployment-id "$DEPLOYMENT" --ready-files
 cuelight app-assets list
 cuelight app-assets revoke "$GRANT_ID"
 ```
@@ -630,9 +646,14 @@ opted-in desktop app are sandboxed with opaque origins. Host interactive
 frames on a separate origin, or check that they work without same-origin
 storage, imports or parent access before opting in.
 
-The player can prefetch up to 128 files, each at most 512 MiB, using at most
-1 GiB or a quarter of its cache budget, whichever is smaller. Downloads are
-optional and yield to assigned content. Only passive media is cached, not
+For a managed grant (`window.cuelightAssets?.managed`), the backend
+sends `X-Cuelight-Managed-Cache: 2` with nominations. Keep a stable priority
+order for up to 4096 files. Mark a file `streaming: true` while a separate
+stream is open to prevent duplicate transfers. On the next open,
+`joinAsset(mediaId, sha256)` can play a growing file. Fall back to streaming
+if the file doesn't fit. A fixed grant instead allows up to 128 files,
+each at most 512 MiB, using at most 1 GiB or a quarter of the cache budget.
+Downloads are optional and yield to assigned content. Only passive media is cached, not
 web pages or scripts. For offline startup use a direct **Cache then play**
 file assignment instead.
 
@@ -789,11 +810,26 @@ iframe grant. Skylight still requires working WebGL on the actual TV/player.
 
 ## Media delivery and caching
 
+Set fleet defaults under **Settings → Saved files on screens**, or override
+them on a screen's **System → Saved files** card. Automatic saving starts on
+with an 8 GiB limit, 2 GiB minimum free and 2 Mbit/s for background transfers
+(0 means unlimited). Playback takes priority. A screen without enough room
+streams the overflow. To free space, turn saving off before **Clear saved files**;
+otherwise the next programme can fill the cache again. Clears wait for an
+offline screen to reconnect and keep files still needed for playback or rollback.
+
+Use `GET` or `PUT /api/v1/cache-policy` for fleet defaults, or
+`GET` or `PUT /api/v1/nodes/{nodeId}/cache` for one screen. Supply `enabled`,
+`maxBytes`, `minFreeBytes` and `backgroundBytesPerSec` for the fleet; omitted
+screen fields inherit the fleet setting. `POST /api/v1/nodes/{nodeId}/cache/clear`
+queues a clear. Reads require `node_read`, writes `node_write`. Organizers can
+read the same information through MCP `get_cache_policy` and `get_node_cache`.
+
 - **Native players:** `stream` reads through a loopback proxy. A seek requests
   just the needed byte range; the server seeks directly into the file.
   `cache_then_play` verifies the signed release's files before playback and
-  reuses local copies by SHA-256. Set `CUELIGHT_PLAYER_CACHE_MAX_BYTES` to a
-  positive byte count per player (default **8 GiB**). Allow room for the
+  reuses local copies by SHA-256. An explicit `CUELIGHT_PLAYER_CACHE_MAX_BYTES`
+  remains a hard local ceiling (positive byte count). Allow room for the
   current and incoming schedule windows together. The player evicts the
   oldest unpinned files first, protecting playback, rollback, active
   placements and in-flight downloads. If the batch cannot fit, the player

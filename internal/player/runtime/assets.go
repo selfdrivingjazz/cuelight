@@ -1,12 +1,14 @@
 package runtime
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"errors"
 	"net/http"
 	"os"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -29,6 +31,7 @@ type assetJournal interface {
 }
 
 type assetBridge struct {
+	control                                cacheControl
 	live                                   atomic.Pointer[assetFeed]
 	hits, misses, served, fetched, fetches atomic.Int64
 	last                                   [5]int64
@@ -41,6 +44,8 @@ type assetFeed struct {
 	cancel                context.CancelFunc
 	done                  chan struct{}
 	source                assetSource
+	leases                prefetchController
+	managed               bool
 	journal               assetJournal
 	cache                 *localcas.Store
 	capacity              Capacity
@@ -52,6 +57,14 @@ type assetFeed struct {
 	pins                  map[string]bool
 
 	mu               sync.Mutex
+	paused           bool
+	playing          map[string]string
+	priorities       map[string]int
+	byID             map[string]appassets.Asset
+	byDigest         map[string]appassets.Asset
+	queue            []appassets.Asset
+	plannedBudget    int64
+	retained         map[string]bool
 	current          *appassets.Envelope
 	server, received time.Time
 	verified         map[string]os.FileInfo
@@ -85,6 +98,8 @@ func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignme
 		generation: assignment.DesiredGeneration, digest: c.ReleaseDigest, origin: origin, token: opaqueToken(),
 		pins: make(map[string]bool), verified: make(map[string]os.FileInfo), grants: make(map[string]assetGrant),
 	}
+	f.leases, _ = source.(prefetchController)
+	_, f.managed = source.(cacheController)
 	// Until probation commits, the old renderer may still need every one
 	// of its files, including future schedule items and active overlays.
 	pinCandidate(f.pins, r.lkg)
@@ -95,7 +110,7 @@ func (r *Reconciler) startAssets(ctx context.Context, assignment client.Assignme
 	}
 	r.assets.live.Store(f)
 	go f.run()
-	return &renderer.AppAssetBridge{BaseURL: r.config.AppAssetsURL, Token: f.token, Join: true}
+	return &renderer.AppAssetBridge{BaseURL: r.config.AppAssetsURL, Token: f.token, Join: true, Managed: true}
 }
 
 func (r *Reconciler) stopAssets() {
@@ -145,27 +160,65 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 		return false
 	}
 	f.current, f.server, f.received = e, server, now
+	f.indexLocked(m)
+	for kind, digest := range f.playing {
+		if _, ok := f.byDigest[digest]; !ok || m.V != 2 {
+			delete(f.playing, kind)
+		}
+	}
+	for _, a := range m.Assets {
+		if a.Streaming {
+			delete(f.playing, playbackKind(a))
+		}
+	}
 	for _, flight := range f.flights {
-		if !f.allowedContentLocked(flight.asset) {
+		if !f.allowedContentLocked(flight.asset) || !flight.urgent && f.byDigest[flight.asset.SHA256].Streaming {
 			flight.cancel()
+		} else {
+			flight.renewLocked()
 		}
 		flight.signalLocked()
 	}
 	for path, g := range f.grants {
-		if !f.allowedLocked(g.asset) {
+		if !f.allowedLocked(g.asset) || g.managed != (m.V == 2) {
 			delete(f.grants, path)
 		}
 	}
 	return true
 }
 
-func containsDigest(assets []appassets.Asset, digest string) bool {
-	for _, a := range assets {
-		if a.SHA256 == digest {
-			return true
+// Immutable for the life of a signed revision. Rank, not playback order,
+// controls retention. Aliases share one entry and one transfer.
+func (f *assetFeed) indexLocked(m appassets.Manifest) {
+	f.plannedBudget = 0
+	f.byID = make(map[string]appassets.Asset, len(m.Assets))
+	f.byDigest = make(map[string]appassets.Asset, len(m.Assets))
+	queue := slices.Clone(m.Assets)
+	slices.SortStableFunc(queue, func(a, b appassets.Asset) int {
+		if m.V == 2 && a.Priority == b.Priority {
+			return cmp.Compare(a.SHA256, b.SHA256)
 		}
+		return cmp.Compare(a.Priority, b.Priority)
+	})
+	f.priorities = make(map[string]int, len(queue))
+	f.queue = queue[:0]
+	for _, a := range queue {
+		f.byID[a.ID] = a
+		if alias, ok := f.byDigest[a.SHA256]; ok {
+			if a.Streaming {
+				alias.Streaming = true
+				f.byDigest[a.SHA256] = alias
+			}
+			continue
+		}
+		f.byDigest[a.SHA256] = a
+		rank := a.Priority
+		if m.V == 2 {
+			rank = len(f.queue)
+		}
+		f.priorities[a.SHA256] = rank
+		f.queue = append(f.queue, a)
 	}
-	return false
 }
 
 func (f *assetFeed) withdraw() {
@@ -176,10 +229,12 @@ func (f *assetFeed) withdraw() {
 
 func (f *assetFeed) withdrawLocked() {
 	f.current = nil
+	f.byID, f.byDigest, f.priorities, f.queue = nil, nil, nil, nil
 	for _, flight := range f.flights {
 		flight.cancel()
 	}
 	clear(f.grants)
+	clear(f.playing)
 	clear(f.verified)
 	_ = f.journal.WithdrawAppAssets()
 }
@@ -259,7 +314,7 @@ func (f *assetFeed) run() {
 			if done == nil || signature != e.Signature {
 				stop()
 				signature = e.Signature
-				ctx, cancelPrefetch := context.WithTimeout(f.ctx, e.Manifest.ExpiresAt.Sub(server))
+				ctx, cancelPrefetch := context.WithCancel(f.ctx)
 				cancel = cancelPrefetch
 				done = make(chan struct{})
 				go func() {

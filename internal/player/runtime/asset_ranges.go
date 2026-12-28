@@ -83,6 +83,9 @@ type flightWriter struct {
 }
 
 func (w *flightWriter) Write(p []byte) (int, error) {
+	if err := w.flight.pace(len(p)); err != nil {
+		return 0, err
+	}
 	n, err := w.file.WriteAt(p, w.offset)
 	if n > 0 {
 		w.flight.feed.mu.Lock()
@@ -108,6 +111,7 @@ func (flight *assetFlight) fill(dst io.WriterAt, prefix int64) error {
 	if meta.Size != flight.asset.Bytes || meta.ETag == "" {
 		return ErrReleaseBinding
 	}
+	flight.etag = meta.ETag
 	for flight.ctx.Err() == nil {
 		f.mu.Lock()
 		span := flight.gapLocked(flight.next)

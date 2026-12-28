@@ -23,7 +23,7 @@ type Store struct {
 	cacheMu sync.Mutex
 	readers map[string]int
 	usedAt  map[string]time.Time
-	pending map[string]int64 // reserved final sizes of growing prefetch files
+	pending map[string]*reservation
 }
 
 type Object struct {
@@ -94,7 +94,13 @@ func (s *Store) commit(temporary *os.File, size int64, digest, expectedDigest st
 	if err != nil {
 		return Object{}, err
 	}
-	if err := os.MkdirAll(filepath.Dir(final), 0o700); err != nil {
+	dir := filepath.Dir(final)
+	if err := os.Mkdir(dir, 0o700); err == nil {
+		// A new shard needs its parent's directory entry persisted too.
+		if err := syncDirectory(filepath.Dir(dir)); err != nil {
+			return Object{}, err
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
 		return Object{}, err
 	}
 	if err := os.Link(temporaryName, final); err != nil {
@@ -129,6 +135,16 @@ func (s *Store) Stat(digest string) (Object, error) {
 	return Object{Digest: digest, Size: info.Size(), Path: path}, nil
 }
 
+// FileInfo lets the player validate a remembered file identity without
+// opening the object on every manifest poll.
+func (s *Store) FileInfo(digest string) (fs.FileInfo, error) {
+	path, err := s.path(digest)
+	if err != nil {
+		return nil, err
+	}
+	return os.Lstat(path)
+}
+
 func (s *Store) Open(digest string) (*os.File, error) {
 	path, err := s.path(digest)
 	if err != nil {
@@ -159,12 +175,22 @@ func (s *Store) OpenRange(digest string, offset, length int64) (io.ReadCloser, e
 
 func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration, now time.Time) (ReconcileResult, error) {
 	result := ReconcileResult{}
-	_, _, err := s.scanPartials(partialGrace, now, nil, func(path string) error {
-		result.ExpiredPartials = append(result.ExpiredPartials, path)
-		return nil
-	})
+	root := filepath.Join(s.root, ".tmp")
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return result, err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return result, err
+		}
+		if now.Sub(info.ModTime()) >= partialGrace {
+			result.ExpiredPartials = append(result.ExpiredPartials, filepath.Join(root, entry.Name()))
+		}
 	}
 	seen := map[string]bool{}
 	shaRoot := filepath.Join(s.root, "sha256")
@@ -197,48 +223,6 @@ func (s *Store) Reconcile(referenced map[string]bool, partialGrace time.Duration
 		}
 	}
 	return result, nil
-}
-
-func (s *Store) scanPartials(grace time.Duration, now time.Time, staged map[string]fs.FileInfo, expired func(string) error) (keptBytes, expiredBytes int64, err error) {
-	root := filepath.Join(s.root, ".tmp")
-	entries, err := os.ReadDir(root)
-	if err != nil {
-		return 0, 0, err
-	}
-	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return 0, 0, err
-		}
-		if staged != nil {
-			if digest, ok := strings.CutPrefix(entry.Name(), seekPrefix); ok && ValidateDigest(digest) == nil {
-				// Holes are tracked in memory. Never resume an interrupted
-				// sparse file as a prefix or count its length as freed blocks.
-				if s.pending[digest] == 0 {
-					if err := expired(filepath.Join(root, entry.Name())); err != nil {
-						return 0, 0, err
-					}
-				}
-				continue
-			}
-			if digest, ok := strings.CutPrefix(entry.Name(), prefetchPrefix); ok && ValidateDigest(digest) == nil {
-				staged[digest] = info
-				continue
-			}
-		}
-		if now.Sub(info.ModTime()) < grace {
-			keptBytes += info.Size()
-			continue
-		}
-		if err := expired(filepath.Join(root, entry.Name())); err != nil {
-			return 0, 0, err
-		}
-		expiredBytes += info.Size()
-	}
-	return keptBytes, expiredBytes, nil
 }
 
 func (s *Store) RemovePartial(path string) error {

@@ -129,8 +129,15 @@ func TestAppAssetGrantCLI(t *testing.T) {
 		switch r.Method + " " + r.URL.Path {
 		case "POST /app-assets/grants":
 			var scope operator.AppAssetScope
-			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || scope.AppMediaID != "web" || scope.AppOrigin != "https://app.example" || scope.DeploymentID != "deployment" || strings.Join(scope.MediaIDs, ",") != "video,audio" {
+			if err := json.NewDecoder(r.Body).Decode(&scope); err != nil || scope.AppMediaID != "web" || scope.AppOrigin != "https://app.example" {
 				t.Error("wrong grant scope", scope, err)
+			}
+			if scope.DeploymentID == "managed" {
+				if !scope.ReadyFiles || len(scope.MediaIDs) != 0 {
+					t.Error("missing ready-file scope", scope)
+				}
+			} else if scope.DeploymentID != "deployment" || scope.ReadyFiles || strings.Join(scope.MediaIDs, ",") != "video,audio" {
+				t.Error("expected a fixed file list", scope)
 			}
 			w.WriteHeader(http.StatusCreated)
 			fmt.Fprint(w, `{"id":"grant","deploymentId":"deployment","token":"once-only"}`)
@@ -146,6 +153,13 @@ func TestAppAssetGrantCLI(t *testing.T) {
 	created := executeCLI(t, server, nil, "--json", "app-assets", "grant", "--app-media-id", "web", "--app-origin", "https://app.example", "--deployment-id", "deployment", "--media-ids", "video, audio")
 	if created.code != exitOK || !strings.Contains(created.stdout, "once-only") || strings.Contains(created.stderr, "once-only") {
 		t.Fatal("grant secret not returned once on stdout")
+	}
+	managed := []string{"app-assets", "grant", "--app-media-id", "web", "--app-origin", "https://app.example", "--deployment-id", "managed", "--ready-files"}
+	if result := executeCLI(t, server, nil, managed...); result.code != exitOK {
+		t.Fatal(result.stderr)
+	}
+	if result := executeCLI(t, server, nil, append(managed, "--media-ids", "video")...); result.code != exitUsage {
+		t.Fatal("allowed widening a fixed grant")
 	}
 	for _, mode := range []string{"human", "json", "jsonl"} {
 		list := executeCLI(t, server, nil, "--output", mode, "app-assets", "list")

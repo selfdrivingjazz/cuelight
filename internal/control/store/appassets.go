@@ -55,8 +55,8 @@ func (s AppAssets) CreateAssetGrant(ctx context.Context, actor string, scope app
 		if len(files) != len(scope.MediaIDs) {
 			return appaccess.ErrInvalid
 		}
-		err = tx.QueryRowContext(ctx, `INSERT INTO app_asset_grants(app_media_id,app_origin,app_url,deployment_id,media_ids,token_hash,created_by)
- VALUES($1,$2,$3,$4,$5::text[]::uuid[],$6,$7) ON CONFLICT(app_media_id) DO NOTHING RETURNING id::text`, scope.AppMediaID, origin, url, scope.DeploymentID, scope.MediaIDs, hash, actor).Scan(&id)
+		err = tx.QueryRowContext(ctx, `INSERT INTO app_asset_grants(app_media_id,app_origin,app_url,deployment_id,media_ids,token_hash,created_by,ready_files)
+ VALUES($1,$2,$3,$4,COALESCE($5::text[]::uuid[],'{}'),$6,$7,$8) ON CONFLICT(app_media_id) DO NOTHING RETURNING id::text`, scope.AppMediaID, origin, url, scope.DeploymentID, scope.MediaIDs, hash, actor, scope.ReadyFiles).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return appaccess.ErrAssetGrantExists
 		}
@@ -69,7 +69,7 @@ func (s AppAssets) CreateAssetGrant(ctx context.Context, actor string, scope app
 }
 
 func (s AppAssets) AssetGrants(ctx context.Context) ([]appaccess.AssetGrant, error) {
-	rows, err := s.q(ctx).QueryContext(ctx, `SELECT id::text,app_media_id::text,app_origin,deployment_id::text,array_to_json(media_ids) FROM app_asset_grants ORDER BY created_at,id`)
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT id::text,app_media_id::text,app_origin,deployment_id::text,array_to_json(media_ids),ready_files FROM app_asset_grants ORDER BY created_at,id`)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func (s AppAssets) AssetGrants(ctx context.Context) ([]appaccess.AssetGrant, err
 	for rows.Next() {
 		var g appaccess.AssetGrant
 		var ids []byte
-		if err := rows.Scan(&g.ID, &g.AppMediaID, &g.AppOrigin, &g.DeploymentID, &ids); err != nil {
+		if err := rows.Scan(&g.ID, &g.AppMediaID, &g.AppOrigin, &g.DeploymentID, &ids, &g.ReadyFiles); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(ids, &g.MediaIDs); err != nil {
@@ -120,9 +120,10 @@ func assetFiles(ctx context.Context, tx *sql.Tx, ids, digests []string, grant st
    SELECT d.rendition_digest FROM video_derivatives d
    WHERE d.source_digest=src.digest AND d.rendition_digest<>src.digest
  ) choice
- JOIN artifacts f ON f.digest=choice.digest AND f.state='ready' AND f.size_bytes<=$2
- WHERE ($3='' OR (f.digest=COALESCE(NULLIF(requested.sha,''),src.digest)
-   AND EXISTS(SELECT FROM app_asset_grants g WHERE g.id=nullif($3,'')::uuid AND m.id=ANY(g.media_ids))))
+ JOIN artifacts f ON f.digest=choice.digest AND f.state='ready'
+ WHERE (($3='' AND f.size_bytes<=$2) OR (f.digest=COALESCE(NULLIF(requested.sha,''),src.digest)
+   AND EXISTS(SELECT FROM app_asset_grants g WHERE g.id=nullif($3,'')::uuid
+     AND (g.ready_files OR (m.id=ANY(g.media_ids) AND f.size_bytes<=$2)))))
  AND (f.digest=src.digest OR f.media_type='video/mp4')
  AND NOT EXISTS(SELECT FROM screenshot_jobs j WHERE j.result_artifact_digest IN (src.digest,f.digest))
  AND NOT EXISTS(SELECT FROM media w WHERE w.thumbnail_source='node' AND w.thumbnail_digest IN (src.digest,f.digest))
@@ -151,7 +152,7 @@ const assetBinding = ` FROM app_tokens t
  JOIN assignments a ON a.id=t.assignment_id AND a.node_id=n.id AND a.desired_generation=n.desired_generation AND a.media_id=t.media_id
  JOIN releases r ON r.id=a.release_id AND ` + signedAppSQL + `
  JOIN media m ON m.id=a.media_id AND m.app_access AND m.url=r.payload#>>'{presentation,web,url}'
- JOIN app_asset_grants g ON g.app_media_id=m.id AND g.app_url=m.url `
+ JOIN app_asset_grants g ON g.app_media_id=m.id AND g.app_url=m.url AND (NOT g.ready_files OR t.managed_cache) `
 
 func (s AppAssets) signedApp(ctx context.Context, tx *sql.Tx, id, origin string) (bool, error) {
 	e, err := s.releaseEnvelope(ctx, tx, id)
@@ -171,13 +172,13 @@ func (s AppAssets) signedApp(ctx context.Context, tx *sql.Tx, id, origin string)
 
 // AssetLaunch authorizes the native bridge before the backend can publish
 // its first nomination. It grants no byte access by itself.
-func (s AppAssets) AssetLaunch(ctx context.Context, token []byte) (bool, error) {
-	var enabled bool
+func (s AppAssets) AssetLaunch(ctx context.Context, token []byte) (bool, bool, error) {
+	var enabled, managed bool
 	err := s.inTransaction(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var releaseID, origin string
-		err := tx.QueryRowContext(ctx, `SELECT a.release_id::text,g.app_origin`+assetBinding+`
+		err := tx.QueryRowContext(ctx, `SELECT a.release_id::text,g.app_origin,g.ready_files`+assetBinding+`
  WHERE t.token_hash=$1 AND t.expires_at>clock_timestamp()
- FOR SHARE OF n,g,t,m,r`, token).Scan(&releaseID, &origin)
+ FOR SHARE OF n,g,t,m,r`, token).Scan(&releaseID, &origin, &managed)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -187,7 +188,7 @@ func (s AppAssets) AssetLaunch(ctx context.Context, token []byte) (bool, error) 
 		enabled, err = s.signedApp(ctx, tx, releaseID, origin)
 		return err
 	})
-	return enabled, err
+	return enabled, enabled && managed, err
 }
 
 // Lock the assignment before allocating a revision. A delayed nomination can
@@ -199,7 +200,8 @@ func (s AppAssets) NominateAssets(ctx context.Context, backend, app []byte, inpu
 		m := appassets.Manifest{V: 1}
 		err := tx.QueryRowContext(ctx, `SELECT g.id::text,n.id::text,n.event_epoch::text,n.desired_generation,a.release_id::text,a.release_digest,g.app_origin,t.expires_at`+assetBinding+`
  WHERE g.token_hash=$1 AND t.token_hash=$2 AND g.deployment_id=$3 AND t.expires_at>clock_timestamp()
- FOR UPDATE OF n FOR SHARE OF g,t,m,r`, backend, app, input.DeploymentID).Scan(&grant, &m.Node, &m.CredentialEpoch, &m.Generation, &releaseID, &m.ReleaseDigest, &m.AppOrigin, &expires)
+ AND g.ready_files=$4
+ FOR UPDATE OF n FOR SHARE OF g,t,m,r`, backend, app, input.DeploymentID, input.Managed).Scan(&grant, &m.Node, &m.CredentialEpoch, &m.Generation, &releaseID, &m.ReleaseDigest, &m.AppOrigin, &expires)
 		if errors.Is(err, sql.ErrNoRows) {
 			return appaccess.ErrUnauthorized
 		}
@@ -210,6 +212,14 @@ func (s AppAssets) NominateAssets(ctx context.Context, backend, app []byte, inpu
 			return err
 		} else if !ok {
 			return appaccess.ErrForbidden
+		}
+		if input.Managed {
+			m.V = 2
+			if ok, err := s.CacheAllowed(ctx, m.Node, 2*time.Minute); err != nil {
+				return err
+			} else if !ok {
+				return appaccess.ErrForbidden
+			}
 		}
 		ids, digests := make([]string, len(input.Assets)), make([]string, len(input.Assets))
 		for i, a := range input.Assets {
@@ -223,10 +233,13 @@ func (s AppAssets) NominateAssets(ctx context.Context, backend, app []byte, inpu
 		for _, a := range input.Assets {
 			if file, ok := files[a.ID]; ok {
 				file.Priority = *a.Priority
+				file.Streaming = a.Streaming
 				m.Assets = append(m.Assets, file)
 			}
 		}
-		m.Assets = budgetAssets(m.Assets)
+		if !input.Managed {
+			m.Assets = budgetAssets(m.Assets)
+		}
 		// Recheck expiration after body upload and all lock waits. Browser
 		// credentials cannot nominate or consume these files.
 		err = tx.QueryRowContext(ctx, `SELECT nextval('app_asset_revision'),clock_timestamp() FROM node_credentials
@@ -309,6 +322,8 @@ func (s AppAssets) CurrentAssets(ctx context.Context, node, serial string) (*app
 		if ok, err := s.signedApp(ctx, tx, releaseID, origin); err != nil || !ok {
 			return err
 		}
+		// Turning off writes isn't revocation. Let already-authorized reads
+		// finish, even if the policy report is delayed by a network outage.
 		ids, digests := make([]string, len(m.Assets)), make([]string, len(m.Assets))
 		for i, file := range m.Assets {
 			ids[i], digests[i] = file.ID, file.SHA256
@@ -320,6 +335,7 @@ func (s AppAssets) CurrentAssets(ctx context.Context, node, serial string) (*app
 		for _, a := range m.Assets {
 			file := files[a.ID]
 			file.Priority = a.Priority
+			file.Streaming = a.Streaming
 			if file != a {
 				return nil
 			}

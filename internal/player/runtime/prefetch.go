@@ -1,45 +1,90 @@
 package runtime
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
-	"slices"
+	"syscall"
+	"time"
 
 	"github.com/selfdrivingjazz/cuelight/internal/appassets"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
 	"github.com/selfdrivingjazz/cuelight/internal/player/client"
+	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
 // Leave headroom for the journal, the desktop profile and required writes.
 const prefetchReserve = 64 << 20
 
-func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
-	assets := slices.Clone(m.Assets)
-	slices.SortStableFunc(assets, func(a, b appassets.Asset) int { return cmp.Compare(a.Priority, b.Priority) })
-	priorities := make(map[string]int, len(assets))
-	unique := assets[:0]
-	for _, a := range assets {
-		if _, seen := priorities[a.SHA256]; !seen {
-			priorities[a.SHA256] = a.Priority
-			unique = append(unique, a)
+func (f *assetFeed) policy() protocol.CachePolicy {
+	if p := f.bridge.control.policy.Load(); p != nil {
+		return *p
+	}
+	return protocol.CachePolicy{Enabled: !f.managed, MaxBytes: f.config.CacheMaxBytes, MinFreeBytes: prefetchReserve}
+}
+
+// Plan a stable fitting subset before the first request, including when
+// playback opens the last file first. A large miss doesn't block smaller
+// later files. Actual admission still checks current disk space and pins.
+func (f *assetFeed) retainLocked(a appassets.Asset, budget int64) bool {
+	if f.current.Manifest.V != 2 {
+		return true
+	}
+	if f.plannedBudget != budget {
+		f.plannedBudget = budget
+		f.retained = make(map[string]bool)
+		for _, file := range f.queue {
+			if file.Bytes <= budget {
+				f.retained[file.SHA256] = true
+				budget -= file.Bytes
+			}
 		}
 	}
-	for _, a := range unique {
+	return f.retained[a.SHA256]
+}
+
+func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
+	f.mu.Lock()
+	queue := f.queue
+	f.mu.Unlock()
+	for _, a := range queue {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		f.mu.Lock()
-		if !f.allowedLocked(a) {
+		if f.paused || !f.allowedLocked(a) || f.current.Manifest.Revision != m.Revision {
 			f.mu.Unlock()
 			return context.Canceled
 		}
 		flight := f.flights[a.SHA256]
+		if flight == nil && m.V == 2 {
+			p := f.policy()
+			known := f.verified[a.SHA256]
+			skip := !p.Enabled || f.byDigest[a.SHA256].Streaming || time.Now().Before(f.bridge.control.startAfter) || !f.retainLocked(a, p.MaxBytes)
+			if known != nil || skip {
+				// Handle eviction, corruption and an explicit clear. Verification
+				// of existing files must work during jitter and while saving is off.
+				f.mu.Unlock()
+				info, err := f.cache.FileInfo(a.SHA256)
+				if err != nil && skip {
+					continue
+				}
+				if err == nil && sameObject(known, info) {
+					continue
+				}
+				f.mu.Lock()
+				if f.paused || !f.allowedLocked(a) || f.current.Manifest.Revision != m.Revision {
+					f.mu.Unlock()
+					return context.Canceled
+				}
+				flight = f.flights[a.SHA256]
+			}
+		}
 		if flight == nil {
 			// The next poll resumes the speculative queue. Do not contend
 			// with a different in-flight picture or audio stream.
@@ -47,61 +92,85 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 				f.mu.Unlock()
 				return nil
 			}
-			flight = f.startFlightLocked(a, priorities)
+			flight = f.startFlightLocked(a, false)
 		}
 		f.mu.Unlock()
 		select {
 		case <-ctx.Done():
-			f.mu.Lock()
-			if flight.readers == 0 {
-				flight.cancel()
-			}
-			f.mu.Unlock()
+			// A renewed signature replaces the queue, not the underlying
+			// flight. accept cancels only digests which lost authority.
 			return ctx.Err()
 		case <-flight.done:
 			if accessDenied(flight.err) || errors.Is(flight.err, context.Canceled) {
 				return flight.err
+			}
+			if errors.Is(flight.err, errLeaseUnavailable) || errors.Is(flight.err, localcas.ErrSpaceUnknown) || errors.Is(flight.err, syscall.ENOSPC) {
+				return nil
 			}
 		}
 	}
 	return nil
 }
 
-func (f *assetFeed) download(ctx context.Context, flight *assetFlight, priorities map[string]int) error {
+func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 	a := flight.asset
 	if err := f.checkCached(ctx, a); !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	limit := min(int64(appassets.MaxPrefetchBytes), f.config.CacheMaxBytes/4)
-	if a.Bytes > limit {
-		return localcas.ErrCacheFull
-	}
 	f.mu.Lock()
-	if ctx.Err() != nil || !f.allowedContentLocked(a) {
+	p := f.policy()
+	if ctx.Err() != nil || f.paused || !f.allowedContentLocked(a) {
 		f.mu.Unlock()
 		return context.Canceled
 	}
-	pins := f.pins
-	if priorities == nil {
-		priorities = make(map[string]int, len(f.current.Manifest.Assets))
-		for _, other := range f.current.Manifest.Assets {
-			if rank, ok := priorities[other.SHA256]; !ok || other.Priority < rank {
-				priorities[other.SHA256] = other.Priority
-			}
-		}
-		// Playback outranks every speculative file, never normal playback
-		// objects, pins or other active transfers.
+	managed := f.current.Manifest.V == 2
+	limit := p.MaxBytes
+	if !managed {
+		limit = min(int64(appassets.MaxPrefetchBytes), limit/4)
+	}
+	if a.Bytes > limit || !f.retainLocked(a, limit) {
+		f.mu.Unlock()
+		return localcas.ErrCacheFull
+	}
+	if !p.Enabled || managed && !flight.urgent && (f.byDigest[a.SHA256].Streaming || time.Now().Before(f.bridge.control.startAfter)) {
+		f.mu.Unlock()
+		return os.ErrNotExist
+	}
+	pins, priorities := f.pinsLocked(), f.priorities
+	if !managed && flight.urgent {
+		priorities = maps.Clone(priorities)
 		priorities[a.SHA256] = -1
 	}
 	f.mu.Unlock()
 	plan := localcas.CachePlan{
-		MaxBytes: f.config.CacheMaxBytes, Required: a.Bytes,
-		AvailableNow: func() (int64, error) {
-			free, err := f.capacity.AvailableBytes(ctx)
-			return free - prefetchReserve, err
-		},
+		MaxBytes: p.MaxBytes, Required: a.Bytes, MinFreeBytes: p.MinFreeBytes, Managed: managed,
+		AvailableNow: func() (int64, error) { return f.capacity.AvailableBytes(ctx) },
 		PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
 		Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
+	}
+	// A denied lease should neither evict warm objects nor create and
+	// unlink an empty prefix at every poll.
+	if f.leases != nil {
+		free, err := plan.AvailableNow()
+		if err != nil || free < 0 {
+			return localcas.ErrSpaceUnknown
+		}
+		if free < p.MinFreeBytes {
+			return localcas.ErrCacheFull
+		}
+		f.mu.Lock()
+		flight.resumeLease = make(chan struct{}, 1)
+		f.mu.Unlock()
+		if !flight.acquire(ctx) {
+			return errLeaseUnavailable
+		}
+		leaseCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go flight.renewLease(leaseCtx, done)
+		defer func() {
+			cancel()
+			<-done
+		}()
 	}
 	obj, err := f.cache.ResumePut(ctx, plan, flight.admitted, flight.fill)
 	if err != nil {
@@ -115,21 +184,22 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight, prioritie
 		return ErrReleaseBinding
 	}
 	f.remember(ctx, a.SHA256, info)
+	f.bridge.control.lastError.Store(nil)
 	return nil
 }
 
 func (f *assetFeed) remember(ctx context.Context, digest string, info os.FileInfo) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if ctx.Err() != nil || !f.validLocked() || !containsDigest(f.current.Manifest.Assets, digest) {
+	if ctx.Err() != nil || !f.validLocked() || f.byDigest[digest].SHA256 == "" {
 		return
 	}
 	// File identity is not authority. Reuse verification across scope
 	// changes so returning to a large file does not rehash it before play.
 	// Lookup still requires a current signed entry and an unchanged file.
-	if len(f.verified) >= appassets.MaxAssets && f.verified[digest] == nil {
+	if len(f.verified) >= appassets.MaxManagedAssets && f.verified[digest] == nil {
 		for old := range f.verified {
-			if !containsDigest(f.current.Manifest.Assets, old) {
+			if f.byDigest[old].SHA256 == "" {
 				delete(f.verified, old)
 				break
 			}
@@ -181,9 +251,21 @@ func (f *assetFeed) checkCached(ctx context.Context, a appassets.Asset) error {
 	return nil
 }
 
+func (f *assetFeed) pinsLocked() map[string]bool {
+	if len(f.playing) == 0 {
+		return f.pins
+	}
+	pins := make(map[string]bool, len(f.pins)+len(f.playing))
+	maps.Copy(pins, f.pins)
+	for _, digest := range f.playing {
+		pins[digest] = true
+	}
+	return pins
+}
+
 func (f *assetFeed) discard(digest string, observed os.FileInfo) error {
 	f.mu.Lock()
-	pins := f.pins
+	pins := f.pinsLocked()
 	f.mu.Unlock()
 	if err := f.cache.DiscardCorrupt(digest, observed, pins); err != nil {
 		return err

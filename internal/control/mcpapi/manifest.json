@@ -1,4 +1,17 @@
 {
+  "acquirePlayerPrefetch": {
+    "credentials": [
+      "nodeMTLS"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "acquire_player_prefetch",
+    "path": "/player/cache/prefetch",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "activateProfile": {
     "credentials": [
       "operatorToken"
@@ -277,6 +290,42 @@
     "readOnlyHint": false,
     "role": "protocol"
   },
+  "clearNodeCache": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Clear node cache.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": false,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "POST",
+    "name": "clear_node_cache",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/cache/clear",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
+    ]
+  },
   "clearNodePlacements": {
     "credentials": [
       "operatorToken"
@@ -488,6 +537,18 @@
       "properties": {
         "body": {
           "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "mediaIds"
+              ]
+            },
+            {
+              "required": [
+                "readyFiles"
+              ]
+            }
+          ],
           "properties": {
             "appMediaId": {
               "format": "uuid",
@@ -510,13 +571,17 @@
               "minItems": 1,
               "type": "array",
               "uniqueItems": true
+            },
+            "readyFiles": {
+              "const": true,
+              "description": "Include current and future ready passive files from the app library.",
+              "type": "boolean"
             }
           },
           "required": [
             "appMediaId",
             "appOrigin",
-            "deploymentId",
-            "mediaIds"
+            "deploymentId"
           ],
           "type": "object"
         }
@@ -2126,6 +2191,29 @@
     "readOnlyHint": true,
     "role": "protocol"
   },
+  "getCachePolicy": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read the default disk limits and background download rate for screens.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_cache_policy",
+    "parameters": {},
+    "path": "/cache-policy",
+    "readOnlyHint": true,
+    "role": "organizer",
+    "scopes": [
+      "node_read"
+    ]
+  },
   "getComposition": {
     "credentials": [
       "operatorToken"
@@ -2467,6 +2555,42 @@
     "role": "member",
     "scopes": [
       "assignment_read"
+    ]
+  },
+  "getNodeCache": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Read one screen's cache settings, last report, free space, saved files and pending clear.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId"
+      ],
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "get_node_cache",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/cache",
+    "readOnlyHint": true,
+    "role": "organizer",
+    "scopes": [
+      "node_read"
     ]
   },
   "getNodeCapabilities": {
@@ -3897,6 +4021,84 @@
       "assignment_read"
     ]
   },
+  "listPlaybackHistory": {
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Show what played on a screen or where a media item played. Supply nodeId, mediaId or both. Use from and until for dates and page.nextCursor to continue.",
+    "destructiveHint": false,
+    "effect": "read",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "description": "Opaque, server-issued keyset cursor.",
+          "maxLength": 2048,
+          "type": "string"
+        },
+        "from": {
+          "description": "Inclusive start of the time range.",
+          "format": "date-time",
+          "type": "string"
+        },
+        "limit": {
+          "default": 25,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mediaId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        },
+        "until": {
+          "description": "Exclusive end of the time range.",
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "method": "GET",
+    "name": "list_playback_history",
+    "parameters": {
+      "cursor": {
+        "in": "query",
+        "name": "cursor"
+      },
+      "from": {
+        "in": "query",
+        "name": "from"
+      },
+      "limit": {
+        "in": "query",
+        "name": "limit"
+      },
+      "mediaId": {
+        "in": "query",
+        "name": "mediaId"
+      },
+      "nodeId": {
+        "in": "query",
+        "name": "nodeId"
+      },
+      "until": {
+        "in": "query",
+        "name": "until"
+      }
+    },
+    "path": "/playback-history",
+    "readOnlyHint": true,
+    "role": "organizer",
+    "scopes": [
+      "assignment_read"
+    ]
+  },
   "listPlaylists": {
     "credentials": [
       "operatorToken"
@@ -5088,6 +5290,19 @@
     "readOnlyHint": false,
     "role": "protocol"
   },
+  "syncPlayerCache": {
+    "credentials": [
+      "nodeMTLS"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": false,
+    "method": "POST",
+    "name": "sync_player_cache",
+    "path": "/player/cache",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "unregisterNode": {
     "credentials": [
       "operatorToken"
@@ -5132,6 +5347,67 @@
     "role": "native",
     "scopes": [
       "security_admin"
+    ]
+  },
+  "updateCachePolicy": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Update cache policy.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "properties": {
+            "backgroundBytesPerSec": {
+              "description": "Limit for background downloads. 0 is unlimited.",
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxBytes": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minFreeBytes": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "enabled",
+            "maxBytes",
+            "minFreeBytes",
+            "backgroundBytesPerSec"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "update_cache_policy",
+    "parameters": {},
+    "path": "/cache-policy",
+    "readOnlyHint": false,
+    "role": "native",
+    "scopes": [
+      "node_write"
     ]
   },
   "updateComposition": {
@@ -5582,6 +5858,71 @@
     "path": "/nodes/{nodeId}",
     "readOnlyHint": false,
     "role": "member",
+    "scopes": [
+      "node_write"
+    ]
+  },
+  "updateNodeCache": {
+    "contentTypes": [
+      "application/json"
+    ],
+    "credentials": [
+      "operatorToken"
+    ],
+    "description": "Update node cache.",
+    "destructiveHint": true,
+    "effect": "rollout",
+    "idempotentHint": true,
+    "inputSchema": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "additionalProperties": false,
+          "description": "One screen's departure from the fleet default. An omitted field follows the default.",
+          "properties": {
+            "backgroundBytesPerSec": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "maxBytes": {
+              "format": "int64",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "minFreeBytes": {
+              "format": "int64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "type": "object"
+        },
+        "nodeId": {
+          "format": "uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "nodeId",
+        "body"
+      ],
+      "type": "object"
+    },
+    "method": "PUT",
+    "name": "update_node_cache",
+    "parameters": {
+      "nodeId": {
+        "in": "path",
+        "name": "nodeId"
+      }
+    },
+    "path": "/nodes/{nodeId}/cache",
+    "readOnlyHint": false,
+    "role": "native",
     "scopes": [
       "node_write"
     ]

@@ -18,15 +18,15 @@ export function registerAssetScheme(): void {
   }]);
 }
 
-export interface AssetEndpoint { baseUrl: string; token: string; join: boolean }
+export interface AssetEndpoint { baseUrl: string; token: string; join: boolean; managed?: boolean }
 
 /** Supplied only over the authenticated renderer endpoint, never by the page. */
 export function assetEndpoint(value: unknown): AssetEndpoint | undefined {
   if (!supportsAppAssets || !value || typeof value !== "object") return;
-  const { baseUrl, token, join } = value as Record<string, unknown>;
+  const { baseUrl, token, join, managed } = value as Record<string, unknown>;
   if (typeof baseUrl !== "string" || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/app-assets$/.test(baseUrl) || !URL.canParse(baseUrl)) return;
   if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) return;
-  return { baseUrl, token, join: join === true };
+  return { baseUrl, token, join: join === true, ...(managed === true && join === true && { managed: true }) };
 }
 
 /** Never open a privileged launch in the ordinary persistent web partition. */
@@ -94,7 +94,7 @@ export class AppAssetDocument {
     contents.once("destroyed", () => this.close());
     contents.once("render-process-gone", () => this.close());
     contents.ipc.on("assets:bind", (event) => {
-      event.returnValue = this.owns(event.senderFrame) ? { join: endpoint.join } : null;
+      event.returnValue = this.owns(event.senderFrame) ? { join: endpoint.join, managed: endpoint.managed } : null;
     });
     contents.ipc.handle("assets:resolve", (event, id, sha256, playback) => {
       if (!this.owns(event.senderFrame) || (playback && !endpoint.join)) return null;
@@ -137,9 +137,10 @@ export class AppAssetDocument {
       const { path } = await response.json();
       if (!this.active() || typeof path !== "string" || !/^\/content\/[A-Za-z0-9_-]{43}$/.test(path)) return null;
       const url = prefix + opaque();
-      // At most two full manifests of handles, including repeated resolves.
+      // Managed handles live only in this document. Native checks current
+      // signed authority on every read, including seeks across a loop.
       if (this.urls.size >= 256) this.urls.delete(this.urls.keys().next().value!);
-      this.urls.set(url, { path, sha256, expires: performance.now() + lifetimeMs, playback });
+      this.urls.set(url, { path, sha256, expires: this.endpoint.managed ? Infinity : performance.now() + lifetimeMs, playback });
       return url;
     } catch {
       return null; // Unavailable native cache: the app can still stream.

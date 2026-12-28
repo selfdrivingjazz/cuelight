@@ -41,7 +41,10 @@ func NewPlayerHandler(service *Service, identity Identity) http.Handler {
 			writeError(w, ErrInvalid)
 			return
 		}
-		token, err := service.Mint(r.Context(), nodeID, input.MediaID)
+		token, err := service.mint(r.Context(), Grant{
+			NodeID: nodeID, MediaID: strings.TrimSpace(input.MediaID),
+			ManagedCache: service.AssetLaunch != nil && r.Header.Get("X-Cuelight-Managed-Cache") == "2",
+		})
 		if err != nil {
 			writeError(w, err)
 			return

@@ -218,7 +218,7 @@ func (a ScopeAuthorizer) Authorize(actor auth.Actor, action, resourceType, resou
 		return ErrInvalidRequest
 	}
 	switch resourceType {
-	case "node", "upload", "asset", "media", "release", "token", "enrollment-token", "operator", "assignment", "assignments", "playlist", "profile", "composition":
+	case "node", "upload", "asset", "media", "release", "token", "enrollment-token", "operator", "assignment", "assignments", "playlist", "profile", "composition", "cache-policy":
 	default:
 		return fmt.Errorf("%w: unknown resource %q", ErrForbidden, resourceType)
 	}

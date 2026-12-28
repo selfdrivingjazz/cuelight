@@ -95,15 +95,23 @@ func (s *Store) ExchangeSignals(ctx context.Context, node, appMedia string, x si
 			}
 		}
 		if x.State != nil {
-			_, err = tx.ExecContext(ctx, `INSERT INTO node_program_state AS old(node_id,assignment_id,seq,state,caused_by,seen_at,event_epoch)
+			var seen time.Time
+			var cause *string
+			err = tx.QueryRowContext(ctx, `INSERT INTO node_program_state AS old(node_id,assignment_id,seq,state,caused_by,seen_at,event_epoch)
  VALUES ($1,$2,$3,$4,(SELECT id FROM node_signals WHERE node_id=$1 AND assignment_id=$2 AND event_epoch=$6
  AND id=NULLIF($5,'')::uuid AND result='accepted' AND expires_at>clock_timestamp()),clock_timestamp(),$6)
  ON CONFLICT(node_id) DO UPDATE SET assignment_id=excluded.assignment_id,seq=excluded.seq,event_epoch=excluded.event_epoch,
  state=excluded.state,caused_by=excluded.caused_by,seen_at=excluded.seen_at
  WHERE old.event_epoch<>excluded.event_epoch OR old.assignment_id<>excluded.assignment_id OR old.seq<excluded.seq OR
- (old.seq=excluded.seq AND old.state::text=excluded.state::text AND (excluded.caused_by IS NULL OR old.caused_by=excluded.caused_by))`, node, assignment, x.Seq, x.State, x.CausedBy, epoch)
-			if err != nil {
+ (old.seq=excluded.seq AND old.state::text=excluded.state::text AND (excluded.caused_by IS NULL OR old.caused_by=excluded.caused_by))
+ RETURNING clock_timestamp(),CASE WHEN caused_by IS DISTINCT FROM last_play_signal THEN caused_by::text END`, node, assignment, x.Seq, x.State, x.CausedBy, epoch).Scan(&seen, &cause)
+			if err != nil && err != sql.ErrNoRows {
 				return err
+			}
+			if err == nil && appMedia != "" {
+				if err := observeProgram(ctx, tx, node, assignment, epoch, appMedia, x.State, seen, cause); err != nil {
+					return err
+				}
 			}
 		}
 		// Body upload and row locks can outlive a credential. Authenticate in
@@ -168,8 +176,8 @@ func (s *Store) ProgramState(ctx context.Context, p signals.Program, signalID st
  JOIN releases r ON r.id=a.release_id
  LEFT JOIN node_capability_reports caps ON caps.node_id=n.id
  LEFT JOIN node_signals c ON c.node_id=n.id AND c.assignment_id=a.id AND c.event_epoch=n.event_epoch
- LEFT JOIN node_program_state s ON s.node_id=n.id AND s.assignment_id=a.id AND s.event_epoch=n.event_epoch AND s.seen_at>clock_timestamp()-interval '25 seconds'
- WHERE n.id=$1 AND n.desired_generation=$2 AND n.credential_state='active'`, p.NodeID, p.Generation, signalID).
+ LEFT JOIN node_program_state s ON s.node_id=n.id AND s.assignment_id=a.id AND s.event_epoch=n.event_epoch AND s.seen_at>clock_timestamp()-$4*interval '1 second'
+ WHERE n.id=$1 AND n.desired_generation=$2 AND n.credential_state='active'`, p.NodeID, p.Generation, signalID, programFreshness.Seconds()).
 			Scan(&out.Delivery, &result, &status, &state, &out.Seq, &out.ChoiceRevision, &out.CausedBy)
 		if errors.Is(err, sql.ErrNoRows) {
 			return true, signals.ErrStale

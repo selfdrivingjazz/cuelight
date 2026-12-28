@@ -20,6 +20,7 @@ type assetGrant struct {
 	asset    appassets.Asset
 	expires  time.Time
 	playback bool
+	managed  bool
 }
 
 func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,12 +90,11 @@ func (f *assetFeed) authorizedLocked(asset appassets.Asset, requireID bool) bool
 	if !f.validLocked() {
 		return false
 	}
-	for _, a := range f.current.Manifest.Assets {
-		if (!requireID || a.ID == asset.ID) && a.SHA256 == asset.SHA256 && a.MIME == asset.MIME && a.Bytes == asset.Bytes {
-			return true
-		}
+	a := f.byDigest[asset.SHA256]
+	if requireID {
+		a = f.byID[asset.ID]
 	}
-	return false
+	return a.SHA256 == asset.SHA256 && a.MIME == asset.MIME && a.Bytes == asset.Bytes
 }
 
 func (f *assetFeed) resolve(id, digest string) string {
@@ -107,23 +107,31 @@ func (f *assetFeed) grant(id, digest string, playback bool) string {
 	if !f.validLocked() || !playback && f.verified[digest] == nil {
 		return ""
 	}
-	for _, a := range f.current.Manifest.Assets {
-		if a.ID != id || a.SHA256 != digest {
-			continue
-		}
-		if !playback {
+	if a, ok := f.byID[id]; ok && a.SHA256 == digest {
+		policy := f.policy()
+		if !playback || f.paused || !policy.Enabled {
 			_, release, ok := f.openLocked(a)
 			if !ok {
 				return ""
 			}
 			release()
+		} else if f.current.Manifest.V == 2 && f.verified[digest] == nil && f.flights[digest] == nil {
+			// A handle replaces a playing stream at a wrap. Don't hand out
+			// a cold URL that we already know cannot be served. Admission
+			// rechecks current space, including reclaimable bytes, on GET.
+			if !f.retainLocked(a, policy.MaxBytes) {
+				return ""
+			}
+			if free, err := f.capacity.AvailableBytes(f.ctx); err != nil || free < policy.MinFreeBytes {
+				return ""
+			}
 		}
 		// A warm-only handle may never gain access to provisional data.
 		// At most one live path per asset and mode.
 		now := f.clock.Now()
 		path := ""
 		for p, g := range f.grants {
-			if !now.Before(g.expires) {
+			if !g.managed && !now.Before(g.expires) {
 				delete(f.grants, p)
 			} else if g.asset.ID == id && g.playback == playback {
 				path = p
@@ -132,7 +140,7 @@ func (f *assetFeed) grant(id, digest string, playback bool) string {
 		if path == "" {
 			path = "/content/" + opaqueToken()
 		}
-		f.grants[path] = assetGrant{a, now.Add(5 * time.Minute), playback}
+		f.grants[path] = assetGrant{a, now.Add(5 * time.Minute), playback, f.current.Manifest.V == 2}
 		return path
 	}
 	return ""
@@ -153,10 +161,17 @@ func (f *assetFeed) openLocked(a appassets.Asset) (*os.File, func(), bool) {
 	return file, release, true
 }
 
+func playbackKind(a appassets.Asset) string {
+	if strings.HasPrefix(a.MIME, "audio/") {
+		return "audio"
+	}
+	return "picture"
+}
+
 func (f *assetFeed) serveContent(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	g, ok := f.grants[r.URL.Path]
-	if !ok || !f.clock.Now().Before(g.expires) || !f.allowedLocked(g.asset) {
+	if !ok || !f.allowedLocked(g.asset) || !g.managed && !f.clock.Now().Before(g.expires) {
 		f.mu.Unlock()
 		w.WriteHeader(http.StatusNotFound)
 		return
@@ -223,6 +238,15 @@ func (w assetWriter) WriteHeader(code int) {
 func (w assetWriter) Write(p []byte) (int, error) {
 	w.feed.mu.Lock()
 	ok := w.feed.allowedLocked(w.asset)
+	if ok && w.feed.current.Manifest.V == 2 {
+		// Decoders close and reopen ranges between seeks and loops. Keep
+		// the last picture and audio bed pinned across those gaps, until
+		// replaced or withdrawn. Active responses also hold CAS pins.
+		if w.feed.playing == nil {
+			w.feed.playing = make(map[string]string)
+		}
+		w.feed.playing[playbackKind(w.asset)] = w.asset.SHA256
+	}
 	w.feed.mu.Unlock()
 	if !ok {
 		return 0, io.ErrClosedPipe

@@ -12,11 +12,13 @@ import { MediaTargetField } from "./components/MediaPicker";
 import type { Composition } from "./composition-model";
 import { getComposition } from "./compositions";
 import { ZonesPanel } from "./screen-zones";
+import { PlaybackHistory } from "./playback-history";
 import { NodePlaybackView, ScreenTile, nextNodeSelection, type FleetNodeVisual, type NodeCapture, type NodeReport, type PlaybackMetadata } from "./fleet-visual";
 import { getMedia, type Media } from "./media-library";
 import { useMediaThumbnail } from "./media-thumbnail";
 import { LoadingCard, QueryError, RouterLink, RoutePending, SearchBox, Toolbar, formatWhen, getNode, getNodeAssignment, getNodeCapabilities, getNodeStatus, getOptionalAssignment, getRelease, hasScope, listNodeEvents, listNodes, queryKeys, shortId } from "./kit";
 import { ScreenSoftwareCard, SoftwareBadges, useNodeSoftware } from "./software";
+import { NodeCacheCard, NotSavingSummary } from "./cache";
 
 type ScreenshotFailureCode = "unsupported" | "failed" | "expired" | "timeout" | "cancelled" | "http";
 
@@ -335,6 +337,7 @@ export function ScreensPage() {
     {bulkOpen && selectedNodes.length > 0 && <BulkAssignmentComposer nodes={selectedNodes}
       onAssigned={id => setSelectedIds(previous => nextNodeSelection(previous, id, false))}
       onClose={() => setBulkOpen(false)} />}
+    <NotSavingSummary />
     {items.length
       ? <ScreenWall nodes={items} selectedIds={visibleSelection} onSelectedChange={(nodeId, selected) => setSelectedIds((previous) => nextNodeSelection(previous, nodeId, selected))} />
       : <EmptyState title={search.search ? "No matching screens" : "No screens yet"} description={search.search ? "Try a different name." : "Pair a TV browser with a code, or enroll the desktop node app."} action={<Button asChild><Link to="/pair">Pair a screen</Link></Button>} />}
@@ -362,7 +365,7 @@ export function ScreenDetailPage({ nodeId, tab }: { nodeId: string; tab: ScreenT
     {tab === "" && <NowPlayingPanel node={detail} />}
     {tab === "assignment" && <AssignmentPanel node={detail} />}
     {tab === "remote" && <RemotePanel node={detail} />}
-    {tab === "events" && <EventsPanel nodeId={nodeId} />}
+    {tab === "events" && <><PlaybackHistory key={nodeId} nodeId={nodeId} /><EventsPanel nodeId={nodeId} /></>}
     {tab === "zones" && <ZonesPanel node={detail} />}
     {tab === "system" && <SystemPanel node={detail} />}
   </PageFrame>;
@@ -577,6 +580,7 @@ function SystemPanel({ node }: { node: Node }) {
   });
   const isAdmin = hasScope(auth.operator, "security_admin");
   return <div className="grid items-start gap-5 lg:grid-cols-2">
+    <NodeCacheCard key={node.id} nodeId={node.id} />
     <Card><CardHeader><CardTitle>Capabilities</CardTitle></CardHeader><CardContent>
       {capabilities.isPending ? <Skeleton className="h-24 w-full" /> : capabilities.isError ? (capabilities.error instanceof ApiRequestError && capabilities.error.status === 404 ? <p className="text-sm text-muted-foreground">This screen has not reported its capabilities yet.</p> : <QueryError error={capabilities.error} retry={() => void capabilities.refetch()} />) : <Facts items={[
         { label: "Platform", value: `${capabilities.data.platform} / ${capabilities.data.architecture}` },

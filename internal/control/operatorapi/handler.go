@@ -33,7 +33,9 @@ var OperationScopes = map[string]string{
 	"revokeAdminToken": ScopeSecurityAdmin, "listNodes": ScopeNodeRead,
 	"getNode": ScopeNodeRead, "updateNode": ScopeNodeWrite, "unregisterNode": ScopeSecurityAdmin,
 	"updateScreenPreferences": ScopeNodeWrite,
-	"getNodeStatus":           ScopeNodeRead, "getNodeCapabilities": ScopeNodeRead, "createNodeRecoveryToken": ScopeSecurityAdmin,
+	"getCachePolicy":          ScopeNodeRead, "updateCachePolicy": ScopeNodeWrite,
+	"getNodeCache": ScopeNodeRead, "updateNodeCache": ScopeNodeWrite, "clearNodeCache": ScopeNodeWrite,
+	"getNodeStatus": ScopeNodeRead, "getNodeCapabilities": ScopeNodeRead, "createNodeRecoveryToken": ScopeSecurityAdmin,
 	"createNodeRemoteLink": ScopeAssignmentWrite,
 	"getNodeAssignment":    ScopeAssignmentRead, "putNodeAssignment": ScopeAssignmentWrite,
 	"listNodeEvents": ScopeNodeRead, "createUpload": ScopeMediaWrite,
@@ -82,6 +84,11 @@ func NewHandler(deps Dependencies) http.Handler {
 	mux.Handle("GET /nodes/{nodeId}/assignment", h.authorized(ScopeAssignmentRead, h.getNodeAssignment))
 	mux.Handle("PUT /nodes/{nodeId}/assignment", h.authorized(ScopeAssignmentWrite, h.putNodeAssignment))
 	mux.Handle("GET /nodes/{nodeId}/events", h.authorized(ScopeNodeRead, h.listNodeEvents))
+	mux.Handle("GET /cache-policy", h.authorized(ScopeNodeRead, h.getCachePolicy))
+	mux.Handle("PUT /cache-policy", h.authorized(ScopeNodeWrite, h.updateCachePolicy))
+	mux.Handle("GET /nodes/{nodeId}/cache", h.authorized(ScopeNodeRead, h.getNodeCache))
+	mux.Handle("PUT /nodes/{nodeId}/cache", h.authorized(ScopeNodeWrite, h.updateNodeCache))
+	mux.Handle("POST /nodes/{nodeId}/cache/clear", h.authorized(ScopeNodeWrite, h.clearNodeCache))
 	mux.Handle("POST /uploads", h.authorized(ScopeMediaWrite, h.createUpload))
 	mux.Handle("GET /uploads", h.authorized(ScopeMediaRead, h.listUploads))
 	mux.Handle("HEAD /uploads/{uploadId}", h.authorized(ScopeMediaWrite, h.headUpload))

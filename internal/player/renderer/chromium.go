@@ -688,6 +688,9 @@ func (c *Chromium) startWeb(ctx context.Context, state *chromiumState) error {
 		launch.URL = WithAppToken(launch.URL, token.Token, token.APIURL)
 		if token.AppAssets && state.candidate.LaunchAssets != nil {
 			launch.AppAssets = state.candidate.LaunchAssets()
+			if launch.AppAssets != nil {
+				launch.AppAssets.Managed = launch.AppAssets.Managed && token.ManagedCache
+			}
 		}
 		c.mu.Lock()
 		prefs := c.preferences

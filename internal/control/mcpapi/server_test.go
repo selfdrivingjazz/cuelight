@@ -393,6 +393,19 @@ func TestDelegatedWorkflows(t *testing.T) {
 			}
 		}
 	})
+	t.Run("cache inventory and disk limits are organizer reads", func(t *testing.T) {
+		exec(`INSERT INTO node_cache(node_id,enabled,report,reported_at)
+			VALUES ($1,false,'{"usedBytes":42,"freeBytes":321,"files":[]}',now())`, node)
+		query := args{"nodeId": node}
+		call("one", "get_node_cache", query, true)
+		call("one", "get_cache_policy", args{}, true)
+		fleet := call("organizer", "get_cache_policy", args{}, false)
+		screen := call("organizer", "get_node_cache", query, false)
+		if fleet["enabled"] != true || fmt.Sprint(screen["supported"]) != "false" ||
+			!strings.Contains(string(enc(screen)), `"freeBytes":321`) || !strings.Contains(string(enc(screen["policy"])), `"enabled":false`) {
+			t.Fatal("missing cache status or override", screen)
+		}
+	})
 	t.Run("events continue across recovery", func(t *testing.T) {
 		epoch1, epoch2 := randomID(), randomID()
 		screen := randomID()
@@ -669,6 +682,14 @@ func TestDelegatedWorkflows(t *testing.T) {
 				}
 				switch who {
 				case "member":
+					query := args{"nodeId": screen, "limit": 1}
+					call("one", "list_playback_history", query, true)
+					call("organizer", "list_playback_history", args{}, true)
+					history := call("organizer", "list_playback_history", query, false)
+					entries := arrayValue(history["items"])
+					if len(entries) != 1 || objectValue(entries[0])["requester"] != "ana" || objectValue(entries[0])["source"] != "direct" || objectValue(entries[0])["mediaId"] != mediaID {
+						t.Fatal(history)
+					}
 					if out := call("two", "clear_override", target, false); out["cleared"] != true {
 						t.Fatal(out)
 					}
@@ -708,6 +729,15 @@ func TestDelegatedWorkflows(t *testing.T) {
 			}
 			if result := call("fresh-viewer", "node_signal", tune, false); result["choiceRevision"] != 2.0 {
 				t.Fatal("replay advanced the choice", result)
+			}
+			program := args{"state": "playing", "program": "Morning", "mediaId": mediaID, "channel": args{"number": 7, "name": "News"}, "payload": "private"}
+			if _, err := st.ExchangeSignals(ctx, screen, g.ProgramMediaID, signals.Exchange{Generation: 1, Seq: 2, State: enc(program), CausedBy: tune["requestId"].(string)}, func(context.Context) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			history := call("organizer", "list_playback_history", args{"nodeId": screen, "mediaId": mediaID}, false)
+			items := arrayValue(history["items"])
+			if len(items) != 1 || objectValue(items[0])["source"] != "app" || objectValue(items[0])["requester"] != "fresh-viewer" || objectValue(items[0])["channel"] != "7 News" || bytes.Contains(enc(history), []byte("private")) {
+				t.Fatal(history)
 			}
 			late := args{"node": "Corner", "nodeId": screen, "expectedGeneration": 1, "expectedChoiceRevision": 1, "mediaId": mediaID}
 			reply := rpc(bearer, signature("ana", "play", late), "tools/call", args{"name": "play", "arguments": late})

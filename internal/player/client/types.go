@@ -227,9 +227,10 @@ type ArtifactContent struct {
 // AppToken authorises an app-access web page to call the /app API, which is
 // served at APIURL, for one node and media item.
 type AppToken struct {
-	Token      string    `json:"token"`
-	ExpiresAt  time.Time `json:"expiresAt"`
-	APIURL     string    `json:"apiUrl"`
-	AppAssets  bool      `json:"appAssets,omitempty"`
-	ServerTime time.Time `json:"-"`
+	Token        string    `json:"token"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	APIURL       string    `json:"apiUrl"`
+	AppAssets    bool      `json:"appAssets,omitempty"`
+	ManagedCache bool      `json:"managedCache,omitempty"`
+	ServerTime   time.Time `json:"-"`
 }

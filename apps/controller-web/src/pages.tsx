@@ -10,6 +10,7 @@ import { MediaDropzone } from "./components/MediaDropzone";
 import { MediaThumbnail } from "./media-thumbnail";
 import { isScreenOffline } from "./fleet-visual";
 import { ScreenWall } from "./screens";
+import { CachePolicyCard } from "./cache";
 import { ThemeControl } from "./theme";
 import { LoadingCard, QueryError, RouterLink, RoutePending, SearchBox, Toolbar, formatWhen, getAsset, getNodeStatus, getOperator, getRelease, hasScope, listAssets, listNodeEvents, listNodes, listReleases, listUploads, queryKeys, shortId, type PageSearch } from "./kit";
 
@@ -247,7 +248,7 @@ export function SettingsPage() {
   const health = useQuery({ queryKey: queryKeys.health, queryFn: getControllerHealth });
   const operator = auth.operator;
   return <PageFrame width="narrow">
-    <PageHeader title="Settings" description="Appearance and this browser's operator session." />
+    <PageHeader title="Settings" />
     <Card><CardHeader><CardTitle>Appearance</CardTitle></CardHeader><CardContent><ThemeControl label="Color theme" /></CardContent></Card>
     <Card><CardHeader><CardTitle>Operator session</CardTitle></CardHeader><CardContent className="space-y-4">
       {operator && <Facts items={[
@@ -263,6 +264,7 @@ export function SettingsPage() {
       </div>}
       {auth.token && <Button variant="secondary" onClick={() => void auth.signOut()}>Sign out</Button>}
     </CardContent></Card>
+    <CachePolicyCard />
     <Card><CardHeader><CardTitle>Controller</CardTitle></CardHeader><CardContent>{health.isPending ? <Skeleton className="h-10 w-48" /> : health.isError ? <QueryError error={health.error} retry={() => void health.refetch()} /> : <Facts items={[{ label: "Status", value: <StatusBadge tone={health.data.status === "ok" ? "success" : "danger"}>{health.data.status}</StatusBadge> }, { label: "Version", value: health.data.version, mono: true }]} />}</CardContent></Card>
   </PageFrame>;
 }

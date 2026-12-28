@@ -68,11 +68,19 @@ func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, re
 			}
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE playback_intervals i SET
- ended_at=CASE WHEN last_seen<$5 OR $4 IN ('stale','unknown') THEN last_seen ELSE $3 END,
- outcome=CASE WHEN last_seen<$5 OR $4 IN ('stale','unknown') THEN 'unknown' ELSE 'played' END,
- stop_reason=CASE WHEN last_seen<$5 THEN 'observation_gap' WHEN $4 IN ('stale','unknown') THEN 'unknown' ELSE coalesce((SELECT stop_reason FROM playback_requests WHERE assignment_id=i.assignment_id),$4) END
- WHERE node_id=$1 AND ended_at IS NULL AND (assignment_id::text<>$2 OR last_seen<$5)`, node, active, now, state, cutoff); err != nil {
+	// Seeing the host web page (or no per-item state on an older player)
+	// neither confirms nor ends a programme. A new renderer or an explicit
+	// stop does. Delayed player reports cannot replace a newer app interval.
+	if _, err := tx.ExecContext(ctx, `WITH closing AS (
+ SELECT id,last_seen < CASE WHEN app_program THEN $7::timestamptz ELSE $5::timestamptz END AS gap
+ FROM playback_intervals WHERE node_id=$1 AND ended_at IS NULL AND
+ ((NOT app_program AND (assignment_id::text<>$2 OR last_seen<$5)) OR
+  (app_program AND ($6>generation OR ($6=generation AND $4 IN ('paused','ended','off_air')))))
+ ) UPDATE playback_intervals i SET
+ ended_at=CASE WHEN gap OR $4 IN ('stale','unknown') THEN last_seen ELSE $3 END,
+ outcome=CASE WHEN gap OR $4 IN ('stale','unknown') THEN 'unknown' ELSE 'played' END,
+ stop_reason=CASE WHEN gap THEN 'observation_gap' WHEN $4 IN ('stale','unknown') THEN 'unknown' ELSE coalesce((SELECT stop_reason FROM playback_requests WHERE assignment_id=i.assignment_id),$4) END
+ FROM closing c WHERE i.id=c.id AND i.ended_at IS NULL`, node, active, now, state, cutoff, report.ObservedGeneration, now.Add(-programFreshness)); err != nil {
 		return err
 	}
 	if active == "" {
@@ -83,7 +91,8 @@ func (s *Store) observePlayback(ctx context.Context, tx *sql.Tx, node string, re
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO playback_intervals(assignment_id,node_id,screen,generation,media_id,title,actor_id,requester,route,request_id,started_at,last_seen,outcome)
  SELECT a.id,n.id,n.name,a.desired_generation,a.media_id,coalesce(p.title,playback_label(m.title)),p.actor_id,p.requester,p.route,p.request_id,$2,$2,'playing' FROM assignments a JOIN nodes n ON n.id=a.node_id JOIN media m ON m.id=a.media_id LEFT JOIN playback_requests p ON p.assignment_id=a.id WHERE a.id=$1
- ON CONFLICT(node_id) WHERE ended_at IS NULL DO UPDATE SET last_seen=excluded.last_seen`, active, now)
+ ON CONFLICT(node_id) WHERE ended_at IS NULL DO UPDATE SET last_seen=excluded.last_seen
+ WHERE playback_intervals.assignment_id=excluded.assignment_id`, active, now)
 	return err
 }
 
@@ -93,10 +102,13 @@ func (s *Store) failedPlayback(ctx context.Context, tx *sql.Tx, node string, gen
 	if generation <= 0 {
 		return nil
 	}
-	// Observed failure ends a direct interval even on permanent assignments.
+	// Observed failure ends a live interval even on permanent assignments.
 	// The same generation may recover and fail again without a reassignment.
-	result, err := tx.ExecContext(ctx, `UPDATE playback_intervals SET ended_at=clock_timestamp(),outcome='failed',stop_reason='failed'
- WHERE node_id=$1 AND generation=$2 AND ended_at IS NULL`, node, generation)
+	result, err := tx.ExecContext(ctx, `UPDATE playback_intervals SET
+ ended_at=CASE WHEN app_program AND last_seen<statement_timestamp()-$3*interval '1 second' THEN last_seen ELSE clock_timestamp() END,
+ outcome=CASE WHEN app_program AND last_seen<statement_timestamp()-$3*interval '1 second' THEN 'unknown' ELSE 'failed' END,
+ stop_reason=CASE WHEN app_program AND last_seen<statement_timestamp()-$3*interval '1 second' THEN 'observation_gap' ELSE 'failed' END
+ WHERE node_id=$1 AND generation=$2 AND ended_at IS NULL`, node, generation, programFreshness.Seconds())
 	if err != nil {
 		return err
 	}

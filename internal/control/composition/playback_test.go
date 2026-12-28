@@ -1,6 +1,7 @@
 package composition
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/control/pki"
 	"github.com/selfdrivingjazz/cuelight/internal/control/release"
+	"github.com/selfdrivingjazz/cuelight/internal/control/signals"
 	"github.com/selfdrivingjazz/cuelight/internal/control/testdb"
 )
 
@@ -87,6 +89,20 @@ func TestDashboardPlayback(t *testing.T) {
 	request(editor.Secret, "PUT", play, body, 401)
 	if !strings.Contains(request(library, "GET", "/imports", "", 200), "Poster") {
 		t.Fatal("missing poster")
+	}
+	history := "/playback-history?nodeId=" + node
+	request(library, "GET", history, "", 403)
+	request(editor.Secret, "GET", history, "", 401)
+	for _, path := range []string{"/playback-history", "/playback-history?mediaId=bad", history + "&cursor=tampered", history + "&from=bad", history + "&from=2026-12-26T00:00:00Z&until=2026-12-25T00:00:00Z"} {
+		request(read, "GET", path, "", 400)
+	}
+	if _, err := repo.ExchangeSignals(ctx, node, guide, signals.Exchange{Generation: 1, Seq: 1, State: json.RawMessage(`{"state":"playing","program":"Night train","mediaId":"` + item + `","opaque":"private"}`)}, func(context.Context) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{history, "/playback-history?mediaId=" + item} {
+		if out := request(read, "GET", path, "", 200); !strings.Contains(out, `"source":"app"`) || !strings.Contains(out, "Night train") || strings.Contains(out, "Ana") {
+			t.Fatal(out)
+		}
 	}
 	request(write, "PUT", play, body, 204)
 	request(write, "PUT", play, body, 409)

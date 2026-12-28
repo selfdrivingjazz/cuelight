@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -31,25 +32,28 @@ type Reconciler struct {
 	config Config
 	deps   Dependencies
 
-	snapshot       Snapshot
-	etag           string
-	epoch          string
-	reportSeq      uint64
-	watermark      uint64
-	eventSeq       uint64
-	events         []playerclient.NodeEvent
-	conditions     map[string]playerclient.Condition
-	lkg            renderer.Candidate
-	activeRevoke   func()
-	activeDelivery string
-	recovered      bool
-	screenshot     *screenshot.Executor
+	snapshot        Snapshot
+	etag            string
+	epoch           string
+	reportSeq       uint64
+	watermark       uint64
+	eventSeq        uint64
+	events          []playerclient.NodeEvent
+	conditions      map[string]playerclient.Condition
+	lkg             renderer.Candidate
+	activeRevoke    func()
+	activeDelivery  string
+	recovered       bool
+	unknownPlayback bool
+	screenshot      *screenshot.Executor
 
 	// lkgAssignment is the assignment the LKG candidate was committed for;
 	// placements is the composition placement feed bound to it.
 	lkgAssignment        string
 	signals              *signalFeed
 	placements           *placementFeed
+	placementMu          sync.Mutex
+	placementPending     map[string]bool
 	placementMedia       map[string]time.Time
 	placementDiagnostics placementDiagnostics
 	assets               assetBridge
@@ -82,6 +86,7 @@ func New(config Config, dependencies Dependencies) (*Reconciler, error) {
 	if config.Probation <= 0 || config.ReconnectMinimum <= 0 || config.ReconnectMaximum < config.ReconnectMinimum || config.PartialGrace < 0 || config.StreamTTL <= config.Probation {
 		return nil, errors.New("invalid runtime timing configuration")
 	}
+	localLimit := config.CacheMaxBytes
 	if config.CacheMaxBytes == 0 {
 		config.CacheMaxBytes = 8 << 30
 	} else if config.CacheMaxBytes < 0 {
@@ -113,6 +118,7 @@ func New(config Config, dependencies Dependencies) (*Reconciler, error) {
 		config: config, deps: dependencies, epoch: epoch, reportSeq: reportSequence,
 		watermark: watermark, eventSeq: watermark, conditions: make(map[string]playerclient.Condition),
 	}
+	reconciler.assets.control.localLimit = localLimit
 	if jobs, ok := dependencies.Controller.(screenshot.Jobs); ok && strings.TrimSpace(config.NodeID) != "" {
 		if capturer, captureOK := dependencies.Renderer.(screenshot.Capturer); captureOK {
 			reconciler.screenshot, _ = screenshot.New(screenshot.Config{NodeID: config.NodeID}, jobs, capturer)
@@ -129,13 +135,14 @@ func (r *Reconciler) Recover(ctx context.Context) error {
 	if r.recovered {
 		return nil
 	}
-	r.recovered = true
 	status, err := r.deps.Renderer.Current(ctx)
+	r.unknownPlayback = err != nil
 	if err != nil {
 		r.condition("RendererReady", false, "StartupInspectionFailed", err.Error())
 		r.event("renderer_inspection_failed", 0, map[string]any{"reason": "current renderer unavailable"})
 		return nil
 	}
+	r.recovered = true
 	r.snapshot.CurrentContent = status.Current
 	if status.Healthy && status.ReleaseDigest != "" && (status.Path != "" || status.Candidate.ReleaseDigest == status.ReleaseDigest) {
 		r.lkg = status.Candidate
@@ -147,10 +154,12 @@ func (r *Reconciler) Recover(ctx context.Context) error {
 		r.snapshot.LastKnownGoodDigest = status.ReleaseDigest
 		r.condition("RendererReady", true, "RecoveredHealthyPlayback", "")
 	}
-	pins := make(map[string]bool)
-	pinCandidate(pins, r.lkg)
-	if err := r.prepareCache(ctx, pins, 0); err != nil {
-		r.event("cache_cleanup_failed", 0, map[string]any{"reason": err.Error()})
+	if _, managed := r.deps.Controller.(cacheController); !managed {
+		pins := make(map[string]bool)
+		pinCandidate(pins, r.lkg)
+		if _, err := r.prepareCache(ctx, pins, nil, 0); err != nil {
+			r.event("cache_cleanup_failed", 0, map[string]any{"reason": err.Error()})
+		}
 	}
 	return nil
 }
@@ -203,7 +212,15 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			}
 		}
 
-		wait := r.config.PollWait
+		// Cache control is independent of assignment identity, including
+		// on 304 responses and while no assignment is installed.
+		if r.unknownPlayback {
+			if err := r.Recover(ctx); err != nil {
+				return err
+			}
+		}
+		r.syncCache(ctx)
+		wait := min(r.config.PollWait, 25*time.Second)
 		if retry != nil {
 			wait = 0 // The retry already waited. Check for supersession first.
 		}
@@ -367,6 +384,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 				r.restoreHealthy(generation, candidate, assignment.ID)
 				r.syncSignals(ctx, assignment.DesiredGeneration, candidate, status.Current)
 				r.activeDelivery = assignment.DeliveryMode
+				// A cache-then-play assignment may have taken a signed
+				// streaming fallback. Do not stop renewing its real source.
+				if isLoopbackURL(candidate.Source) || slices.ContainsFunc(candidate.Schedule, func(item renderer.ScheduleItem) bool {
+					return isLoopbackURL(item.Source)
+				}) {
+					r.activeDelivery = DeliveryStream
+				}
 				return nil
 			}
 		}
@@ -397,7 +421,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 		return r.fail(ctx, generation, "check player profile", err)
 	}
 
-	candidate, revoke, err := r.materialize(ctx, envelope, assignment.DeliveryMode)
+	delivery := assignment.DeliveryMode
+	candidate, revoke, err := r.materialize(ctx, envelope, delivery)
+	if errors.Is(err, ErrInsufficientCapacity) && delivery == DeliveryCacheThenPlay && r.deps.Streamer != nil &&
+		envelope.Payload.AllowsDeliveryMode(DeliveryStream) && envelope.Payload.PresentationMode() != release.PresentationComposition {
+		delivery = DeliveryStream
+		candidate, revoke, err = r.materialize(ctx, envelope, delivery)
+	}
 	if err != nil {
 		return r.fail(ctx, generation, "materialize release", err)
 	}
@@ -469,7 +499,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, assignment playerclient.Assi
 
 	previousRevoke := r.activeRevoke
 	r.activeRevoke = revoke
-	r.activeDelivery = assignment.DeliveryMode
+	r.activeDelivery = delivery
 	keepSource = true
 	if previousRevoke != nil {
 		previousRevoke()
@@ -638,31 +668,41 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 
 	referenced := make(map[string]bool, len(envelope.Payload.Artifacts))
 	pinCandidate(referenced, r.lkg)
+	requiredFiles := make(map[string]int64)
 	missing := make([]release.Artifact, 0, len(envelope.Payload.Artifacts))
 	var required int64
 	objects := make(map[string]localcas.Object, len(envelope.Payload.Artifacts))
 	for _, item := range envelope.Payload.Artifacts {
+		if _, hit := objects[item.Digest]; hit || requiredFiles[item.Digest] > 0 {
+			continue
+		}
 		referenced[item.Digest] = true
-		object, statErr := r.deps.CAS.Stat(item.Digest)
+		object, statErr := r.cachedObject(ctx, item.Digest)
 		if statErr == nil && object.Digest == item.Digest && object.Size == item.Size {
 			objects[item.Digest] = object
 			continue
 		}
 		missing = append(missing, item)
+		requiredFiles[item.Digest] = item.Size
 		if item.Size > 0 && required > (1<<63-1)-item.Size {
 			return candidate, nil, ErrInsufficientCapacity
 		}
 		required += item.Size
 	}
-	if err := r.prepareCache(ctx, referenced, required); err != nil {
-		return candidate, nil, err
+	var plan localcas.CachePlan
+	if len(missing) != 0 {
+		var err error
+		plan, err = r.prepareCache(ctx, referenced, requiredFiles, required)
+		if err != nil {
+			return candidate, nil, err
+		}
 	}
 	for _, item := range missing {
 		metadata, err := r.deps.Controller.HeadArtifact(ctx, item.Digest)
 		if err != nil {
 			return candidate, nil, err
 		}
-		object, err := r.download(ctx, item, metadata)
+		object, err := r.download(ctx, item, metadata, plan)
 		if err != nil {
 			return candidate, nil, err
 		}
@@ -720,9 +760,33 @@ func (r *Reconciler) materialize(ctx context.Context, envelope release.EnvelopeV
 	return candidate, nil, nil
 }
 
-func (r *Reconciler) download(ctx context.Context, artifact release.Artifact, metadata playerclient.ArtifactMetadata) (localcas.Object, error) {
+func (r *Reconciler) download(ctx context.Context, artifact release.Artifact, metadata playerclient.ArtifactMetadata, plan localcas.CachePlan) (localcas.Object, error) {
 	if metadata.Size != artifact.Size {
 		return localcas.Object{}, ErrReleaseBinding
+	}
+	if disk, ok := r.deps.CAS.(*localcas.Store); ok {
+		plan.Prefetch, plan.Required = artifact.Digest, artifact.Size
+		obj, err := disk.ResumePut(ctx, plan, nil, func(dst io.WriterAt, offset int64) error {
+			var span *playerclient.ByteRange
+			if offset > 0 {
+				span = &playerclient.ByteRange{Start: offset}
+			}
+			content, err := r.deps.Controller.GetArtifact(ctx, artifact.Digest, span, metadata.ETag)
+			if err != nil {
+				return err
+			}
+			if content.Body == nil {
+				return ErrReleaseBinding
+			}
+			defer content.Body.Close()
+			if content.Size != artifact.Size-offset || content.Partial != (span != nil) || span != nil &&
+				(content.ETag != metadata.ETag || metadata.ETag == "" || content.ContentRange != fmt.Sprintf("bytes %d-%d/%d", offset, artifact.Size-1, artifact.Size)) {
+				return ErrReleaseBinding
+			}
+			_, err = io.CopyN(io.NewOffsetWriter(dst, offset), &downloadCounter{content.Body, &r.assets}, content.Size)
+			return err
+		})
+		return obj, r.cacheFailure(err)
 	}
 	content, err := r.deps.Controller.GetArtifact(ctx, artifact.Digest, nil, metadata.ETag)
 	if err != nil {
@@ -827,6 +891,9 @@ func (r *Reconciler) rollback(ctx context.Context, generation uint64, outcome st
 }
 
 func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candidate, assignmentID string) {
+	if r.unknownPlayback {
+		r.recovered, r.unknownPlayback = true, false
+	}
 	r.snapshot.ObservedGeneration = generation
 	r.snapshot.PresentationKind = candidate.Kind
 	r.snapshot.RenderingDigest = candidate.ReleaseDigest
@@ -838,7 +905,9 @@ func (r *Reconciler) restoreHealthy(generation uint64, candidate renderer.Candid
 	// Rollback must never remint an obsolete assignment's bridge, including
 	// when the committed candidate came from the renderer on recovery.
 	candidate.LaunchAssets = nil
+	r.placementMu.Lock()
 	r.lkg = candidate
+	r.placementMu.Unlock()
 	r.lkgAssignment = assignmentID
 	if f := r.assets.live.Load(); f != nil {
 		// The previous candidate and its placements are no longer rollback

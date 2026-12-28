@@ -123,7 +123,7 @@ paths:
       operationId: createAppAssetGrant
       security: [{operatorToken: []}]
       x-required-scopes: [security_admin]
-      description: Pin one app-access web media URL and deployment to an explicit collection of ready files. Revoke the previous grant before replacing it.
+      description: Pin one app URL and deployment to explicit media IDs or opt in to all ready file media readable by the app. Revoke the previous grant before replacing it.
       requestBody:
         required: true
         content:
@@ -167,6 +167,7 @@ paths:
                         appOrigin: {type: string}
                         deploymentId: {$ref: "#/components/schemas/Id"}
                         mediaIds: {type: array, items: {$ref: "#/components/schemas/Id"}}
+                        readyFiles: {type: boolean}
         default: {$ref: "#/components/responses/Problem"}
   /app-assets/grants/{grantId}:
     delete:
@@ -184,7 +185,9 @@ paths:
       tags: [app]
       operationId: nominateAppAssets
       security: [{appAssetBackend: [], nominatingAppToken: []}]
-      description: Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files.
+      description: Replace one screen's nominations. An empty list withdraws all files. Legacy requests allow 128 files, 64 KiB and 1 GiB total. Managed requests require a capable native app session and allow 4096 entries in 1 MiB. Players apply their own budgets.
+      parameters:
+        - {name: X-Cuelight-Managed-Cache, in: header, schema: {type: string, const: "2"}}
       requestBody:
         required: true
         content:
@@ -197,30 +200,87 @@ paths:
                 deploymentId: {$ref: "#/components/schemas/Id"}
                 assets:
                   type: array
-                  maxItems: 128
+                  maxItems: 4096
                   items:
                     type: object
                     additionalProperties: false
                     required: [id, priority]
                     properties:
                       id: {$ref: "#/components/schemas/Id"}
-                      priority: {type: integer, minimum: 0, maximum: 127}
+                      priority: {type: integer, minimum: 0, maximum: 4095}
+                      streaming: {type: boolean, description: "Managed only. Keep this file's rank but do not prefetch while it streams."}
                       sha256: {type: string, pattern: "^[a-f0-9]{64}$", description: "Exact original or rendition digest for this ID. Omit for the original. A mismatch skips the file."}
       responses:
         "204": {description: Nominations processed.}
+        default: {$ref: "#/components/responses/Problem"}
+  /player/cache:
+    post:
+      tags: [player]
+      operationId: syncPlayerCache
+      security: [{nodeMTLS: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: "#/components/schemas/NodeCacheReport"}
+                - type: object
+                  properties:
+                    clearedId: {$ref: "#/components/schemas/Id"}
+      responses:
+        "200":
+          description: Effective cache policy and most recent clear request.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [enabled, maxBytes, minFreeBytes, backgroundBytesPerSec]
+                properties:
+                  enabled: {type: boolean}
+                  maxBytes: {type: integer, format: int64, minimum: 1}
+                  minFreeBytes: {type: integer, format: int64, minimum: 0}
+                  backgroundBytesPerSec: {type: integer, format: int64, minimum: 0}
+                  clearId: {$ref: "#/components/schemas/Id"}
+        default: {$ref: "#/components/responses/Problem"}
+  /player/cache/prefetch:
+    post:
+      tags: [player]
+      operationId: acquirePlayerPrefetch
+      security: [{nodeMTLS: []}]
+      responses:
+        "200":
+          description: Permission to use a background download slot for 25 seconds. Does not authorize content.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [granted]
+                properties:
+                  granted: {type: boolean}
         default: {$ref: "#/components/responses/Problem"}
   /player/app-assets:
     get:
       tags: [player]
       operationId: getPlayerAppAssets
       security: [{nodeMTLS: []}]
+      parameters:
+        - {name: X-Cuelight-Managed-Cache, in: header, schema: {type: string, const: "2"}}
+        - {name: X-Cuelight-Offset, in: header, schema: {type: integer}, description: Next page offset from X-Cuelight-Next. Requires If-Match.}
+        - {name: If-Match, in: header, schema: {type: string}}
+        - {name: If-None-Match, in: header, schema: {type: string}}
       responses:
         "200":
-          description: Signed app-assets.v1 envelope (64 KiB maximum, valid for at most six hours). Use the player artifact endpoint for bytes.
+          description: Signed app-assets envelope (v1 64 KiB, managed v2 1 MiB, valid for at most six hours). Use the player artifact endpoint for bytes.
+          headers:
+            ETag: {schema: {type: string}, description: Signed revision validator.}
+            X-Cuelight-Next: {schema: {type: integer}, description: Append more assets with the same ETag before signature verification.}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/AppAssetEnvelope"}
         "204": {description: No current authority. Discard previous app assets.}
+        "304": {description: Current authority unchanged.}
+        "412": {description: Authority changed between pages. Discard partial envelope.}
         default: {$ref: "#/components/responses/Problem"}
   /admin-tokens:
     get:
@@ -344,6 +404,82 @@ paths:
           content:
             application/json:
               schema: {$ref: "#/components/schemas/ScreenPreferences"}
+        default: {$ref: "#/components/responses/Problem"}
+  /cache-policy:
+    get:
+      tags: [operator]
+      operationId: getCachePolicy
+      security: [{operatorToken: []}]
+      x-required-scopes: [node_read]
+      responses:
+        "200":
+          description: Fleet default for what screens save to disk.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CachePolicy"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      tags: [operator]
+      operationId: updateCachePolicy
+      security: [{operatorToken: []}]
+      x-required-scopes: [node_write]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CachePolicy"}
+      responses:
+        "200":
+          description: Saved fleet default.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/CachePolicy"}
+        default: {$ref: "#/components/responses/Problem"}
+  /nodes/{nodeId}/cache:
+    get:
+      tags: [operator]
+      operationId: getNodeCache
+      security: [{operatorToken: []}]
+      x-required-scopes: [node_read]
+      parameters: [{$ref: "#/components/parameters/NodeId"}]
+      responses:
+        "200":
+          description: Effective policy, override and the screen's last cache report.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NodeCache"}
+        default: {$ref: "#/components/responses/Problem"}
+    put:
+      tags: [operator]
+      operationId: updateNodeCache
+      security: [{operatorToken: []}]
+      x-required-scopes: [node_write]
+      parameters: [{$ref: "#/components/parameters/NodeId"}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/CacheOverride"}
+      responses:
+        "200":
+          description: Replaced the screen's override. An empty object follows the fleet default.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NodeCache"}
+        default: {$ref: "#/components/responses/Problem"}
+  /nodes/{nodeId}/cache/clear:
+    post:
+      tags: [operator]
+      operationId: clearNodeCache
+      security: [{operatorToken: []}]
+      x-required-scopes: [node_write]
+      parameters: [{$ref: "#/components/parameters/NodeId"}]
+      responses:
+        "202":
+          description: Clear requested. The screen applies it at its next sync.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/NodeCache"}
         default: {$ref: "#/components/responses/Problem"}
   /nodes/{nodeId}/status:
     get:
@@ -485,6 +621,32 @@ paths:
                 expectedChoiceRevision: {type: integer, minimum: 1}
       responses:
         "204": {description: Attached the screen's previous app assignment without interrupting playback.}
+        default: {$ref: "#/components/responses/Problem"}
+  /playback-history:
+    get:
+      tags: [operator]
+      operationId: listPlaybackHistory
+      description: Observed playback, newest first. Supply nodeId, mediaId or both. The time range includes intervals already in progress at its start. Failed attempts may have no start.
+      security: [{operatorToken: []}]
+      x-required-scopes: [assignment_read]
+      parameters:
+        - {in: query, name: nodeId, schema: {$ref: "#/components/schemas/Id"}}
+        - {in: query, name: mediaId, schema: {$ref: "#/components/schemas/Id"}}
+        - {in: query, name: from, description: Inclusive start of the time range., schema: {type: string, format: date-time}}
+        - {in: query, name: until, description: Exclusive end of the time range., schema: {type: string, format: date-time}}
+        - {$ref: "#/components/parameters/PageCursor"}
+        - {$ref: "#/components/parameters/PageLimit"}
+      responses:
+        "200":
+          description: Direct playback and programmes reported by apps.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, page]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/PlaybackInterval"}}
+                  page: {$ref: "#/components/schemas/PageInfo"}
         default: {$ref: "#/components/responses/Problem"}
   /imports:
     get:
@@ -1893,6 +2055,8 @@ paths:
     post:
       tags: [player, app]
       operationId: createAppToken
+      parameters:
+        - {name: X-Cuelight-Managed-Cache, in: header, schema: {type: string, const: "2"}}
       description: >-
         Mints a 24h app token for a web media item with appAccess. Refused with 403 unless the
         node's current assignment targets that media item.
@@ -2912,6 +3076,26 @@ components:
           description: The trusted TCP peer address; present only when authMethod is network.
         scopes: {type: array, items: {type: string}}
         capabilities: {type: object, additionalProperties: {type: boolean}}
+    PlaybackInterval:
+      type: object
+      required: [id, nodeId, screen, generation, source, lastSeen, outcome]
+      properties:
+        id: {type: integer, format: int64}
+        nodeId: {$ref: "#/components/schemas/Id"}
+        screen: {type: string}
+        generation: {type: integer, format: int64}
+        source: {type: string, enum: [direct, app]}
+        mediaId: {$ref: "#/components/schemas/Id"}
+        title: {type: string}
+        channel: {type: string}
+        requester: {type: string}
+        startedAt: {type: string, format: date-time}
+        lastSeen: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+        outcome: {type: string, enum: [playing, played, unknown, failed]}
+        stopReason: {type: string}
+        gapCount: {type: integer, minimum: 1, description: Number of unobserved gaps between matching app reports.}
+        gapSeconds: {type: number, minimum: 0, description: Total unobserved seconds inside the interval.}
     PageInfo:
       type: object
       required: [nextCursor, previousCursor, hasMore]
@@ -3178,6 +3362,7 @@ components:
         expiresAt: {type: string, format: date-time}
         apiUrl: {type: string, format: uri, description: "Public API base of the control plane, e.g. https://control.example/api/v1."}
         appAssets: {type: boolean, description: Native launch may expose app asset resolution. File access requires a current signed manifest.}
+        managedCache: {type: boolean, description: Native launch has an app grant for managed cache nominations.}
     AppContext:
       type: object
       additionalProperties: false
@@ -3229,10 +3414,14 @@ components:
     AppAssetScope:
       type: object
       additionalProperties: false
-      required: [appMediaId, appOrigin, deploymentId, mediaIds]
+      required: [appMediaId, appOrigin, deploymentId]
+      oneOf:
+        - required: [mediaIds]
+        - required: [readyFiles]
       properties:
         appMediaId: {$ref: "#/components/schemas/Id"}
         appOrigin: {type: string, description: Canonical origin of the published app URL.}
+        readyFiles: {type: boolean, const: true, description: Include current and future ready passive files from the app library.}
         deploymentId: {$ref: "#/components/schemas/Id"}
         mediaIds:
           type: array
@@ -3252,7 +3441,7 @@ components:
           additionalProperties: false
           required: [v, node, credentialEpoch, generation, releaseDigest, appOrigin, revision, issuedAt, expiresAt, assets]
           properties:
-            v: {type: integer, const: 1}
+            v: {type: integer, enum: [1, 2]}
             node: {$ref: "#/components/schemas/Id"}
             credentialEpoch: {$ref: "#/components/schemas/Id"}
             generation: {type: integer, format: int64, minimum: 1}
@@ -3263,7 +3452,7 @@ components:
             expiresAt: {type: string, format: date-time}
             assets:
               type: array
-              maxItems: 128
+              maxItems: 4096
               items:
                 type: object
                 additionalProperties: false
@@ -3271,9 +3460,10 @@ components:
                 properties:
                   id: {$ref: "#/components/schemas/Id"}
                   sha256: {type: string, pattern: "^[a-f0-9]{64}$"}
-                  bytes: {type: integer, format: int64, minimum: 1, maximum: 536870912}
+                  bytes: {type: integer, format: int64, minimum: 1}
                   mime: {type: string}
-                  priority: {type: integer, minimum: 0, maximum: 127}
+                  priority: {type: integer, minimum: 0, maximum: 4095}
+                  streaming: {type: boolean}
     SignalExchange:
       type: object
       description: Maximum 16 KiB. Send state and seq together. Only repeat a sequence for a heartbeat.
@@ -3379,6 +3569,58 @@ components:
     ScreenUIScale:
       type: string
       enum: [auto, compact, normal, large, extra-large]
+    CachePolicy:
+      type: object
+      additionalProperties: false
+      required: [enabled, maxBytes, minFreeBytes, backgroundBytesPerSec]
+      properties:
+        enabled: {type: boolean}
+        maxBytes: {type: integer, format: int64, minimum: 1}
+        minFreeBytes: {type: integer, format: int64, minimum: 0}
+        backgroundBytesPerSec: {type: integer, format: int64, minimum: 0, description: Limit for background downloads. 0 is unlimited.}
+    CacheOverride:
+      type: object
+      additionalProperties: false
+      description: One screen's departure from the fleet default. An omitted field follows the default.
+      properties:
+        enabled: {type: boolean}
+        maxBytes: {type: integer, format: int64, minimum: 1}
+        minFreeBytes: {type: integer, format: int64, minimum: 0}
+        backgroundBytesPerSec: {type: integer, format: int64, minimum: 0}
+    CachedFile:
+      type: object
+      required: [digest, bytes, state]
+      properties:
+        digest: {type: string}
+        bytes: {type: integer, format: int64, minimum: 0}
+        state: {type: string, enum: [ready, partial, pinned]}
+        title: {type: string, description: "Library title, when the file is a library item."}
+    NodeCacheReport:
+      type: object
+      required: [usedBytes, reservedBytes, freeBytes, budgetBytes, bytesFetched, bytesServed, reclaimedBytes, protectedBytes, files, truncated]
+      properties:
+        usedBytes: {type: integer, format: int64}
+        reservedBytes: {type: integer, format: int64}
+        freeBytes: {type: integer, format: int64}
+        budgetBytes: {type: integer, format: int64}
+        bytesFetched: {type: integer, format: int64}
+        bytesServed: {type: integer, format: int64}
+        reclaimedBytes: {type: integer, format: int64}
+        protectedBytes: {type: integer, format: int64}
+        files: {type: array, maxItems: 4096, items: {$ref: "#/components/schemas/CachedFile"}}
+        truncated: {type: boolean}
+        lastError: {type: string, maxLength: 256}
+    NodeCache:
+      type: object
+      required: [nodeId, policy, override, clearPending]
+      properties:
+        supported: {type: boolean, description: "Does the current player support cache policies? Absent before the first capability report."}
+        nodeId: {$ref: "#/components/schemas/Id"}
+        policy: {$ref: "#/components/schemas/CachePolicy"}
+        override: {$ref: "#/components/schemas/CacheOverride"}
+        report: {$ref: "#/components/schemas/NodeCacheReport"}
+        reportedAt: {type: string, format: date-time}
+        clearPending: {type: boolean}
     ScreenPreferences:
       type: object
       required: [galleryMode, uiScale]

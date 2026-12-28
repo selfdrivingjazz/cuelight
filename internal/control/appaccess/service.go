@@ -27,6 +27,7 @@ const DefaultTTL = 24 * time.Hour
 
 // Grant binds an app token to one assignment and credential epoch.
 type Grant struct {
+	ManagedCache    bool
 	ChoiceRevision  int64
 	NodeID          string
 	NodeName        string
@@ -39,10 +40,11 @@ type Grant struct {
 // Token is a freshly minted bearer token; only its hash is stored. APIURL is
 // the control plane's public API base the page should call.
 type Token struct {
-	Token     string    `json:"token"`
-	ExpiresAt time.Time `json:"expiresAt"`
-	APIURL    string    `json:"apiUrl"`
-	AppAssets bool      `json:"appAssets,omitempty"`
+	Token        string    `json:"token"`
+	ExpiresAt    time.Time `json:"expiresAt"`
+	APIURL       string    `json:"apiUrl"`
+	AppAssets    bool      `json:"appAssets,omitempty"`
+	ManagedCache bool      `json:"managedCache,omitempty"`
 }
 
 type Repository interface {
@@ -58,7 +60,7 @@ type Repository interface {
 type Service struct {
 	Repository Repository
 	// AssetLaunch is only configured on native player token issuance.
-	AssetLaunch func(context.Context, []byte) (bool, error)
+	AssetLaunch func(context.Context, []byte) (enabled, managed bool, err error)
 	// APIURL is the public API base (https://<control>/api/v1) handed to
 	// pages; empty lets handlers derive it from the request.
 	APIURL string
@@ -111,7 +113,7 @@ func (s *Service) mint(ctx context.Context, grant Grant) (Token, error) {
 	}
 	issued := Token{Token: token, ExpiresAt: grant.ExpiresAt, APIURL: s.APIURL}
 	if s.AssetLaunch != nil {
-		issued.AppAssets, err = s.AssetLaunch(ctx, hash)
+		issued.AppAssets, issued.ManagedCache, err = s.AssetLaunch(ctx, hash)
 		if err != nil {
 			return Token{}, err
 		}

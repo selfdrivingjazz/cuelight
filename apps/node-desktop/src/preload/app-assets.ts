@@ -16,6 +16,7 @@ if (capabilities) {
   contextBridge.exposeInMainWorld("cuelightAssets", {
     resolveAsset: lookup(false),
     ...(capabilities.join && { joinAsset: lookup(true) }),
+    ...(capabilities.managed && { managed: true }),
     onFrameFailure(callback: (failure: FrameFailure) => void): () => void {
       const listener = (_event: Electron.IpcRendererEvent, failure: FrameFailure) => callback(failure);
       ipcRenderer.on("assets:frame-failure", listener);

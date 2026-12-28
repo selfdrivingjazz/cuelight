@@ -1678,7 +1678,7 @@ var commandUsage = map[string][]string{
 	"config":           {"cuelight config [show]"},
 	"token":            {"cuelight token list", "cuelight token revoke [--idempotency-key KEY] TOKEN_ID"},
 	"editor-links":     {"cuelight editor-links revoke (--id TOKEN_ID | --all)"},
-	"app-assets":       {"cuelight app-assets grant --app-media-id ID --app-origin ORIGIN --deployment-id ID --media-ids ID,ID", "cuelight app-assets list", "cuelight app-assets revoke GRANT_ID"},
+	"app-assets":       {"cuelight app-assets grant --app-media-id ID --app-origin ORIGIN --deployment-id ID (--media-ids ID,ID | --ready-files)", "cuelight app-assets list", "cuelight app-assets revoke GRANT_ID"},
 	"enrollment-token": {"cuelight enrollment-token create [--idempotency-key KEY]"},
 	"recovery-token":   {"cuelight recovery-token create [--idempotency-key KEY] NODE_ID"},
 	"node":             {"cuelight node list", "cuelight node show NODE_ID", "cuelight node preferences NODE_ID [--gallery on|off] [--ui-scale auto|compact|normal|large|extra-large]", "cuelight node remote-link NODE_ID"},

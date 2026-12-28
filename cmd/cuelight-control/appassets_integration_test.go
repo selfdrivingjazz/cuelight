@@ -23,6 +23,7 @@ import (
 	"github.com/selfdrivingjazz/cuelight/internal/control/media"
 	"github.com/selfdrivingjazz/cuelight/internal/control/operatorapi"
 	"github.com/selfdrivingjazz/cuelight/internal/media/localcas"
+	"github.com/selfdrivingjazz/cuelight/internal/player/client"
 	"github.com/selfdrivingjazz/cuelight/internal/protocol"
 )
 
@@ -85,11 +86,15 @@ func TestAppAssetAuthority(t *testing.T) {
 	path := func(d string) string { return "/player/artifacts/" + d + "/content" }
 	var backend, appToken string
 	generation := 0
+	managed := false
 	do := func(method, target, body, as string, want int) []byte {
 		t.Helper()
 		r := httptest.NewRequest(method, "https://cuelight.test:8470/api/v1"+target, strings.NewReader(body))
 		r.RemoteAddr = "198.51.100.7:9000"
 		r.Header.Set("Content-Type", "application/json")
+		if managed {
+			r.Header.Set("X-Cuelight-Managed-Cache", "2")
+		}
 		switch as {
 		case "operator":
 			r.RemoteAddr = "192.0.2.10:40000"
@@ -362,4 +367,75 @@ func TestAppAssetAuthority(t *testing.T) {
 	if err := db.QueryRow(`SELECT count(DISTINCT action),bool_or(strpos(result::text,$1)>0 OR strpos(result::text,$2)>0) FROM audit_events WHERE action LIKE 'app_assets.%'`, backend, appToken).Scan(&count, &leaked); err != nil || count != 3 || leaked {
 		t.Fatal("audit", count, leaked, err)
 	}
+	do("DELETE", grants+"/"+grant.ID, "", "operator", 204)
+	scope = fmt.Sprintf(`{"appMediaId":%q,"appOrigin":"https://app.example","deploymentId":%q,"readyFiles":true}`, web, deployment)
+	do("POST", grants, strings.TrimSuffix(scope, "}")+`,"mediaIds":["`+allowed+`"]}`, "operator", 400)
+	issue()
+	mint(false) // old players keep streaming
+	managed = true
+	do("POST", nominations, input, "service", 401) // backend cannot opt a legacy player in
+	mint(true)
+	do("POST", nominations, input, "service", 403) // must have a current report
+	do("POST", "/player/cache", `{"files":[]}`, "native", 200)
+	const late = "f0000000-1234-4012-8000-123456789abc"
+	lateDigest := add(late, "newly programmed")
+	exec(`UPDATE artifacts SET size_bytes=2147483648 WHERE digest=$1`, lateDigest)
+	input = body(item + `,{"id":"` + late + `","priority":129}`)
+	nominate()
+	m = read().Manifest
+	if m.V != 2 || len(m.Assets) != 2 || m.Assets[1].SHA256 != lateDigest || m.Assets[1].Bytes != 2<<30 {
+		t.Fatal("new file not eligible under managed scope", m)
+	}
+	managed = false
+	do("GET", poll, "", "native", 204)
+	do("POST", nominations, body(item), "service", 401)
+	managed = true
+	exec(`UPDATE node_cache SET enabled=false`)
+	do("GET", path(digest), "", "native", 200)
+	do("POST", nominations, input, "service", 403)
+	exec(`UPDATE node_cache SET enabled=true`)
+	nominate()
+	if read().Manifest.Revision <= m.Revision {
+		t.Fatal("re-enable must supersede the withdrawn authority")
+	}
+	// Page an actual signed rotation through the player client. Each ID
+	// references the same source, so only one stored file is needed.
+	exec(`WITH added AS (
+		INSERT INTO assets(id,name) SELECT gen_random_uuid(),'Clip' FROM generate_series(1,513) RETURNING id
+	), bound AS (
+		INSERT INTO asset_artifacts(asset_id,artifact_digest,role) SELECT id,$1,'original' FROM added RETURNING asset_id
+	) INSERT INTO media(id,asset_id,title,created_by,updated_by)
+		SELECT asset_id,asset_id,'Paged',$2,$2 FROM bound`, digest, actor)
+	if err := db.QueryRow(`SELECT json_build_object('deploymentId',$1::text,'assets',
+		json_agg(json_build_object('id',id,'priority',0,'streaming',true,'sha256',$2::text) ORDER BY id))::text
+		FROM media WHERE title='Paged'`, deployment, digest).Scan(&input); err != nil {
+		t.Fatal(err)
+	}
+	nominate()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		leaf := &x509.Certificate{DNSNames: []string{protocol.NodeSANPrefix + node}, SerialNumber: big.NewInt(42)}
+		r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}, VerifiedChains: [][]*x509.Certificate{{leaf}}}
+		r.RemoteAddr = "198.51.100.7:9000"
+		h.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	consumer, err := client.New(client.Config{BaseURL: server.URL + "/api/v1", ServerCAPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumer.CloseIdleConnections()
+	all, date, err := consumer.GetAppAssets(t.Context())
+	if err != nil || all == nil || len(all.Manifest.Assets) != 513 || !all.Manifest.Assets[512].Streaming ||
+		appassets.Verify(*all, config.PublisherKeyID, publisher.Public().(ed25519.PublicKey), date) != nil {
+		t.Fatalf("incomplete or unauthenticated rotation: %v", err)
+	}
+	if same, _, err := consumer.GetAppAssets(t.Context()); err != nil || same != all {
+		t.Fatalf("conditional poll changed signed authority: %v", err)
+	}
+	do("DELETE", grants+"/"+grant.ID, "", "operator", 204)
+	if revoked, _, err := consumer.GetAppAssets(t.Context()); err != nil || revoked != nil {
+		t.Fatal("conditional poll retained revoked authority", err)
+	}
+	withdrawn()
+	do("POST", nominations, input, "service", 401)
 }

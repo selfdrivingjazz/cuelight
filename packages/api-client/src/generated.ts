@@ -78,7 +78,7 @@ export interface paths {
         };
         get: operations["listAppAssetGrants"];
         put?: never;
-        /** @description Pin one app-access web media URL and deployment to an explicit collection of ready files. Revoke the previous grant before replacing it. */
+        /** @description Pin one app URL and deployment to explicit media IDs or opt in to all ready file media readable by the app. Revoke the previous grant before replacing it. */
         post: operations["createAppAssetGrant"];
         delete?: never;
         options?: never;
@@ -111,8 +111,40 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Replace one screen's nominations (64 KiB maximum). Control intersects unique media IDs with the grant and signs up to 1 GiB of unique files in priority order. An empty list withdraws all files. */
+        /** @description Replace one screen's nominations. An empty list withdraws all files. Legacy requests allow 128 files, 64 KiB and 1 GiB total. Managed requests require a capable native app session and allow 4096 entries in 1 MiB. Players apply their own budgets. */
         post: operations["nominateAppAssets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/player/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["syncPlayerCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/player/cache/prefetch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["acquirePlayerPrefetch"];
         delete?: never;
         options?: never;
         head?: never;
@@ -213,6 +245,54 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["updateScreenPreferences"];
+        trace?: never;
+    };
+    "/cache-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCachePolicy"];
+        put: operations["updateCachePolicy"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/cache": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getNodeCache"];
+        put: operations["updateNodeCache"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/nodes/{nodeId}/cache/clear": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["clearNodeCache"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/nodes/{nodeId}/status": {
@@ -326,6 +406,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["adoptOverride"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/playback-history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Observed playback, newest first. Supply nodeId, mediaId or both. The time range includes intervals already in progress at its start. Failed attempts may have no start. */
+        get: operations["listPlaybackHistory"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1986,6 +2083,33 @@ export interface components {
                 [key: string]: boolean;
             };
         };
+        PlaybackInterval: {
+            /** Format: int64 */
+            id: number;
+            nodeId: components["schemas"]["Id"];
+            screen: string;
+            /** Format: int64 */
+            generation: number;
+            /** @enum {string} */
+            source: "direct" | "app";
+            mediaId?: components["schemas"]["Id"];
+            title?: string;
+            channel?: string;
+            requester?: string;
+            /** Format: date-time */
+            startedAt?: string;
+            /** Format: date-time */
+            lastSeen: string;
+            /** Format: date-time */
+            endedAt?: string;
+            /** @enum {string} */
+            outcome: "playing" | "played" | "unknown" | "failed";
+            stopReason?: string;
+            /** @description Number of unobserved gaps between matching app reports. */
+            gapCount?: number;
+            /** @description Total unobserved seconds inside the interval. */
+            gapSeconds?: number;
+        };
         PageInfo: {
             nextCursor: string | null;
             previousCursor: string | null;
@@ -2188,6 +2312,8 @@ export interface components {
             apiUrl: string;
             /** @description Native launch may expose app asset resolution. File access requires a current signed manifest. */
             appAssets?: boolean;
+            /** @description Native launch has an app grant for managed cache nominations. */
+            managedCache?: boolean;
         };
         AppContext: {
             nodeId: components["schemas"]["Id"];
@@ -2236,16 +2362,21 @@ export interface components {
             appMediaId: components["schemas"]["Id"];
             /** @description Canonical origin of the published app URL. */
             appOrigin: string;
+            /**
+             * @description Include current and future ready passive files from the app library.
+             * @constant
+             */
+            readyFiles?: true;
             deploymentId: components["schemas"]["Id"];
-            mediaIds: components["schemas"]["Id"][];
-        };
+            mediaIds?: components["schemas"]["Id"][];
+        } & (unknown | unknown);
         AppAssetEnvelope: {
             keyId: string;
             /** Format: byte */
             signature: string;
             manifest: {
-                /** @constant */
-                v: 1;
+                /** @enum {integer} */
+                v: 1 | 2;
                 node: components["schemas"]["Id"];
                 credentialEpoch: components["schemas"]["Id"];
                 /** Format: int64 */
@@ -2265,6 +2396,7 @@ export interface components {
                     bytes: number;
                     mime: string;
                     priority: number;
+                    streaming?: boolean;
                 }[];
             };
         };
@@ -2344,6 +2476,69 @@ export interface components {
         };
         /** @enum {string} */
         ScreenUIScale: "auto" | "compact" | "normal" | "large" | "extra-large";
+        CachePolicy: {
+            enabled: boolean;
+            /** Format: int64 */
+            maxBytes: number;
+            /** Format: int64 */
+            minFreeBytes: number;
+            /**
+             * Format: int64
+             * @description Limit for background downloads. 0 is unlimited.
+             */
+            backgroundBytesPerSec: number;
+        };
+        /** @description One screen's departure from the fleet default. An omitted field follows the default. */
+        CacheOverride: {
+            enabled?: boolean;
+            /** Format: int64 */
+            maxBytes?: number;
+            /** Format: int64 */
+            minFreeBytes?: number;
+            /** Format: int64 */
+            backgroundBytesPerSec?: number;
+        };
+        CachedFile: {
+            digest: string;
+            /** Format: int64 */
+            bytes: number;
+            /** @enum {string} */
+            state: "ready" | "partial" | "pinned";
+            /** @description Library title, when the file is a library item. */
+            title?: string;
+        };
+        NodeCacheReport: {
+            /** Format: int64 */
+            usedBytes: number;
+            /** Format: int64 */
+            reservedBytes: number;
+            /** Format: int64 */
+            freeBytes: number;
+            /** Format: int64 */
+            budgetBytes: number;
+            /** Format: int64 */
+            bytesFetched: number;
+            /** Format: int64 */
+            bytesServed: number;
+            /** Format: int64 */
+            reclaimedBytes: number;
+            /** Format: int64 */
+            protectedBytes: number;
+            files: components["schemas"]["CachedFile"][];
+            truncated: boolean;
+            lastError?: string;
+        };
+        NodeCache: {
+            /** @description Does the current player support cache policies? Absent before the first capability report. */
+            supported?: boolean;
+            nodeId: components["schemas"]["Id"];
+            policy: components["schemas"]["CachePolicy"];
+            override: components["schemas"]["CacheOverride"];
+            report?: components["schemas"]["NodeCacheReport"];
+            /** Format: date-time */
+            reportedAt?: string;
+            clearPending: boolean;
+        };
         ScreenPreferences: {
             galleryMode: boolean;
             uiScale: components["schemas"]["ScreenUIScale"];
@@ -3252,6 +3447,7 @@ export interface operations {
                             appOrigin: string;
                             deploymentId: components["schemas"]["Id"];
                             mediaIds: components["schemas"]["Id"][];
+                            readyFiles?: boolean;
                         }[];
                     };
                 };
@@ -3312,7 +3508,9 @@ export interface operations {
     nominateAppAssets: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Cuelight-Managed-Cache"?: "2";
+            };
             path?: never;
             cookie?: never;
         };
@@ -3323,6 +3521,8 @@ export interface operations {
                     assets: {
                         id: components["schemas"]["Id"];
                         priority: number;
+                        /** @description Managed only. Keep this file's rank but do not prefetch while it streams. */
+                        streaming?: boolean;
                         /** @description Exact original or rendition digest for this ID. Omit for the original. A mismatch skips the file. */
                         sha256?: string;
                     }[];
@@ -3340,7 +3540,43 @@ export interface operations {
             default: components["responses"]["Problem"];
         };
     };
-    getPlayerAppAssets: {
+    syncPlayerCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NodeCacheReport"] & {
+                    clearedId?: components["schemas"]["Id"];
+                };
+            };
+        };
+        responses: {
+            /** @description Effective cache policy and most recent clear request. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        /** Format: int64 */
+                        maxBytes: number;
+                        /** Format: int64 */
+                        minFreeBytes: number;
+                        /** Format: int64 */
+                        backgroundBytesPerSec: number;
+                        clearId?: components["schemas"]["Id"];
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    acquirePlayerPrefetch: {
         parameters: {
             query?: never;
             header?: never;
@@ -3349,9 +3585,42 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Signed app-assets.v1 envelope (64 KiB maximum, valid for at most six hours). Use the player artifact endpoint for bytes. */
+            /** @description Permission to use a background download slot for 25 seconds. Does not authorize content. */
             200: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        granted: boolean;
+                    };
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getPlayerAppAssets: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-Cuelight-Managed-Cache"?: "2";
+                /** @description Next page offset from X-Cuelight-Next. Requires If-Match. */
+                "X-Cuelight-Offset"?: number;
+                "If-Match"?: string;
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Signed app-assets envelope (v1 64 KiB, managed v2 1 MiB, valid for at most six hours). Use the player artifact endpoint for bytes. */
+            200: {
+                headers: {
+                    /** @description Signed revision validator. */
+                    ETag?: string;
+                    /** @description Append more assets with the same ETag before signature verification. */
+                    "X-Cuelight-Next"?: number;
                     [name: string]: unknown;
                 };
                 content: {
@@ -3360,6 +3629,20 @@ export interface operations {
             };
             /** @description No current authority. Discard previous app assets. */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Current authority unchanged. */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authority changed between pages. Discard partial envelope. */
+            412: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3543,6 +3826,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScreenPreferences"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getCachePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fleet default for what screens save to disk. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CachePolicy"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateCachePolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CachePolicy"];
+            };
+        };
+        responses: {
+            /** @description Saved fleet default. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CachePolicy"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    getNodeCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective policy, override and the screen's last cache report. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeCache"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    updateNodeCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CacheOverride"];
+            };
+        };
+        responses: {
+            /** @description Replaced the screen's override. An empty object follows the fleet default. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeCache"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    clearNodeCache: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                nodeId: components["parameters"]["NodeId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Clear requested. The screen applies it at its next sync. */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NodeCache"];
                 };
             };
             default: components["responses"]["Problem"];
@@ -3766,6 +4168,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    listPlaybackHistory: {
+        parameters: {
+            query?: {
+                nodeId?: components["schemas"]["Id"];
+                mediaId?: components["schemas"]["Id"];
+                /** @description Inclusive start of the time range. */
+                from?: string;
+                /** @description Exclusive end of the time range. */
+                until?: string;
+                /** @description Opaque, server-issued keyset cursor. */
+                cursor?: components["parameters"]["PageCursor"];
+                limit?: components["parameters"]["PageLimit"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Direct playback and programmes reported by apps. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["PlaybackInterval"][];
+                        page: components["schemas"]["PageInfo"];
+                    };
+                };
             };
             default: components["responses"]["Problem"];
         };
@@ -5806,7 +6242,9 @@ export interface operations {
     createAppToken: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Cuelight-Managed-Cache"?: "2";
+            };
             path?: never;
             cookie?: never;
         };
