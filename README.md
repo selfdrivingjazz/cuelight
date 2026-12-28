@@ -833,7 +833,8 @@ read the same information through MCP `get_cache_policy` and `get_node_cache`.
   current and incoming schedule windows together. The player evicts the
   oldest unpinned files first, protecting playback, rollback, active
   placements and in-flight downloads. If the batch cannot fit, the player
-  rejects it rather than evicting live content.
+  streams media or schedules when the signed release allows it. It rejects
+  cache-only releases rather than evicting live content.
 - **Hosted browsers, smart TVs and Android WebView:** use online playback.
   Each media URL expires within two hours. Rotating or revoking the parent
   credential invalidates it immediately for new requests. The page refreshes

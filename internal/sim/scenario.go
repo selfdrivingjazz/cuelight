@@ -66,6 +66,11 @@ func RunScenario(ctx context.Context, config ScenarioConfig) error {
 	digestBytes := sha256.Sum256(config.Data)
 	digest := hex.EncodeToString(digestBytes[:])
 	payload := release.PayloadV1{SchemaVersion: release.SchemaVersion, MinimumProtocolVersion: release.ProtocolV1, Playback: release.PlaybackPayload{AssetID: "asset-1", Fit: "fit", Loop: true, Volume: 50, AllowedDeliveryMode: []string{runtime.DeliveryStream, runtime.DeliveryCacheThenPlay}}, Artifacts: []release.Artifact{{Digest: digest, Size: int64(len(config.Data)), MediaType: "video/mp4"}}}
+	if config.Name == "insufficient-capacity" {
+		// This scenario must exercise failure to fit a required download.
+		// A dual-mode release can keep playing via its signed stream.
+		payload.Playback.AllowedDeliveryMode = []string{runtime.DeliveryCacheThenPlay}
+	}
 	envelope, err := release.Sign("release-1", "publisher-1", payload, publisherPrivate)
 	if err != nil {
 		return err
