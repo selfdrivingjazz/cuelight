@@ -6,7 +6,6 @@ import path from "node:path";
 import QRCode from "qrcode";
 import { isVersion } from "../shared/version";
 import { AppAssetDocument, type AssetEndpoint, assetEndpoint, assetPreferences, supportsAppAssets } from "./app-assets";
-import { AppWatchdog, type WatchdogTiming, watchdogTiming } from "./app-watchdog";
 import { blendInto, parseComposition, parsePlacements } from "./composition-model";
 import { CompositionStage } from "./composition-stage";
 import { watchAppRenderer } from "./kiosk";
@@ -24,28 +23,12 @@ interface ManagedOutput {
   origin: string;
   appContext?: boolean;
   qr?: string;
-  /** Reported dead so the sidecar relaunches it; its picture stays until then. */
-  silent?: boolean;
-}
-
-/** One app document's reports. A staged document keeps its own until it is committed. */
-interface AppLaunch {
-  view: WebContentsView;
-  control: string;
-  page: URL;
-  key: string;
-  committed: boolean;
-  /** Control accepted a report while the document was still staged. */
-  reported?: boolean;
-  /** Where the last accepted report went, up to `/app`. */
-  reportBase?: string;
 }
 
 interface PendingApp {
   view?: WebContentsView;
   overlay?: WebContentsView;
   assets?: AppAssetDocument;
-  launch?: AppLaunch;
 }
 
 /** The desktop side a membership's renderer endpoint reports to. */
@@ -105,16 +88,8 @@ export class RendererServer {
   private sentScreenContext?: string;
   /** Set while a closed output's frame is held for a replacement (see handoverMs). */
   private handover?: NodeJS.Timeout;
-  private readonly watchdog: AppWatchdog;
-  private watchdogTick?: NodeJS.Timeout;
-  /** The committed app document, when it has control access. */
-  private live?: AppLaunch;
-  /** Start times of report requests still in flight. */
-  private readonly reportsInFlight = new Map<number, number>();
 
-  constructor(private readonly delegate: OutputHost, private readonly webPartition: string, private readonly tunnel?: NetworkTunnel, private readonly timing: WatchdogTiming = watchdogTiming) {
-    this.watchdog = new AppWatchdog(timing);
-  }
+  constructor(private readonly delegate: OutputHost, private readonly webPartition: string, private readonly tunnel?: NetworkTunnel) {}
 
   async start(): Promise<string> {
     if (this.baseUrl) return this.baseUrl;
@@ -125,91 +100,7 @@ export class RendererServer {
     const address = this.server.address();
     if (!address || typeof address === "string") throw new Error("renderer server did not bind TCP");
     this.baseUrl = `http://127.0.0.1:${address.port}`;
-    this.watchdogTick = setInterval(() => void this.checkApp(), this.timing.tickMs);
     return this.baseUrl;
-  }
-
-  private async checkApp(): Promise<void> {
-    const output = this.output;
-    const live = this.live;
-    if (!output?.appContext || output.silent || this.pendingApp || this.viewKind !== "app" || live?.view !== this.view || !live) return;
-    if (await this.watchdog.silent(this.onAir, () => this.reachable(live)) && this.output === output) output.silent = true;
-  }
-
-  /** Whether relaunching could work: control answers and the app page would load. */
-  private async reachable(launch: AppLaunch): Promise<boolean> {
-    const session = launch.view.webContents.session;
-    const get = async (url: string, init?: RequestInit) => {
-      const response = await session.fetch(url, { ...init, cache: "no-store", signal: AbortSignal.timeout(5000) });
-      await response.body?.cancel();
-      return response;
-    };
-    try {
-      // Ask along the path reports take, which may be all the app can use to
-      // reach control. A made-up bearer makes a relay ask control to refuse it.
-      const [control, page] = await Promise.all([
-        get(`${launch.reportBase ?? `${launch.control}/app`}/signals:sequence`, { headers: { Authorization: "Bearer reachability-probe" }, credentials: "omit" }),
-        get(launch.page.href),
-      ]);
-      return control.status < 500 && control.status !== 429 && page.ok;
-    } catch {
-      return false;
-    }
-  }
-
-  /** Watches the reports an app document with control access sends, before it loads. */
-  private watchReports(view: WebContentsView, target: URL): AppLaunch | undefined {
-    const api = new URLSearchParams(target.hash.slice(1)).get("cuelight-api")?.replace(/\/+$/, "");
-    if (!api || !webURL(api)) return;
-    const page = new URL(target.origin + target.pathname + target.search);
-    const key = `${this.assignment} ${target.origin}${target.pathname}`;
-    const launch: AppLaunch = { view, control: api, page, key, committed: false, reportBase: this.live?.key === key ? this.live.reportBase : undefined };
-    // The launch being staged and the live one may share a session, so each
-    // replacement of the listeners still serves both.
-    const staged = () => this.pendingApp?.launch;
-    const report = (details: { webContentsId?: number; method: string; url: string }) => {
-      const owner = [this.live, staged(), launch].find((candidate) => candidate && !candidate.view.webContents.isDestroyed() && candidate.view.webContents.id === details.webContentsId);
-      const url = webURL(details.url);
-      if (!owner || details.method !== "POST" || !url?.pathname.endsWith("/app/signals:exchange")) return;
-      // An app reports to control directly, or through a relay on its own origin.
-      return url.origin === new URL(owner.control).origin || url.origin === owner.page.origin ? { owner, url } : undefined;
-    };
-    const filter = { urls: ["*://*/*app/signals:exchange"] };
-    const sent = this.reportsInFlight;
-    const webRequest = view.webContents.session.webRequest;
-    webRequest.onSendHeaders(filter, (details) => {
-      if (report(details)) sent.set(details.id, performance.now());
-    });
-    webRequest.onErrorOccurred(filter, (details) => {
-      const started = sent.get(details.id);
-      sent.delete(details.id);
-      if (!report(details)?.owner.committed) return;
-      if (details.error !== "net::ERR_ABORTED") this.watchdog.failed();
-      else if (started !== undefined) this.watchdog.cancelled(performance.now() - started);
-    });
-    webRequest.onCompleted(filter, (details) => {
-      sent.delete(details.id);
-      const match = report(details);
-      if (!match) return;
-      const { owner, url } = match;
-      const status = details.statusCode;
-      if (status >= 200 && status < 300) {
-        owner.reportBase = url.origin + url.pathname.slice(0, -"/signals:exchange".length);
-        if (owner.committed) this.watchdog.reported();
-        else owner.reported = true;
-      // A missing endpoint sends an app to its legacy route; that is no failure.
-      } else if (owner.committed && status !== 404 && status !== 405) this.watchdog.failed();
-    });
-    return launch;
-  }
-
-  /** The staged document loaded: its reports are the ones that count now. */
-  private commitReports(launch: AppLaunch | undefined): void {
-    this.live = launch;
-    if (!launch) return;
-    launch.committed = true;
-    this.watchdog.watch(launch.key);
-    if (launch.reported) this.watchdog.reported();
   }
 
   hasOutput(): boolean { return Boolean(this.output) || this.handover !== undefined; }
@@ -314,7 +205,6 @@ export class RendererServer {
   }
 
   async close(): Promise<void> {
-    clearInterval(this.watchdogTick);
     this.cancelPendingApp();
     this.endHandover();
     this.output = undefined;
@@ -571,7 +461,6 @@ export class RendererServer {
       }
       prepareAppLaunch(target, this.screenContext(Boolean(output.qr)));
       if (endpoint) pending.assets = new AppAssetDocument(view.webContents, target, endpoint);
-      pending.launch = this.watchReports(view, target);
       let failed = false;
       view.webContents.once("did-navigate", (_event, _url, status) => { failed = status >= 400; });
       await view.webContents.loadURL(target.href);
@@ -590,7 +479,6 @@ export class RendererServer {
     this.closeStage();
     this.output = output;
     this.assets = pending.assets;
-    this.commitReports(pending.launch);
     this.appSlot = slot;
     this.overlay = pending.overlay;
     this.sentScreenContext = undefined;
@@ -866,7 +754,7 @@ export class RendererServer {
     const windowID = match?.[1];
     if (windowID && request.method === "GET") {
       const contents = this.view?.webContents;
-      const active = this.output?.id === decodeURIComponent(windowID) && !this.output.silent && (this.stage ? this.stage.alive()
+      const active = this.output?.id === decodeURIComponent(windowID) && (this.stage ? this.stage.alive()
         : contents && !contents.isDestroyed() && !contents.isCrashed() && (!this.assets || this.assets.active()));
       return active ? this.json(response, 200, { alive: true }) : this.problem(response, 404, "renderer window not found");
     }

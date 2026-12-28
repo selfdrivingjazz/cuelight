@@ -620,40 +620,6 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
   t.diagnostic(`Verified ${film.size} picture + ${audio.size} audio bytes, ${fetched.bytesFetched} native bytes, ${browserRequests} HTTP media requests from browser`);
 });
 
-test("A silent assigned app recovers after a network change", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
-  const { browser, assign, media, origin, events } = await fixture(t, {
-    single: true, managed: true, async prepare({ post, base }) {
-      await post(`${base}/channels`, { number: 17, name: "Station" });
-      return [];
-    },
-  });
-  const appPage = previous => browser.contexts().flatMap(c => c.pages()).find(p => p !== previous && p.url().startsWith(`${origin}/guide/`));
-  const reported = page => page.waitForResponse(r => r.request().method() === "POST" && r.url().endsWith("/signals:exchange") && r.ok(), { timeout: 45000 });
-  await assign({ mediaId: media.id }, "stream", 0);
-  const page = await until("assigned app", () => appPage());
-  await reported(page);
-  const session = await page.context().newCDPSession(page);
-  await session.send("Network.enable");
-  const change = offline => session.send("Network.emulateNetworkConditions", { offline, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-  await change(true);
-  // Simulate a committed guide whose heartbeat no longer reaches control.
-  // Keep control and the guide page itself reachable after reconnection.
-  let dropped = 0;
-  await page.route("**/app/signals:exchange", route => { dropped++; return route.abort("connectionreset"); });
-  await change(false);
-  const restored = performance.now();
-  await until("first missed heartbeat", () => dropped > 0, 40000);
-  assert.ok(await page.evaluate(() => navigator.onLine));
-  const next = await until("fresh app session", () => appPage(page), 265000);
-  const elapsed = performance.now() - restored;
-  assert.ok(elapsed >= 150000, "reloaded before the silence threshold");
-  await reported(next);
-  assert.ok(next !== page && page.isClosed());
-  const changes = (await events()).filter(e => e.type === "assignment_changed");
-  assert.ok(changes.length < 2, "recovered only after reassignment");
-  t.diagnostic(`Relaunched after ${Math.round(elapsed)}ms; ${dropped} missed exchanges, new page reported successfully`);
-});
-
 async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {
   const stack = await fixture(t, { single: true, async prepare({ api, dir, post, base }) {
     const files = [];
