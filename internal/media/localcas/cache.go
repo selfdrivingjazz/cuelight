@@ -47,6 +47,9 @@ type CachePlan struct {
 	PrefetchLimit int64
 	Priorities    map[string]int
 	Managed       bool
+	// DiscardPartial starts a fresh progressive transfer at Reserve instead
+	// of making a foreground reader wait for recovered bytes to be verified.
+	DiscardPartial bool
 }
 
 type reservation struct {
@@ -153,9 +156,19 @@ func (s *Store) prepareLocked(plan CachePlan, stats *CacheStats, purge bool, inc
 	}
 	var used, spec, evictable int64
 	var victims []*cacheItem
+	discarded := false
 	for i := range items {
 		item := &items[i]
 		digest := item.Digest
+		if incoming != nil && plan.DiscardPartial && item.Partial && digest == plan.Prefetch {
+			// Reserve excludes live writers, readers and final objects.
+			// Do not credit any prefix or sparse EOF against this transfer.
+			if err := os.Remove(item.path); err != nil {
+				return err
+			}
+			discarded = true
+			continue
+		}
 		size := item.Bytes
 		if p := s.pending[digest]; p != nil {
 			size = p.size
@@ -186,6 +199,15 @@ func (s *Store) prepareLocked(plan CachePlan, stats *CacheStats, purge bool, inc
 		}
 		evictable += size
 		victims = append(victims, item)
+	}
+	if discarded && plan.AvailableNow != nil {
+		// An open descriptor can keep unlinked data allocated. Measure
+		// before choosing victims as well as after any further eviction.
+		reserved = s.remainingLocked()
+		free, err = plan.available()
+		if err != nil {
+			return err
+		}
 	}
 	need := used - (plan.MaxBytes - plan.Required)
 	if speculative {
@@ -323,7 +345,7 @@ func (s *Store) inventoryLocked(plan CachePlan, purge bool, incoming *reservatio
 				// Never hash on inventory, including the first pre-assignment
 				// report. Charge abandoned sparse EOF conservatively. Only a
 				// matching admission may attempt recovery, outside all locks.
-				if incoming == nil || plan.Prefetch != digest {
+				if incoming == nil || plan.Prefetch != digest || plan.DiscardPartial {
 					add(path, digest, info, true, true)
 					continue
 				}

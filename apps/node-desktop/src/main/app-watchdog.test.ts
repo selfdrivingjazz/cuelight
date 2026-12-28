@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { AppWatchdog } from "./app-watchdog";
 
-const timing = { silenceMs: 180_000, maxSilenceMs: 720_000, probeAfterMs: 60_000, tickMs: 30_000 };
+const timing = { silenceMs: 180_000, maxSilenceMs: 720_000, probeAfterMs: 60_000, tickMs: 30_000, pollMs: 10_000 };
 
 function harness() {
   const state = { now: 0, online: true };
@@ -47,27 +47,28 @@ describe("AppWatchdog", () => {
     expect(await run(720_000)).toEqual([720_000]);
   });
 
-  it("lets sequences keep a fast reel alive only while exchanges are not refused", async () => {
+  it("lets cancelled polls keep a fast reel alive, but not hung or failing reports", async () => {
     const { state, watchdog, run } = harness();
     watchdog.watch("a");
-    watchdog.sequenced();
+    watchdog.cancelled(1000);
     expect(await run(900_000)).toEqual([]);
-    watchdog.reported();
-    const reel = async (cuts: number, rejected: boolean) => {
+    const reel = async (cuts: number, cut: () => void) => {
       let fired = 0;
-      for (let cut = 0; cut < cuts; cut++) {
+      for (let n = 0; n < cuts; n++) {
         state.now += 6000;
-        if (rejected) watchdog.rejected();
-        watchdog.sequenced();
+        cut();
         if (await watchdog.silent(true, async () => true)) fired++;
       }
       return fired;
     };
-    expect(await reel(100, false)).toBe(0);
-    // One refusal wears off; refusals on every cut do not.
-    watchdog.rejected();
-    expect(await reel(100, false)).toBe(0);
-    expect(await reel(30, true)).toBe(1);
+    watchdog.reported();
+    expect(await reel(100, () => watchdog.cancelled(6000))).toBe(0);
+    // One failure wears off.
+    watchdog.failed();
+    expect(await reel(100, () => watchdog.cancelled(6000))).toBe(0);
+    expect(await reel(30, () => { watchdog.failed(); watchdog.cancelled(6000); })).toBe(1);
+    watchdog.reported();
+    expect(await reel(70, () => watchdog.cancelled(20_000))).toBe(1);
   });
 
   it("forgets the history for another assignment and ignores a hidden screen", async () => {

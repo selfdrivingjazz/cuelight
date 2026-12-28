@@ -6,9 +6,11 @@ export interface WatchdogTiming {
   /** Silence after which reachability is checked, so an outage is never counted. */
   probeAfterMs: number;
   tickMs: number;
+  /** How long control holds a report exchange before it must answer. */
+  pollMs: number;
 }
 
-export const watchdogTiming: WatchdogTiming = { silenceMs: 3 * 60_000, maxSilenceMs: 60 * 60_000, probeAfterMs: 60_000, tickMs: 30_000 };
+export const watchdogTiming: WatchdogTiming = { silenceMs: 3 * 60_000, maxSilenceMs: 60 * 60_000, probeAfterMs: 60_000, tickMs: 30_000, pollMs: 10_000 };
 
 /**
  * Notices an app that used to report to control and went quiet although control
@@ -20,7 +22,7 @@ export class AppWatchdog {
   private reporting = false;
   private heard = 0;
   private relaunched = -Infinity;
-  private refused = -Infinity;
+  private broken = -Infinity;
   private wait: number;
 
   constructor(private readonly timing: WatchdogTiming = watchdogTiming, private readonly now: () => number = () => performance.now()) {
@@ -32,7 +34,7 @@ export class AppWatchdog {
     if (key !== this.key) {
       this.key = key;
       this.reporting = false;
-      this.relaunched = this.refused = -Infinity;
+      this.relaunched = this.broken = -Infinity;
       this.wait = this.timing.silenceMs;
     }
     this.heard = this.now();
@@ -41,22 +43,22 @@ export class AppWatchdog {
   /** Control accepted a report exchange. Only this shows the app reports at all. */
   reported(): void {
     this.reporting = true;
-    this.refused = -Infinity;
+    this.broken = -Infinity;
     this.alive();
   }
 
   /**
-   * Control gave the app a sequence for a changed report. A fast reel aborts
-   * every long poll before it answers, leaving this as its only sign of life,
-   * but it must not cover for exchanges that control is refusing.
+   * The app cancelled a report it sent `ageMs` ago. A fast reel does that to
+   * every long poll before its answer is due, so it is the only sign of life
+   * there. One left hanging longer, or any while reports are failing, is not.
    */
-  sequenced(): void {
-    if (this.reporting && this.now() - this.refused > this.timing.probeAfterMs) this.alive();
+  cancelled(ageMs: number): void {
+    if (this.reporting && ageMs < this.timing.pollMs && this.now() - this.broken > this.timing.probeAfterMs) this.alive();
   }
 
-  /** Control refused a report exchange. */
-  rejected(): void {
-    this.refused = this.now();
+  /** A report was refused or never arrived. */
+  failed(): void {
+    this.broken = this.now();
   }
 
   private alive(): void {

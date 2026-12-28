@@ -174,7 +174,7 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 		}
 	}
 	for _, flight := range f.flights {
-		blocked := f.byDigest[flight.asset.SHA256].Streaming && !flight.recovering()
+		blocked := f.byDigest[flight.asset.SHA256].Streaming
 		if !f.allowedContentLocked(flight.asset) || !flight.urgent && (blocked || !f.retainLocked(flight.asset, f.policy().MaxBytes)) {
 			flight.cancel()
 		} else {

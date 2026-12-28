@@ -69,6 +69,9 @@ func (s *Store) Reserve(plan CachePlan) (*Reservation, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
+	if plan.DiscardPartial && s.readers[digest] > 0 {
+		return nil, ErrCacheFull
+	}
 	p := &reservation{size: plan.Required, headroom: plan.DiskHeadroom, recoverPrefix: -1}
 	if err := s.prepareLocked(plan, nil, false, p); err != nil {
 		return nil, err

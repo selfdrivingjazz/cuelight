@@ -109,6 +109,175 @@ func TestReservationDeclinedJoinKeepsRecoveryBoundary(t *testing.T) {
 	}
 }
 
+func TestDiscardPartialStartsOneJoinableColdTransfer(t *testing.T) {
+	for _, kind := range []string{"prefix", "unpromoted", "sparse", "short seek"} {
+		t.Run(kind, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const data = "abcdefgh"
+			p := specPlan(data)
+			p.MaxBytes, p.DiscardPartial = p.Required, true
+			path := s.prefetchPath(p.Prefetch)
+			if kind == "sparse" || kind == "short seek" {
+				path = s.seekPath(p.Prefetch) + "-2"
+			}
+			old, err := os.Create(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer old.Close()
+			prefix := "XX"
+			if kind == "unpromoted" {
+				prefix = data
+			}
+			if _, err := old.WriteString(prefix); err != nil {
+				t.Fatal(err)
+			}
+			if kind == "sparse" || kind == "short seek" {
+				offset := p.Required - 1
+				if kind == "short seek" {
+					offset--
+				}
+				if _, err := old.WriteAt([]byte("X"), offset); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p.Progress = func(int64) { t.Fatal("foreground hashed stale disk bytes") }
+			r, err := s.Reserve(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.Recovered() {
+				t.Fatal("new foreground transfer still waiting for recovery")
+			}
+			ch := make(chan struct{})
+			calls := 0
+			obj, err := r.Resume(t.Context(), ch, func(w io.WriterAt, off int64) error {
+				calls++
+				select {
+				case <-ch:
+				default:
+					t.Fatal("cold transfer not joinable")
+				}
+				if off != 0 {
+					t.Fatalf("started at stale offset %d", off)
+				}
+				if _, err := w.WriteAt([]byte("ab"), 0); err != nil {
+					return err
+				}
+				f, release, err := s.OpenPartialPinned(p.Prefetch)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b, err := io.ReadAll(f)
+				release()
+				if err != nil || string(b) != "ab" {
+					t.Fatalf("old bytes exposed: %q, %v", b, err)
+				}
+				_, err = w.WriteAt([]byte(data[2:]), 2)
+				return err
+			})
+			if err != nil || calls != 1 {
+				t.Fatalf("got %d transfers, %v", calls, err)
+			}
+			if _, err := s.Reserve(p); !errors.Is(err, os.ErrExist) {
+				t.Fatalf("overwrote a promoted file: %v", err)
+			}
+			if b, err := os.ReadFile(obj.Path); err != nil || string(b) != data {
+				t.Fatalf("lost verified file: %q, %v", b, err)
+			}
+		})
+	}
+}
+
+func TestDiscardPartialReservesWholeFileAfterUnlink(t *testing.T) {
+	for _, kind := range []string{"still allocated", "released", "space unknown"} {
+		t.Run(kind, func(t *testing.T) {
+			s, err := New(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			other, err := s.Reserve(specPlan("1234"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer other.Release()
+			p := specPlan("abcdefgh")
+			p.MaxBytes, p.MinFreeBytes, p.DiskHeadroom, p.DiscardPartial = 12, 100, WriteHeadroom, true
+			path := s.seekPath(p.Prefetch) + "-4"
+			if err := os.WriteFile(path, []byte("abcd\x00\x00gh"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			p.AvailableNow = func() (int64, error) {
+				free := p.MinFreeBytes + p.DiskHeadroom + 4 // existing reservation
+				if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+					switch kind {
+					case "released":
+						return free + 8, nil
+					case "space unknown":
+						return 0, syscall.EIO
+					}
+				}
+				return free + 4, nil // enough only for a resumed transfer
+			}
+			r, err := s.Reserve(p)
+			if kind != "released" {
+				want := ErrCacheFull
+				if kind == "space unknown" {
+					want = ErrSpaceUnknown
+				}
+				if !errors.Is(err, want) {
+					t.Fatalf("counted discarded bytes toward disk floor: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Release()
+			stats, err := s.MaintainCache(CachePlan{MaxBytes: 12, Available: WriteHeadroom + 12}, false)
+			if err != nil || stats.Reserved != 12 || stats.Used != 0 {
+				t.Fatalf("not fully reserved: %+v %v", stats, err)
+			}
+		})
+	}
+}
+
+func TestDiscardPartialProtectsReaderAfterWriterStops(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := specPlan("abcd")
+	var release func()
+	_, err = s.ResumePut(t.Context(), p, nil, func(w io.WriterAt, off int64) error {
+		if _, err := w.WriteAt([]byte("ab"), off); err != nil {
+			return err
+		}
+		_, release, err = s.OpenPartialPinned(p.Prefetch)
+		return err
+	})
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	p.DiscardPartial = true
+	if _, err := s.Reserve(p); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("displaced active decoder: %v", err)
+	}
+	release()
+	p.DiscardPartial = false
+	r, err := s.Reserve(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Release()
+	if !r.Recovered() {
+		t.Fatal("lost the protected prefix")
+	}
+}
+
 func TestReservationKeepsFilesystemHeadroomAcrossWriters(t *testing.T) {
 	s, err := New(t.TempDir())
 	if err != nil {

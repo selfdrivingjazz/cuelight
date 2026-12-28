@@ -1,7 +1,6 @@
 package runtime
 
 import (
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -49,7 +48,7 @@ func TestCacheDamagedRequiredResumeRetriesSameAssignment(t *testing.T) {
 }
 
 func TestCacheRecoveredBytesNeverReachDecoderBeforeVerification(t *testing.T) {
-	for _, kind := range []string{"prefix", "seek"} {
+	for _, kind := range []string{"prefix", "seek", "damaged final", "active recovery"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				h, c, f, m := managedHarness(t, 64)
@@ -64,46 +63,49 @@ func TestCacheRecoveredBytesNeverReachDecoderBeforeVerification(t *testing.T) {
 				if kind == "seek" {
 					name, data = "seek-"+a.SHA256+"-2", "XX\x00d"
 				}
-				if err = os.WriteFile(filepath.Join(root, ".tmp", name), []byte(data), 0600); err != nil {
+				path := filepath.Join(root, ".tmp", name)
+				if kind == "damaged final" {
+					path = filepath.Join(root, "sha256", a.SHA256[:2], a.SHA256)
+					if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+						t.Fatal(err)
+					}
+					data = "xxxx"
+				}
+				if err = os.WriteFile(path, []byte(data), 0600); err != nil {
 					t.Fatal(err)
 				}
 				h.runtime.syncCache(t.Context())
 				src := &heldSource{c.assetController, map[string]*io.PipeWriter{}}
 				f.source = src
 				defer f.stopFlights()
-				join := func() {
-					t.Helper()
-					start := time.Now()
-					w := bridgeRequest(f.bridge, f.token, "POST", "/play", fmt.Sprintf(`{"id":%q,"sha256":%q}`, a.ID, a.SHA256), "")
-					if w.Code != 404 || time.Since(start) >= 5*time.Second {
-						t.Fatalf("uncertain join did not immediately defer: %d after %v", w.Code, time.Since(start))
-					}
+				want := []string{"abcd"}
+				if kind == "active recovery" {
+					f.bridge.control.startAfter = time.Time{}
+					f.mu.Lock()
+					f.startFlightLocked(a, false)
+					f.mu.Unlock()
+					synctest.Wait()
+					want = []string{"cd", "abcd"}
 				}
-				join()
-				for _, chunk := range []string{"cd", "abcd"} {
-					synctest.Wait()
-					m.Revision++
-					m.Assets[0].Streaming = true
-					activateAssets(t, h, f, m)
-					time.Sleep(6 * time.Second)
-					join()
-					synctest.Wait()
-					if f.resolve(a.ID, a.SHA256) != "" {
-						t.Fatal("corrupt prefix became a verified hit")
-					}
-					pipe := src.pipes[a.SHA256]
-					if pipe == nil {
-						t.Fatalf("missing upstream for %q: %v", chunk, c.gets)
-					}
-					if _, err := io.WriteString(pipe, chunk); err != nil {
-						t.Fatal(err)
-					}
+				start := time.Now()
+				handle := playPath(t, f, a)
+				if time.Since(start) >= 5*time.Second {
+					t.Fatal("playback blocked on verification")
 				}
 				synctest.Wait()
-				if !slices.Equal(c.gets, []string{"cd", "abcd"}) || c.releases != 1 {
-					t.Fatalf("repair restarted or failed: %v leases released %d", c.gets, c.releases)
+				if kind != "active recovery" && c.leases != 0 {
+					t.Fatalf("playback borrowed a background permit (%d requests)", c.leases)
 				}
-				got := bridgeRequest(f.bridge, f.token, "GET", playPath(t, f, a), "", "")
+				if f.resolve(a.ID, a.SHA256) != "" || !slices.Equal(c.gets, want) {
+					t.Fatalf("did not start a single fresh transfer: %v", c.gets)
+				}
+				pipe := src.pipes[a.SHA256]
+				if _, err := io.WriteString(pipe, "abcd"); err != nil {
+					t.Fatal(err)
+				}
+				pipe.Close()
+				synctest.Wait()
+				got := bridgeRequest(f.bridge, f.token, "GET", handle, "", "")
 				if got.Code != 200 || got.Body.String() != "abcd" {
 					t.Fatalf("wrong decoder bytes: %d %q", got.Code, got.Body.String())
 				}

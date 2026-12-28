@@ -179,27 +179,21 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 		f.mu.Unlock()
 		return context.Canceled
 	}
-	plan.Now, plan.Pinned, plan.Priorities = f.clock.Now(), f.pinsLocked(), f.priorities
+	plan.Now, plan.Pinned, plan.Priorities = f.clock.Now(), f.pinsLocked(f.handoffs), f.priorities
 	if !managed && flight.urgent {
 		plan.Priorities = maps.Clone(f.priorities)
 		plan.Priorities[a.SHA256] = -1
 	}
+	plan.DiscardPartial = managed && flight.urgent
 	reservation, err := f.cache.Reserve(plan)
-	if err == nil && managed && reservation.Recovered() {
-		// Return a miss immediately. Recovered extents are not safe to
-		// serve progressively, and a whole-file hash can take minutes.
-		flight.urgent = false
-		close(flight.deferred)
+	if err == nil && managed {
+		flight.recovering = reservation.Recovered()
 	}
 	f.mu.Unlock()
 	if err != nil {
 		return err
 	}
 	if f.leases != nil {
-		if flight.recovering() && !flight.heldLease && !flight.acquire(ctx) {
-			reservation.Release()
-			return errLeaseUnavailable
-		}
 		leaseCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
 		go flight.renewLease(leaseCtx, done)
@@ -287,13 +281,13 @@ func (f *assetFeed) checkCached(ctx context.Context, a appassets.Asset) error {
 	return nil
 }
 
-func (f *assetFeed) pinsLocked() map[string]bool {
-	if len(f.playing) == 0 && len(f.handoffs) == 0 {
+func (f *assetFeed) pinsLocked(handoffs map[string]int) map[string]bool {
+	if len(f.playing) == 0 && len(handoffs) == 0 {
 		return f.pins
 	}
-	pins := make(map[string]bool, len(f.pins)+len(f.playing)+len(f.handoffs))
+	pins := make(map[string]bool, len(f.pins)+len(f.playing)+len(handoffs))
 	maps.Copy(pins, f.pins)
-	for digest := range f.handoffs {
+	for digest := range handoffs {
 		pins[digest] = true
 	}
 	for _, digest := range f.playing {
@@ -304,9 +298,11 @@ func (f *assetFeed) pinsLocked() map[string]bool {
 
 func (f *assetFeed) discard(digest string, observed os.FileInfo) error {
 	f.mu.Lock()
-	pins := f.pinsLocked()
+	// A provisional handoff protects admission from eviction, not the
+	// damaged object it is trying to replace. Keep real playback pins.
+	err := f.cache.DiscardCorrupt(digest, observed, f.pinsLocked(nil))
 	f.mu.Unlock()
-	if err := f.cache.DiscardCorrupt(digest, observed, pins); err != nil {
+	if err != nil {
 		return err
 	}
 	// Re-enter normal admission, including pressure and priority checks.

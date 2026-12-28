@@ -145,11 +145,11 @@ async function publish(api, dir, width, duration = 6, height = 180, fastStart = 
   execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", `testsrc2=size=${width}x${height}:rate=${fps}:duration=${duration}`,
     "-c:v", "libx264", "-threads", "2", "-g", String(fps * 2), ...(long ? ["-preset", "veryfast", "-crf", "40"] : []),
     ...(fastStart ? ["-movflags", "+faststart"] : ["-preset", "ultrafast"]), file]);
-  return uploadVideo(api, name, readFileSync(file));
+  return uploadMedia(api, name, readFileSync(file), "video/mp4");
 }
 
-async function uploadVideo(api, name, bytes) {
-  const upload = await api("uploads", { name, length: bytes.length, mediaType: "video/mp4" });
+async function uploadMedia(api, name, bytes, mediaType) {
+  const upload = await api("uploads", { name, length: bytes.length, mediaType });
   for (let offset = 0; offset < bytes.length; offset += 512 * 1024) {
     await api(`uploads/${upload.id}`, bytes.subarray(offset, offset + 512 * 1024), "PATCH",
       { "Content-Type": "application/offset+octet-stream", "Upload-Offset": String(offset) });
@@ -507,41 +507,63 @@ test("A cold tune retries after both servers become reachable", { skip: !process
 // only. The OS stays online and the test never dispatches a reconnect event.
 test("Managed sparse recovery across server-only outages", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
   let source;
-  const { browser, assign, media, origin, files, cas, intact, api, nodeId, server, guide, events } = await fixture(t, {
-    single: true, managed: true, cacheBytes: 512 << 20, async prepare({ api, dir, post, base }) {
+  const tail = { after: Infinity, held: false, release: Promise.withResolvers() };
+  t.after(() => tail.release.resolve());
+  const { browser, assign, media, origin, files, cas, intact, server, guide, events } = await fixture(t, {
+    single: true, managed: true, tail, cacheBytes: 512 << 20, async prepare({ api, dir, post, base }) {
       const block = join(dir, "block.mp4"), reel = join(dir, "reel.mp4");
       execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=6",
         "-c:v", "libx264", "-threads", "2", "-g", "48", "-b:v", "1500k", "-minrate", "1500k", "-maxrate", "1500k",
         "-bufsize", "1500k", "-x264-params", "nal-hrd=cbr", block]);
       execFileSync("ffmpeg", ["-v", "error", "-stream_loop", "199", "-i", block, "-c", "copy", "-movflags", "+faststart", reel]);
       source = readFileSync(reel);
-      const clip = await uploadVideo(api, "reel.mp4", source);
-      const channel = await post(`${base}/channels`, { number: 86, name: "Film" });
+      const clip = await uploadMedia(api, "reel.mp4", source, "video/mp4");
+      const bed = join(dir, "silence.mp3");
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", "60", "-b:a", "96k", bed]);
+      const audio = await uploadMedia(api, "silence.mp3", readFileSync(bed), "audio/mpeg");
+      const channel = await post(`${base}/channels`, { number: 86, name: "Film",
+        audioBed: { level: 1, policy: "mix", tracks: [{ mediaId: audio.id, durationSeconds: 60 }] } });
       const startsAt = Date.now() - 1000;
       await post(`channels/${channel.id}/blocks`, { title: "Reel", startsAt: new Date(startsAt),
-        endsAt: new Date(startsAt + 1200000), mediaId: clip.id, seekPolicy: "live" });
+        endsAt: new Date(startsAt + 1200000), mediaId: clip.id, seekPolicy: "restart" });
       const ready = await until("eligible source", async () => (await api(`media/${clip.id}`, undefined, "GET")).renditions?.[0], 30000);
       assert.equal(ready.digest, clip.digest);
-      return [clip];
+      return [clip, audio];
     },
   });
-  const [film] = files;
+  const [film, audio] = files;
+  const total = film.size + audio.size;
   const tmp = resolve(dirname(cas(film)), "../../.tmp");
   const prefix = Math.floor(source.length / 2);
-  const partial = join(tmp, `prefetch-${film.digest}`);
+  // Save a station via the guide. Only the next session is the playback
+  // under test: a saved tune, not the manual surfing grace period.
+  await assign({ mediaId: media.id }, "stream", 0);
+  const app = previous => browser.contexts().flatMap(c => c.pages()).find(p => p !== previous && p.url().startsWith(`${origin}/guide/`));
+  const first = await until("guide", () => app());
+  await first.locator('[data-runtime-state="ready"]').waitFor();
+  await first.keyboard.press("Enter");
+  await first.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
+  assert.equal(intact(film), false);
   const seek = join(tmp, `seek-${film.digest}-${prefix}`);
   mkdirSync(tmp, { recursive: true });
+  writeFileSync(join(tmp, `prefetch-${audio.digest}`), Buffer.alloc(Math.floor(audio.size / 2), 0xa5), { flag: "wx" });
   const fd = openSync(seek, "wx", 0o600);
   try {
     writeSync(fd, source, 0, prefix, 0);
     writeSync(fd, Buffer.alloc(65536, 0xa5), 0, 65536, source.length - 65536);
   } finally { closeSync(fd); }
   assert.ok(statSync(seek).blocks * 512 < source.length * 0.6);
-  const rate = backgroundBytesPerSec => api(`nodes/${nodeId}/cache`, { backgroundBytesPerSec }, "PUT");
-  await rate(125000);
-  await assign({ mediaId: media.id }, "stream", 0);
-  const page = await until("guide", () => browser.contexts().flatMap(c => c.pages()).find(p => p.url().startsWith(`${origin}/guide/`)));
-  await page.locator('[data-runtime-state="ready"]').waitFor();
+  // Count from before the new document loads. A zero HTTP request count
+  // rules out browser bytes even for cancelled, partial or failed responses.
+  let browserRequests = 0;
+  for (const context of browser.contexts()) context.on("request", request => {
+    const url = new URL(request.url());
+    if (/^https?:$/.test(url.protocol) && (request.resourceType() === "media" || files.some(f => url.pathname.endsWith(`/media/${f.id}/content`)))) browserRequests++;
+  });
+  tail.after = 4 << 20;
+  const tuned = performance.now();
+  await assign({ mediaId: media.id }, "stream", 1);
+  const page = await until("saved guide", () => app(first));
   const reports = [];
   page.on("response", response => {
     if (response.request().method() === "POST" && response.url().endsWith("/signals:exchange")) {
@@ -576,66 +598,26 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
     await until("resumed reports", () => reports.includes("playing"), 40000)
       .finally(() => t.diagnostic(`Exchange responses: ${reports.join(", ")}`));
   };
-  const tuned = performance.now();
-  page.on("response", r => {
-    if (r.request().resourceType() === "media") t.diagnostic(`Media response ${r.status()}, ${r.headers()["content-range"]}`);
+  assert.equal((await frame(640)).local, true);
+  t.diagnostic(`First frame ${Math.round(performance.now()-tuned)}ms from reassignment, half of ${source.length} bytes previously on disk`);
+  assert.ok(tail.held && !intact(film));
+  assert.equal(browserRequests, 0);
+  assert.ok(!existsSync(seek));
+  tail.release.resolve();
+  await page.waitForFunction(() => {
+    const bed = document.querySelector("audio");
+    return bed?.currentSrc.startsWith("cuelight-asset:") && !bed.paused && bed.currentTime > 0;
   });
-  await page.keyboard.press("Enter");
-  assert.equal((await frame(640)).local, false);
-  t.diagnostic(`Half of ${source.length} bytes on disk; first stream frame ${Math.round(performance.now()-tuned)}ms`);
-  await until("paced native policy", async () => (await api(`nodes/${nodeId}/cache`, undefined, "GET")).policy.backgroundBytesPerSec === 125000);
-  const joinFilm = () => page.evaluate(({ id, digest }) => window.cuelightAssets.joinAsset(id, digest), film);
-  await until("background recovery", async () => {
-    if (existsSync(partial) && statSync(partial).size > prefix) return true;
-    assert.equal(await joinFilm(), null);
-  }, 50000);
-  const probe = async () => {
-    const start = performance.now();
-    assert.equal(await joinFilm(), null);
-    const elapsed = performance.now() - start;
-    assert.ok(elapsed < 5000);
-    t.diagnostic(`Native join deferred after ${Math.ceil(elapsed)}ms`);
-    assert.equal(await page.evaluate(({ id, digest }) => window.cuelightAssets.resolveAsset(id, digest), film), null);
-    const digest = await page.evaluate(async size => {
-      const url = document.querySelector("video").currentSrc;
-      if (url.startsWith("cuelight-asset:")) throw Error("unverified local video");
-      const response = await fetch(url, { headers: { Range: `bytes=${size - 65536}-` } });
-      if (response.status !== 206) throw Error(`unexpected range ${response.status}`);
-      return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", await response.arrayBuffer())), b => b.toString(16).padStart(2, "0")).join("");
-    }, film.size);
-    assert.equal(digest, sha256(source.subarray(-65536)));
-  };
-  await probe();
-  await delay(6500);
-  await probe();
-  const retained = statSync(partial).size;
-  assert.ok(retained - prefix > 0 && retained - prefix < 2 << 20);
+  await until("verified picture and audio", () => intact(audio) && intact(film), 65000);
+  const stats = async () => (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched >= total)?.data;
+  const fetched = await until("first transfer report", stats, 45000);
+  assert.equal(fetched.bytesFetched, total);
+  assert.equal(browserRequests, 0);
   await interrupt(130000, 640);
-  await until("resume after outage", async () => {
-    if (existsSync(partial) && statSync(partial).size > retained + 65536) return true;
-    assert.equal(await joinFilm(), null);
-  }, 35000);
-  await probe();
-  // Only the interrupted native fill is rate-limited. Finish the remaining
-  // large transfer at loopback speed instead of benchmarking the link.
-  await rate(0);
-  // A broken connection may end a lease. Exercise the real bridge on
-  // subsequent join attempts just as we do at the next programme boundary.
-  let last = performance.now();
-  await until("verified resumed file", async () => {
-    if (intact(film)) return true;
-    if (performance.now() - last >= 5000) {
-      const { report, policy } = await api(`nodes/${nodeId}/cache`, undefined, "GET");
-      t.diagnostic(`Prefix ${existsSync(partial) ? statSync(partial).size : "-"}, requested rate ${policy.backgroundBytesPerSec}, fetched ${report?.bytesFetched}, error ${report?.lastError ?? "-"}`);
-      await joinFilm();
-      last = performance.now();
-    }
-  }, 85000);
-  assert.ok(await joinFilm());
-  const stats = await until("native transfer report", async () => (await events()).find(e => e.type === "app_assets_cache" &&
-    e.data.bytesFetched >= film.size - prefix)?.data, 40000);
-  assert.ok(stats.bytesFetched <= film.size - prefix + 65536, `duplicate native transfer: ${stats.bytesFetched}`);
-  t.diagnostic(`Verified ${film.size} bytes, native bytes including interrupted reads: ${stats.bytesFetched}`);
+  assert.equal((await frame(640)).local, true);
+  assert.equal((await stats()).bytesFetched, total);
+  assert.equal(browserRequests, 0);
+  t.diagnostic(`Verified ${film.size} picture + ${audio.size} audio bytes, ${fetched.bytesFetched} native bytes, ${browserRequests} HTTP media requests from browser`);
 });
 
 test("A silent assigned app recovers after a network change", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
