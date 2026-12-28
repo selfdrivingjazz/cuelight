@@ -349,7 +349,10 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
   const fallback = single ? undefined : await publish(api, dir, 384, 60);
   const uploaded = clips.reduce((sum, clip) => sum + clip.size, 0);
   if (long) assert.ok(long.size > uploaded); // Budget holds either this programme or both short cuts.
-  const cableEnv = { ...env, CUELIGHT_URL: controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
+  // The old document may still be streaming as the saved station loads.
+  // Keep that traffic off the socket gate reserved for the native player.
+  const relay = managed && tail ? await gate(cleanup, serverPort) : undefined;
+  const cableEnv = { ...env, CUELIGHT_URL: relay ? `https://${host}:${relay.port}` : controlUrl, CUELIGHT_TOKEN: issue("media_read,media_write"), CUELIGHT_CA_FILE: ca,
     CABLE_DB_PATH: join(dir, "cable.db"), PORT: String(cablePort), HOST: host, CABLE_PUBLIC_URL: origin };
   const startCable = () => service(cleanup, process.execPath, ["src/server/main.ts"], cableEnv, cable);
   const stop = startCable();
@@ -406,7 +409,7 @@ async function fixture(t, { binary = player, single = false, tail, prepare, live
   const events = async () => (await api(`nodes/${nodeId}/events?limit=100`, undefined, "GET")).items;
   const assign = (target, deliveryMode, expectedGeneration) => api(`nodes/${nodeId}/assignment`,
     { ...target, deliveryMode, expectedGeneration }, "PUT", { "If-Match": `"generation:${expectedGeneration}"` });
-  return { browser, guide, api, assign, events, clips, media, origin, server, grant, long, startsAt, cas, intact, uploaded, fallback, files, startControl, stopControl, nodeId };
+  return { browser, guide, api, assign, events, clips, media, origin, server, relay, grant, long, startsAt, cas, intact, uploaded, fallback, files, startControl, stopControl, nodeId };
 }
 
 test("Managed rotation streams while surfing, caches once, and reopens locally", async t => {
@@ -505,17 +508,23 @@ test("A cold tune retries after both servers become reachable", { skip: !process
 
 // Explicit long outage trial. The gateways sever control and guide sockets
 // only. The OS stays online and the test never dispatches a reconnect event.
-test("Managed sparse recovery across server-only outages", { skip: !process.env.CUELIGHT_RECOVERY }, async t => {
+for (const fault of ["after verification", "during download", "stalled cache with saving switched off"]) {
+  test(`Managed sparse recovery: ${fault}`, { skip: !process.env.CUELIGHT_RECOVERY }, t => recoverManaged(t, fault));
+}
+
+async function recoverManaged(t, fault) {
+  const during = fault === "during download";
   let source;
   const tail = { after: Infinity, held: false, release: Promise.withResolvers() };
   t.after(() => tail.release.resolve());
-  const { browser, assign, media, origin, files, cas, intact, server, guide, events } = await fixture(t, {
+  const { browser, assign, media, origin, files, cas, intact, server, relay, guide, api, nodeId } = await fixture(t, {
     single: true, managed: true, tail, cacheBytes: 512 << 20, async prepare({ api, dir, post, base }) {
       const block = join(dir, "block.mp4"), reel = join(dir, "reel.mp4");
       execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=24:duration=6",
         "-c:v", "libx264", "-threads", "2", "-g", "48", "-b:v", "1500k", "-minrate", "1500k", "-maxrate", "1500k",
         "-bufsize", "1500k", "-x264-params", "nal-hrd=cbr", block]);
-      execFileSync("ffmpeg", ["-v", "error", "-stream_loop", "199", "-i", block, "-c", "copy", "-movflags", "+faststart", reel]);
+      // The interrupted case must reach a natural wrap within this trial.
+      execFileSync("ffmpeg", ["-v", "error", "-stream_loop", during ? "4" : "199", "-i", block, "-c", "copy", "-movflags", "+faststart", reel]);
       source = readFileSync(reel);
       const clip = await uploadMedia(api, "reel.mp4", source, "video/mp4");
       const bed = join(dir, "silence.mp3");
@@ -525,7 +534,8 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
         audioBed: { level: 1, policy: "mix", tracks: [{ mediaId: audio.id, durationSeconds: 60 }] } });
       const startsAt = Date.now() - 1000;
       await post(`channels/${channel.id}/blocks`, { title: "Reel", startsAt: new Date(startsAt),
-        endsAt: new Date(startsAt + 1200000), mediaId: clip.id, seekPolicy: "restart" });
+        endsAt: new Date(startsAt + 1200000), seekPolicy: "restart",
+        ...(during ? { segments: Array(40).fill({ mediaId: clip.id, durationSeconds: 30 }) } : { mediaId: clip.id }) });
       const ready = await until("eligible source", async () => (await api(`media/${clip.id}`, undefined, "GET")).renditions?.[0], 30000);
       assert.equal(ready.digest, clip.digest);
       return [clip, audio];
@@ -541,7 +551,9 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
   const app = previous => browser.contexts().flatMap(c => c.pages()).find(p => p !== previous && p.url().startsWith(`${origin}/guide/`));
   const first = await until("guide", () => app());
   await first.locator('[data-runtime-state="ready"]').waitFor();
+  const saved = first.waitForResponse(r => r.ok() && r.request().method() === "PUT" && r.url().endsWith("/screen/resume"));
   await first.keyboard.press("Enter");
+  await saved;
   await first.waitForFunction(() => document.querySelector("video")?.currentTime > 0);
   assert.equal(intact(film), false);
   const seek = join(tmp, `seek-${film.digest}-${prefix}`);
@@ -555,12 +567,21 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
   assert.ok(statSync(seek).blocks * 512 < source.length * 0.6);
   // Count from before the new document loads. A zero HTTP request count
   // rules out browser bytes even for cancelled, partial or failed responses.
-  let browserRequests = 0;
-  for (const context of browser.contexts()) context.on("request", request => {
+  const httpMedia = request => {
     const url = new URL(request.url());
-    if (/^https?:$/.test(url.protocol) && (request.resourceType() === "media" || files.some(f => url.pathname.endsWith(`/media/${f.id}/content`)))) browserRequests++;
-  });
-  tail.after = 4 << 20;
+    return /^https?:$/.test(url.protocol) && (request.resourceType() === "media" || files.some(f => url.pathname.endsWith(`/media/${f.id}/content`)));
+  };
+  let browserRequests = 0, browserTransfers = 0;
+  for (const context of browser.contexts()) {
+    context.on("request", request => { if (httpMedia(request)) browserRequests++; });
+    context.on("response", response => {
+      if (response.ok() && httpMedia(response.request())) {
+        browserTransfers++;
+        t.diagnostic(`Browser media: ${response.status()} ${response.headers()["content-range"] ?? response.headers()["content-length"]}`);
+      }
+    });
+  }
+  tail.after = (during ? 1 : 4) << 20;
   const tuned = performance.now();
   await assign({ mediaId: media.id }, "stream", 1);
   const page = await until("saved guide", () => app(first));
@@ -588,10 +609,13 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
   const interrupt = async (ms, width) => {
     guide.enable(false);
     server.enable(false);
+    relay.enable(false);
+    tail.release.resolve();
     await delay(ms);
     reports.length = 0;
     const restored = performance.now();
     server.enable(true);
+    relay.enable(true);
     guide.enable(true);
     const after = await frame(width);
     t.diagnostic(`${ms}ms outage: first observed ${width}px frame after restoration ${Math.round(performance.now()-restored)}ms, local=${after.local}`);
@@ -603,22 +627,70 @@ test("Managed sparse recovery across server-only outages", { skip: !process.env.
   assert.ok(tail.held && !intact(film));
   assert.equal(browserRequests, 0);
   assert.ok(!existsSync(seek));
-  tail.release.resolve();
+  if (fault === "stalled cache with saving switched off") {
+    // The gateway still holds the cache response. A live policy change
+    // must release the writer and continue the decoder over the network.
+    const cache = `nodes/${nodeId}/cache`;
+    const partial = join(tmp, `prefetch-${film.digest}`);
+    const prefixBytes = statSync(partial).size;
+    const decoder = await page.locator("video").elementHandle();
+    const started = Date.now();
+    await api(cache, { enabled: false }, "PUT");
+    const state = await until("streaming past the withheld offset with no writer", async () => {
+      const status = await api(cache, undefined, "GET");
+      return Date.parse(status.reportedAt) > started && !status.policy.enabled && status.report.reservedBytes === 0 &&
+        status.report.bytesServed > tail.after + audio.size && status;
+    }, 45000);
+    assert.ok(await decoder.evaluate(v => v.isConnected && !v.paused && !v.error));
+    assert.ok((await frame(640)).at > 0);
+    const saved = existsSync(partial) ? statSync(partial).size : 0;
+    t.diagnostic(`Off after ${Date.now() - started}ms: ${prefixBytes} B before, ${saved} B after, ${state.report.bytesServed} B served, no outstanding reservation; same decoder`);
+    assert.ok(!intact(film) && saved <= tail.after);
+    return;
+  }
+  if (during) {
+    t.diagnostic(`Withheld response after ${tail.after}, native partial ${statSync(join(tmp, `prefetch-${film.digest}`)).size}`);
+    await interrupt(130000, 640);
+    t.diagnostic(`After interrupted transfer: ${browserRequests} HTTP media attempts, ${browserTransfers} successful responses`);
+    // The guide can fall back to a web stream, then join on the next cut.
+    await page.waitForFunction(() => document.querySelector("video")?.currentSrc.startsWith("cuelight-asset:"), null, { timeout: 65000 });
+  } else {
+    tail.release.resolve();
+  }
   await page.waitForFunction(() => {
     const bed = document.querySelector("audio");
     return bed?.currentSrc.startsWith("cuelight-asset:") && !bed.paused && bed.currentTime > 0;
   });
   await until("verified picture and audio", () => intact(audio) && intact(film), 65000);
-  const stats = async () => (await events()).find(e => e.type === "app_assets_cache" && e.data.bytesFetched >= total)?.data;
-  const fetched = await until("first transfer report", stats, 45000);
-  assert.equal(fetched.bytesFetched, total);
-  assert.equal(browserRequests, 0);
-  await interrupt(130000, 640);
+  const stats = () => api(`nodes/${nodeId}/cache`, undefined, "GET");
+  const before = await until("first transfer report", async () => {
+    const state = await stats();
+    return state.report?.bytesFetched >= total && state;
+  }, 45000);
+  t.diagnostic(`Before final check: ${before.report.bytesFetched}/${total} native bytes, ${browserTransfers} browser transfers`);
+  if (during) {
+    // A severed request may lose its unverified prefix. At most one clean
+    // retry plus the bytes already delivered before we cut the socket.
+    assert.ok(before.report.bytesFetched <= total + tail.after + 65536);
+  } else {
+    assert.equal(before.report.bytesFetched, total);
+    await interrupt(130000, 640);
+  }
+  const initialTransfers = browserTransfers;
   assert.equal((await frame(640)).local, true);
-  assert.equal((await stats()).bytesFetched, total);
-  assert.equal(browserRequests, 0);
-  t.diagnostic(`Verified ${film.size} picture + ${audio.size} audio bytes, ${fetched.bytesFetched} native bytes, ${browserRequests} HTTP media requests from browser`);
-});
+  // Wait for a new native sample after the guide itself has recovered.
+  // The most recent event in the history may still predate the outage.
+  const recovered = Date.now();
+  const after = await until("fresh native report after restoration", async () => {
+    const state = await stats();
+    return Date.parse(state.reportedAt) > recovered && state;
+  }, 45000);
+  t.diagnostic(`${before.reportedAt} → ${after.reportedAt}: ${before.report.bytesFetched} → ${after.report.bytesFetched} native bytes; ${browserRequests} HTTP media requests from browser`);
+  assert.equal(after.report.bytesFetched, before.report.bytesFetched);
+  assert.equal(browserTransfers, initialTransfers);
+  if (!during) assert.equal(browserRequests, 0);
+  t.diagnostic(`Verified ${film.size} picture + ${audio.size} audio bytes`);
+}
 
 async function channelFixture(t, widths, { height = 180, profiles = 1, fastStart = true } = {}) {
   const stack = await fixture(t, { single: true, async prepare({ api, dir, post, base }) {
