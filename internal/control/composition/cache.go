@@ -23,8 +23,8 @@ type cacheHandler struct {
 	store  cacheRepository
 	mu     sync.Mutex
 	leases [2]struct {
-		node  string
-		until time.Time
+		node, id string
+		until    time.Time
 	}
 }
 
@@ -66,7 +66,7 @@ func (h *cacheHandler) sync(w http.ResponseWriter, r *http.Request) {
 
 // Leases only pace optional traffic. Active playback must never queue here.
 // A disconnected node releases its slot without a cleanup request.
-func (h *cacheHandler) acquire(node string, now time.Time) bool {
+func (h *cacheHandler) acquire(node, id string, now time.Time) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	free := -1
@@ -82,9 +82,20 @@ func (h *cacheHandler) acquire(node string, now time.Time) bool {
 	if free == -1 {
 		return false
 	}
-	h.leases[free].node = node
+	h.leases[free].node, h.leases[free].id = node, id
 	h.leases[free].until = now.Add(25 * time.Second)
 	return true
+}
+
+func (h *cacheHandler) release(node, id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for i, slot := range h.leases {
+		if slot.node == node && slot.id == id {
+			h.leases[i].until = time.Time{}
+			return
+		}
+	}
 }
 
 func (h *cacheHandler) prefetch(w http.ResponseWriter, r *http.Request) {
@@ -94,11 +105,21 @@ func (h *cacheHandler) prefetch(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
+	id := r.URL.Query().Get("lease")
+	if id == "" || len(id) > 64 {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		h.release(node, id)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	allowed, err := h.store.CacheAllowed(r.Context(), node, 2*time.Minute)
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]bool{"granted": allowed && h.acquire(node, time.Now())})
+	_ = json.NewEncoder(w).Encode(map[string]bool{"granted": allowed && h.acquire(node, id, time.Now())})
 }

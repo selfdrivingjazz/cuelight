@@ -22,18 +22,24 @@ async function getNodeCache(nodeId: string) { return readApiResult(await api.GET
 /** Players sync their cache at least every 30 seconds while running. */
 const staleAfterMs = 120_000;
 
-export type NotSavingReason = "off" | "old" | "low" | "stale";
-export const notSavingLabel: Record<NotSavingReason, string> = { off: "Off", old: "Old player", low: "Low disk space", stale: "No recent report" };
+export type NotSavingReason = "off" | "old" | "stale" | "unknown" | "low";
+export const notSavingLabel: Record<NotSavingReason, string> = { off: "Off", old: "Old player", low: "Low disk space", stale: "No recent report", unknown: "Disk space unknown" };
 
-/** `status` is null for a screen that has never connected. */
-export function cacheState(cache: NodeCache, status: NodeReport | null, now = Date.now()): { offline: boolean; reason?: NotSavingReason } {
+/**
+ * `status` is null for a screen that has never connected. `old` says the player
+ * cannot save files, so any report it left is not an inventory, whatever the switch says.
+ */
+export function cacheState(cache: NodeCache, status: NodeReport | null, now = Date.now()): { offline: boolean; old: boolean; reason?: NotSavingReason } {
   const offline = !status || isScreenOffline(status, now);
-  if (!cache.policy.enabled) return { offline, reason: "off" };
+  const old = cache.supported === false;
   const reported = cache.reportedAt ? Date.parse(cache.reportedAt) : undefined;
-  if (!offline && cache.supported === false) return { offline, reason: "old" };
-  if (!offline && (reported === undefined || now - reported > staleAfterMs)) return { offline, reason: "stale" };
-  if (cache.report && cache.report.freeBytes <= cache.policy.minFreeBytes) return { offline, reason: "low" };
-  return { offline };
+  const reason = !cache.policy.enabled ? "off"
+    : old ? "old"
+    : !offline && (reported === undefined || now - reported > staleAfterMs) ? "stale"
+    : cache.report?.diskUnknown ? "unknown"
+    : cache.report && cache.report.freeBytes <= cache.policy.minFreeBytes ? "low"
+    : undefined;
+  return { offline, old, reason };
 }
 
 const gib = 2 ** 30;
@@ -154,26 +160,27 @@ export function NodeCacheCard({ nodeId }: { nodeId: string }) {
   if (failed?.error) return <div className="lg:col-span-2"><QueryError error={failed.error} retry={() => void failed.refetch()} /></div>;
   if (!cache.data || status.data === undefined || !fleet.data) return <div className="lg:col-span-2"><LoadingCard /></div>;
   const { report, override, clearPending, reportedAt } = cache.data;
-  const { offline, reason } = cacheState(cache.data, status.data);
+  const { offline, old, reason } = cacheState(cache.data, status.data);
   const canWrite = hasScope(operator, "node_write");
   // An old player's last report no longer describes its disk.
-  const shown = reason === "old" ? undefined : report;
+  const shown = old ? undefined : report;
   return <Card className="lg:col-span-2" aria-labelledby="saved-files-title">
     <CardHeader className="flex-row flex-wrap items-center justify-between gap-2">
       <CardTitle id="saved-files-title">Saved files</CardTitle>
       <div className="flex flex-wrap gap-1.5">
         {offline && <StatusBadge tone="danger">Offline</StatusBadge>}
         {reason ? <StatusBadge tone={reason === "off" ? "neutral" : "warning"}>{reason !== "stale" && "Not saving: "}{notSavingLabel[reason]}</StatusBadge> : !offline && <StatusBadge tone="success">Saving on</StatusBadge>}
+        {old && reason !== "old" && <StatusBadge tone="warning">{notSavingLabel.old}</StatusBadge>}
       </div>
     </CardHeader>
     <CardContent className="space-y-5">
-      {reason === "old" && <p className="text-sm">Update this screen's player to save files.</p>}
+      {old && <p className="text-sm">Update this screen's player to save files.</p>}
       {shown ? <>
         <div className="space-y-2">
           <dl className="grid grid-cols-3 gap-3">
             <Figure label="Used" value={formatBytes(shown.usedBytes)} />
             <Figure label="Player limit" value={formatBytes(shown.budgetBytes)} />
-            <Figure label="Free disk" value={formatBytes(shown.freeBytes)} />
+            <Figure label="Free disk" value={shown.diskUnknown ? "Unknown" : formatBytes(shown.freeBytes)} />
           </dl>
           <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted"><div className="h-full bg-primary" style={{ width: `${Math.min(100, (shown.usedBytes / Math.max(shown.budgetBytes, 1)) * 100)}%` }} /></div>
           {shown.reservedBytes > 0 && <p className="text-sm">{formatBytes(shown.reservedBytes)} reserved for downloads</p>}
@@ -183,7 +190,7 @@ export function NodeCacheCard({ nodeId }: { nodeId: string }) {
         {shown.lastError && <p className="rounded-md border border-status-danger/40 bg-status-danger/5 p-3 text-sm [overflow-wrap:anywhere]"><strong>Last error:</strong> {shown.lastError}</p>}
         <FileList files={shown.files} truncated={shown.truncated} />
         {(shown.reclaimedBytes > 0 || shown.protectedBytes > 0) && <p className="text-sm text-muted-foreground">Last clear freed {formatBytes(shown.reclaimedBytes)}{shown.protectedBytes > 0 && `, kept ${formatBytes(shown.protectedBytes)} in use`}.</p>}
-      </> : reason !== "old" && reason !== "stale" && <p className="text-sm text-muted-foreground">No report from this screen yet.</p>}
+      </> : !old && reason !== "stale" && <p className="text-sm text-muted-foreground">No report from this screen yet.</p>}
       <div className="flex flex-wrap items-center gap-2">
         {canWrite && shown && !clearPending && (confirming
           ? <div role="group" aria-label="Confirm clear" className="flex flex-wrap items-center gap-2">
@@ -192,7 +199,7 @@ export function NodeCacheCard({ nodeId }: { nodeId: string }) {
             <Button variant="danger" onClick={() => clear.mutate()} disabled={clear.isPending}>Delete</Button>
           </div>
           : <Button variant="secondary" onClick={() => setConfirming(true)}>Clear saved files</Button>)}
-        <p role="status" className="text-sm">{clearPending ? (offline || reason === "old" ? "Clear waiting for the screen." : "Clearing…") : ""}</p>
+        <p role="status" className="text-sm">{clearPending ? (offline || old ? "Clear waiting for the screen." : "Clearing…") : ""}</p>
       </div>
       {clear.isError && <p role="alert" className="text-sm text-status-danger">{clear.error.message}</p>}
       <section aria-label="Storage settings" className="space-y-3 border-t border-border pt-4">
@@ -218,8 +225,8 @@ export function NotSavingSummary() {
     const cache = caches[index]?.data;
     const status = statuses[index]?.data;
     if (!cache || status === undefined) return [];
-    const { offline, reason } = cacheState(cache, status);
-    return reason ? [{ node, offline, reason }] : [];
+    const { offline, old, reason } = cacheState(cache, status);
+    return reason ? [{ node, offline, old, reason }] : [];
   });
   // One unreadable screen must not push the wall around; say so only when none can be read.
   if (items.length && caches.every((query) => query.isError)) return <p className="text-sm text-muted-foreground">Storage status unavailable.</p>;
@@ -227,9 +234,9 @@ export function NotSavingSummary() {
   return <details className="rounded-lg border border-status-warning/40 bg-card">
     <summary className="cursor-pointer px-4 py-3 text-sm font-medium">Saved files · {rows.length} {rows.length === 1 ? "screen" : "screens"} to check</summary>
     <ul className="grid gap-x-6 border-t border-border px-4 py-2 sm:grid-cols-2 xl:grid-cols-3">
-      {rows.map(({ node, offline, reason }) => <li key={node.id} className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
+      {rows.map(({ node, offline, old, reason }) => <li key={node.id} className="flex items-baseline justify-between gap-3 py-1.5 text-sm">
         <Link className="min-w-0 truncate font-medium text-primary hover:underline" to="/screens/$nodeId/system" params={{ nodeId: node.id }}>{node.name}</Link>
-        <span className="shrink-0 text-muted-foreground">{notSavingLabel[reason]}{offline && " · offline"}</span>
+        <span className="shrink-0 text-muted-foreground">{notSavingLabel[reason]}{old && reason !== "old" && " · old player"}{offline && " · offline"}</span>
       </li>)}
     </ul>
   </details>;

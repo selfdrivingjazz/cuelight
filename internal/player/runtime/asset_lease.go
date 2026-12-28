@@ -7,7 +7,8 @@ import (
 )
 
 type prefetchController interface {
-	AcquirePrefetch(context.Context) (bool, error)
+	AcquirePrefetch(context.Context, string) (bool, error)
+	ReleasePrefetch(context.Context, string) error
 }
 
 var errLeaseUnavailable = errors.New("background download lease unavailable")
@@ -24,20 +25,38 @@ func (flight *assetFlight) acquire(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	flight.interruptLease = cancel
 	f.mu.Unlock()
-	ok, err := f.leases.AcquirePrefetch(ctx)
+	if flight.leaseID == "" {
+		flight.leaseID = opaqueToken()
+	}
+	ok, err := f.leases.AcquirePrefetch(ctx, flight.leaseID)
 	cancel()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	flight.interruptLease = nil
 	if ok && err == nil {
 		flight.authorized = true
+		flight.heldLease = true
 		flight.signalLocked()
 	}
 	return flight.urgent || ok && err == nil
 }
 
+// Runs only on the lease goroutine; never wait for a control round trip
+// under the feed lock. An unreachable controller expires the slot itself.
+func (flight *assetFlight) releaseLease() {
+	if !flight.heldLease {
+		return
+	}
+	flight.heldLease = false
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	_ = flight.feed.leases.ReleasePrefetch(ctx, flight.leaseID)
+}
+
 func (flight *assetFlight) renewLease(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
+	defer flight.releaseLease()
+	var prior int64
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -45,6 +64,28 @@ func (flight *assetFlight) renewLease(ctx context.Context, done chan<- struct{})
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			f := flight.feed
+			f.mu.Lock()
+			urgent := flight.urgent
+			// A slow card may spend a full lease rechecking a prefix.
+			// Count actual reads too, and respect intentional pacing.
+			progress := flight.hashProgress.Load()
+			for _, span := range flight.ranges {
+				progress += span.end - span.start
+			}
+			stalled := !urgent && flight.authorized && prior == progress && !time.Now().Before(flight.due)
+			prior = progress
+			if stalled {
+				flight.cancel()
+			}
+			f.mu.Unlock()
+			if stalled {
+				return
+			}
+			if urgent {
+				flight.releaseLease()
+				continue
+			}
 		case <-flight.resumeLease:
 		}
 		if !flight.acquire(ctx) {
@@ -90,13 +131,13 @@ func (flight *assetFlight) pace(n int) error {
 		flight.changed = make(chan struct{})
 	}
 	wake := flight.changed
-	f.mu.Unlock()
 	cost := time.Duration(int64(n) * int64(time.Second) / rate)
 	// Do not bank unused bandwidth across a slow response or a long seek.
 	if flight.due.IsZero() || time.Since(flight.due) > cost {
 		flight.due = time.Now()
 	}
 	flight.due = flight.due.Add(cost)
+	f.mu.Unlock()
 	for time.Until(flight.due) > 0 {
 		select {
 		case <-flight.ctx.Done():

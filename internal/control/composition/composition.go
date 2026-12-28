@@ -268,6 +268,7 @@ func HandlerFactory(runtime app.Runtime) (http.Handler, error) {
 	cache := &cacheHandler{native: nativeIdentity, store: repository}
 	api.HandleFunc("POST /player/cache", cache.sync)
 	api.HandleFunc("POST /player/cache/prefetch", cache.prefetch)
+	api.HandleFunc("DELETE /player/cache/prefetch", cache.prefetch)
 	playerService.AppAsset = assets.Authorize
 	nativeApps := *appService
 	nativeApps.AssetLaunch = assetStore.AssetLaunch

@@ -99,11 +99,15 @@ func (w *flightWriter) Write(p []byte) (int, error) {
 
 func (flight *assetFlight) fill(dst io.WriterAt, prefix int64) error {
 	f := flight.feed
-	if prefix > 0 {
-		f.mu.Lock()
-		flight.publishLocked(0, prefix)
-		f.mu.Unlock()
+	// Recovered bytes aren't trusted until the final digest matches. They
+	// are a gap-search boundary only, never a readable extent. A damaged
+	// resume may re-enter once from zero, discarding all earlier ranges.
+	f.mu.Lock()
+	if len(flight.ranges) > 0 {
+		flight.ranges = nil
+		flight.next = 0
 	}
+	f.mu.Unlock()
 	meta, err := f.source.HeadArtifact(flight.ctx, flight.asset.SHA256)
 	if err != nil {
 		return err
@@ -114,9 +118,9 @@ func (flight *assetFlight) fill(dst io.WriterAt, prefix int64) error {
 	flight.etag = meta.ETag
 	for flight.ctx.Err() == nil {
 		f.mu.Lock()
-		span := flight.gapLocked(flight.next)
-		if span.start == span.end && flight.next != 0 {
-			span = flight.gapLocked(0)
+		span := flight.gapLocked(max(prefix, flight.next))
+		if span.start == span.end && flight.next > prefix {
+			span = flight.gapLocked(prefix)
 		}
 		if span.start == span.end {
 			f.mu.Unlock()

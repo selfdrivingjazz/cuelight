@@ -61,6 +61,55 @@ func TestReservationAccountsForOnlyMissingRangesAcrossWriters(t *testing.T) {
 	}
 }
 
+func TestReservationKeepsFilesystemHeadroomAcrossWriters(t *testing.T) {
+	s, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, q := specPlan("abcd"), specPlan("more")
+	const floor int64 = 2 << 30
+	free := floor + 4
+	for _, plan := range []*CachePlan{&p, &q} {
+		plan.AvailableNow = func() (int64, error) { return free, nil }
+		plan.MinFreeBytes, plan.DiskHeadroom = floor, WriteHeadroom
+	}
+	if _, err := s.Reserve(p); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("payload alone consumed all remaining space: %v", err)
+	}
+	free += WriteHeadroom
+	first, err := s.Reserve(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free += 4
+	if _, err := s.Reserve(q); !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("double-spent first writer's marker allowance: %v", err)
+	}
+	first.Release()
+	free -= 4
+	_, err = s.ResumePut(t.Context(), q, nil, func(dst io.WriterAt, off int64) error {
+		_, err := dst.WriteAt([]byte("more"), off)
+		free -= 5 // payload plus one byte stolen before shard/link creation
+		return err
+	})
+	if !errors.Is(err, ErrCacheFull) {
+		t.Fatalf("promoted despite no remaining metadata allowance: %v", err)
+	}
+	if _, err := s.Stat(q.Prefetch); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("published under pressure: %v", err)
+	}
+	free++
+	var rehashed int64
+	q.Progress = func(n int64) { rehashed += n }
+	_, err = s.ResumePut(t.Context(), q, nil, func(io.WriterAt, int64) error {
+		t.Fatal("refetched complete payload after metadata pressure")
+		return nil
+	})
+	if err != nil || rehashed != 4 {
+		t.Fatalf("resume progress: %d bytes %v", rehashed, err)
+	}
+}
+
 func TestCacheENOSPCLeavesOnlyTheDurablePrefix(t *testing.T) {
 	full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
 	if err != nil {

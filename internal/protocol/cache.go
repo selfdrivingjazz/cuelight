@@ -35,4 +35,6 @@ type CacheReport struct {
 	ClearedID      string       `json:"clearedId,omitempty"`
 	ReclaimedBytes int64        `json:"reclaimedBytes"`
 	ProtectedBytes int64        `json:"protectedBytes"`
+	// DiskUnknown means free space could not be measured, so FreeBytes says nothing.
+	DiskUnknown bool `json:"diskUnknown,omitempty"`
 }

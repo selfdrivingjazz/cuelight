@@ -71,6 +71,12 @@ func (r *Reconciler) prepareCache(ctx context.Context, pins map[string]bool, fil
 		MinFreeBytes: p.MinFreeBytes, PartialGrace: r.config.PartialGrace, Now: now,
 		AvailableNow: func() (int64, error) { return r.deps.Capacity.AvailableBytes(ctx) },
 	}
+	if _, managed := r.deps.Controller.(cacheController); managed {
+		if p.MaxBytes <= 0 {
+			return plan, ErrInsufficientCapacity
+		}
+		plan.DiskHeadroom = localcas.WriteHeadroom
+	}
 	free, err := plan.AvailableNow()
 	if err != nil || free < 0 {
 		return plan, r.cacheFailure(localcas.ErrSpaceUnknown)

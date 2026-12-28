@@ -4950,6 +4950,19 @@
       "local_media_read"
     ]
   },
+  "releasePlayerPrefetch": {
+    "credentials": [
+      "nodeMTLS"
+    ],
+    "destructiveHint": true,
+    "effect": "edit",
+    "idempotentHint": true,
+    "method": "DELETE",
+    "name": "release_player_prefetch",
+    "path": "/player/cache/prefetch",
+    "readOnlyHint": false,
+    "role": "protocol"
+  },
   "renewAppToken": {
     "credentials": [
       "appToken"

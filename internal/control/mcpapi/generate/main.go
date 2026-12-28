@@ -36,7 +36,7 @@ var policies = []struct{ role, effect, ids string }{
 	{"native", "credential", `createAppAssetGrant revokeAppAssetGrant`},
 	{"protocol", "read", `getPlayerAppAssets`},
 	{"protocol", "publish", `nominateAppAssets`},
-	{"protocol", "edit", `syncPlayerCache acquirePlayerPrefetch`},
+	{"protocol", "edit", `syncPlayerCache acquirePlayerPrefetch releasePlayerPrefetch`},
 	{"native", "credential", `createEnrollmentToken revokeAdminToken unregisterNode createNodeRecoveryToken createNodeRemoteLink createPlacementToken revokePlacementToken claimBrowserNode revokeBrowserNode`},
 	{"native", "host", `registerLocalAsset refreshMedia checkSoftwareFeed`},
 	{"native", "replace", `putMediaThumbnail`},

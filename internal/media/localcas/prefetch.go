@@ -45,9 +45,17 @@ func (s *Store) markPrefetch(digest string) error {
 	return nil
 }
 
-// reserve atomically admits and protects the growing prefix. Other media
-// (e.g. a simultaneous audio bed) can start without waiting for this download.
-func (s *Store) reserve(plan CachePlan, p *reservation) (*os.File, error) {
+var ErrDamagedResume = errors.New("saved cache bytes failed verification")
+
+// A Reservation owns the file exclusively until Resume returns. If the
+// caller abandons the download before Resume, it must call Release instead.
+type Reservation struct {
+	writer rangeFile
+}
+
+// Reserve atomically admits and protects a growing file. The caller can hold
+// playback pins stable for this metadata-only step, not the hash or transfer.
+func (s *Store) Reserve(plan CachePlan) (*Reservation, error) {
 	s.writes.Lock()
 	defer s.writes.Unlock()
 	s.cacheMu.Lock()
@@ -61,7 +69,8 @@ func (s *Store) reserve(plan CachePlan, p *reservation) (*os.File, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	if err := s.prepareLocked(plan, nil, false); err != nil {
+	p := &reservation{size: plan.Required, headroom: plan.DiskHeadroom, recoverPrefix: -1}
+	if err := s.prepareLocked(plan, nil, false, p); err != nil {
 		return nil, err
 	}
 	file, err := os.OpenFile(s.prefetchPath(digest), os.O_CREATE|os.O_RDWR, 0o600)
@@ -82,20 +91,39 @@ func (s *Store) reserve(plan CachePlan, p *reservation) (*os.File, error) {
 		s.pending = make(map[string]*reservation)
 	}
 	p.written.Store(info.Size())
+	p.recovering = info.Size() > 0
 	s.pending[digest] = p
-	return file, nil
+	return &Reservation{writer: rangeFile{store: s, file: file, digest: digest, size: plan.Required, pending: p, plan: plan}}, nil
+}
+
+func (r *Reservation) Release() {
+	w := &r.writer
+	_ = w.file.Close()
+	w.store.cacheMu.Lock()
+	defer w.store.cacheMu.Unlock()
+	delete(w.store.pending, w.digest)
+	if w.pending.written.Load() == 0 {
+		_ = os.Remove(w.file.Name())
+	}
 }
 
 // ResumePut rehashes the saved prefix, then lets one writer fill missing
 // ranges. Only a complete, verified object can acquire the canonical name.
 func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- struct{}, fill func(io.WriterAt, int64) error) (Object, error) {
-	digest, size := plan.Prefetch, plan.Required
-	p := &reservation{size: size}
-	file, err := s.reserve(plan, p)
+	res, err := s.Reserve(plan)
 	if err != nil {
 		return Object{}, err
 	}
-	w := &rangeFile{store: s, file: file, digest: digest, size: size, hash: sha256.New(), pending: p, plan: plan}
+	return res.Resume(ctx, admitted, fill)
+}
+
+// Resume never publishes a recovered extent to a progressive reader.
+// The decoder can join a new transfer immediately; a resumed transfer must
+// first prove the complete digest, including any bytes after a power loss.
+func (r *Reservation) Resume(ctx context.Context, admitted chan<- struct{}, fill func(io.WriterAt, int64) error) (Object, error) {
+	w := &r.writer
+	s, file, p, digest := w.store, w.file, w.pending, w.digest
+	w.hash = sha256.New()
 	committing := false
 	defer func() {
 		file.Close()
@@ -110,32 +138,66 @@ func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- s
 		delete(s.pending, digest)
 		s.cacheMu.Unlock()
 	}()
-	if admitted != nil {
+	recovered := p.recovering
+	if admitted != nil && !recovered {
 		close(admitted)
 	}
 	stop := context.AfterFunc(ctx, func() { _ = file.Close() })
 	defer stop()
-	w.prefix, err = io.CopyN(w.hash, file, p.written.Load())
-	if err != nil {
+	if err := w.hashPrefix(); err != nil {
 		return Object{}, err
 	}
-	if w.prefix < size {
-		if err := fill(w, w.prefix); err != nil {
+	if w.prefix == w.size && p.recoverPrefix >= 0 && !w.matches() {
+		// A plausible sparse EOF did not prove completeness. Keep at
+		// most the prefix recorded before the first seek, still private.
+		if err := w.reset(p.recoverPrefix); err != nil {
 			return Object{}, err
 		}
+		recovered = p.recoverPrefix > 0
 	}
-	if p.written.Load() != size {
-		return Object{}, io.ErrUnexpectedEOF
-	}
-	// In-order transfers hash as they arrive. Only the out-of-order
-	// suffix needs a disk pass, after the gaps preceding it are filled.
-	if w.prefix < size {
-		if _, err := io.CopyN(w.hash, io.NewSectionReader(file, w.prefix, size-w.prefix), size-w.prefix); err != nil {
+	for {
+		if w.prefix < w.size {
+			if err := fill(w, w.prefix); err != nil {
+				return Object{}, err
+			}
+		}
+		if p.written.Load() != w.size {
+			return Object{}, io.ErrUnexpectedEOF
+		}
+		// In-order transfers hash on arrival. Only the out-of-order
+		// suffix needs a disk pass after the gaps are filled.
+		if w.prefix < w.size {
+			if _, err := w.hashRange(w.prefix, w.size-w.prefix); err != nil {
+				return Object{}, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
 			return Object{}, err
 		}
-	}
-	if err := ctx.Err(); err != nil {
-		return Object{}, err
+		if w.matches() {
+			break
+		}
+		if recovered && w.plan.Managed && w.plan.RequiredFiles[digest] == 0 {
+			if err := w.reset(0); err != nil {
+				return Object{}, err
+			}
+			recovered = false
+			continue
+		}
+		s.cacheMu.Lock()
+		committing = true
+		_ = file.Close()
+		path := file.Name()
+		if p.seek != "" {
+			path, p.seek = p.seek, ""
+		}
+		if err := os.Remove(path); err != nil {
+			return Object{}, err
+		}
+		if recovered {
+			return Object{}, ErrDamagedResume
+		}
+		return Object{}, errors.New("cache digest mismatch")
 	}
 	s.cacheMu.Lock()
 	committing = true
@@ -145,23 +207,68 @@ func (s *Store) ResumePut(ctx context.Context, plan CachePlan, admitted chan<- s
 		}
 		p.seek = ""
 	}
-	if hex.EncodeToString(w.hash.Sum(nil)) != digest {
-		_ = file.Close()
-		_ = os.Remove(file.Name())
-		return Object{}, errors.New("cache digest mismatch")
-	}
 	if err := w.checkSpaceLocked(); err != nil {
 		return Object{}, err
 	}
-	obj, err := s.commit(file, size, digest, digest)
+	obj, err := s.commit(file, w.size, digest, digest)
 	if err != nil {
-		// Preserve the verified prefix even on ENOSPC or a failed link.
 		return Object{}, err
 	}
-	if plan.RequiredFiles[digest] != 0 {
+	if w.plan.RequiredFiles[digest] != 0 {
 		return obj, os.Remove(file.Name())
 	}
 	return obj, s.markPrefetch(digest)
+}
+
+func (w *rangeFile) matches() bool {
+	return hex.EncodeToString(w.hash.Sum(nil)) == w.digest
+}
+
+type hashProgress struct {
+	io.Writer
+	progress func(int64)
+}
+
+func (h hashProgress) Write(p []byte) (int, error) {
+	n, err := h.Writer.Write(p)
+	if n > 0 {
+		h.progress(int64(n))
+	}
+	return n, err
+}
+
+func (w *rangeFile) hashRange(start, length int64) (int64, error) {
+	if length == 0 {
+		return 0, nil
+	}
+	var dst io.Writer = w.hash
+	if w.plan.Progress != nil {
+		dst = hashProgress{dst, w.plan.Progress}
+	}
+	return io.CopyN(dst, io.NewSectionReader(w.file, start, length), length)
+}
+
+func (w *rangeFile) hashPrefix() error {
+	var err error
+	w.prefix, err = w.hashRange(0, w.pending.written.Load())
+	return err
+}
+
+// Discarding bad bytes increases the outstanding reservation. Check actual
+// free space again before issuing the replacement request.
+func (w *rangeFile) reset(prefix int64) error {
+	w.store.cacheMu.Lock()
+	err := w.file.Truncate(prefix)
+	if err == nil {
+		w.pending.written.Store(prefix)
+		err = w.checkSpaceLocked()
+	}
+	w.store.cacheMu.Unlock()
+	if err != nil {
+		return err
+	}
+	w.hash.Reset()
+	return w.hashPrefix()
 }
 
 type rangeFile struct {
@@ -271,7 +378,7 @@ func (s *Store) OpenPartialPinned(digest string) (*os.File, func(), error) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	p := s.pending[digest]
-	if p == nil {
+	if p == nil || p.recovering {
 		return nil, nil, os.ErrNotExist
 	}
 	path := p.seek

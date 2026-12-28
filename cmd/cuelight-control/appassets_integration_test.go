@@ -377,6 +377,8 @@ func TestAppAssetAuthority(t *testing.T) {
 	mint(true)
 	do("POST", nominations, input, "service", 403) // must have a current report
 	do("POST", "/player/cache", `{"files":[]}`, "native", 200)
+	do("POST", "/player/cache/prefetch?lease=first", "", "native", 200)
+	do("DELETE", "/player/cache/prefetch?lease=first", "", "native", 204)
 	const late = "f0000000-1234-4012-8000-123456789abc"
 	lateDigest := add(late, "newly programmed")
 	exec(`UPDATE artifacts SET size_bytes=2147483648 WHERE digest=$1`, lateDigest)
@@ -393,7 +395,11 @@ func TestAppAssetAuthority(t *testing.T) {
 	exec(`UPDATE node_cache SET enabled=false`)
 	do("GET", path(digest), "", "native", 200)
 	do("POST", nominations, input, "service", 403)
+	do("POST", nominations, body(""), "service", 204)
 	exec(`UPDATE node_cache SET enabled=true`)
+	if len(read().Manifest.Assets) != 0 {
+		t.Fatal("re-enabling saving restored an abandoned lineup")
+	}
 	nominate()
 	if read().Manifest.Revision <= m.Revision {
 		t.Fatal("re-enable must supersede the withdrawn authority")

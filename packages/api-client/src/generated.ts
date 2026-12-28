@@ -145,7 +145,7 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["acquirePlayerPrefetch"];
-        delete?: never;
+        delete: operations["releasePlayerPrefetch"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2527,6 +2527,8 @@ export interface components {
             files: components["schemas"]["CachedFile"][];
             truncated: boolean;
             lastError?: string;
+            /** @description Free space could not be measured; ignore freeBytes. */
+            diskUnknown?: boolean;
         };
         NodeCache: {
             /** @description Does the current player support cache policies? Absent before the first capability report. */
@@ -3578,7 +3580,9 @@ export interface operations {
     };
     acquirePlayerPrefetch: {
         parameters: {
-            query?: never;
+            query: {
+                lease: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -3595,6 +3599,27 @@ export interface operations {
                         granted: boolean;
                     };
                 };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    releasePlayerPrefetch: {
+        parameters: {
+            query: {
+                lease: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Background download slot released. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             default: components["responses"]["Problem"];
         };

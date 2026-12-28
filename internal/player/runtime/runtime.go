@@ -766,7 +766,7 @@ func (r *Reconciler) download(ctx context.Context, artifact release.Artifact, me
 	}
 	if disk, ok := r.deps.CAS.(*localcas.Store); ok {
 		plan.Prefetch, plan.Required = artifact.Digest, artifact.Size
-		obj, err := disk.ResumePut(ctx, plan, nil, func(dst io.WriterAt, offset int64) error {
+		fill := func(dst io.WriterAt, offset int64) error {
 			var span *playerclient.ByteRange
 			if offset > 0 {
 				span = &playerclient.ByteRange{Start: offset}
@@ -785,7 +785,13 @@ func (r *Reconciler) download(ctx context.Context, artifact release.Artifact, me
 			}
 			_, err = io.CopyN(io.NewOffsetWriter(dst, offset), &downloadCounter{content.Body, &r.assets}, content.Size)
 			return err
-		})
+		}
+		obj, err := disk.ResumePut(ctx, plan, nil, fill)
+		// Control may now send only 304s. Don't strand an assignment on
+		// a damaged saved prefix: re-admit the full file exactly once.
+		if errors.Is(err, localcas.ErrDamagedResume) && ctx.Err() == nil {
+			obj, err = disk.ResumePut(ctx, plan, nil, fill)
+		}
 		return obj, r.cacheFailure(err)
 	}
 	content, err := r.deps.Controller.GetArtifact(ctx, artifact.Digest, nil, metadata.ETag)

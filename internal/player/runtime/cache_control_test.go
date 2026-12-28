@@ -3,6 +3,7 @@ package runtime
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -24,11 +25,13 @@ import (
 
 type managedSource struct {
 	*assetController
-	policy protocol.CachePolicy
-	report protocol.CacheReport
-	err    error
-	leases int
-	deny   atomic.Bool
+	policy    protocol.CachePolicy
+	report    protocol.CacheReport
+	err       error
+	leases    int
+	onAcquire func()
+	releases  int
+	deny      atomic.Bool
 }
 
 func (s *managedSource) SyncCache(_ context.Context, report protocol.CacheReport) (protocol.CachePolicy, error) {
@@ -36,8 +39,16 @@ func (s *managedSource) SyncCache(_ context.Context, report protocol.CacheReport
 	return s.policy, s.err
 }
 
-func (s *managedSource) AcquirePrefetch(context.Context) (bool, error) {
+func (s *managedSource) ReleasePrefetch(context.Context, string) error {
+	s.releases++
+	return nil
+}
+
+func (s *managedSource) AcquirePrefetch(context.Context, string) (bool, error) {
 	s.leases++
+	if s.onAcquire != nil {
+		s.onAcquire()
+	}
 	return !s.deny.Load(), nil
 }
 
@@ -113,12 +124,12 @@ func TestManagedCacheFirstSyncFloorUnknownSpaceAndOff(t *testing.T) {
 	// Small gallery card: only 1.67 GB free out of 13.8 GB.
 	h.capacity.free = 1_670_000_000
 	attempt()
-	if c.report.FreeBytes != h.capacity.free || c.report.ReservedBytes != 0 || c.report.UsedBytes != 0 {
+	if c.report.DiskUnknown || c.report.FreeBytes != h.capacity.free || c.report.ReservedBytes != 0 || c.report.UsedBytes != 0 {
 		t.Fatalf("below disk floor: %+v", c.report)
 	}
 	h.capacity.err = syscall.EIO
 	attempt()
-	if c.report.LastError == "" || c.report.FreeBytes != 0 {
+	if c.report.LastError == "" || !c.report.DiskUnknown || c.report.FreeBytes != 0 {
 		t.Fatalf("unknown space: %+v", c.report)
 	}
 	h.capacity.free, h.capacity.err = 4<<30, nil
@@ -182,6 +193,100 @@ func TestManagedCacheClearSurvivesDisconnectAndProtectsPlayback(t *testing.T) {
 	r.syncCache(t.Context())
 	if c.report.UsedBytes != 4 || len(c.report.Files) != 1 || c.report.Files[0].State != "pinned" {
 		t.Fatalf("trim: %+v", c.report)
+	}
+}
+
+func TestManagedCacheFailedFirstSyncHonorsPersistedLimits(t *testing.T) {
+	h, c, _, _ := managedHarness(t, 16)
+	r := h.runtime
+	c.policy.MinFreeBytes = 3 << 30
+	r.syncCache(t.Context())
+	r.assets.control.limits.Store(nil)
+	r.assets.control.policy.Store(nil)
+	c.err = errors.New("network unavailable")
+	h.capacity.free = 5 << 29
+	r.syncCache(t.Context())
+	if p := r.cachePolicy(); p.Enabled || p.MaxBytes != 16 || p.MinFreeBytes != 3<<30 {
+		t.Fatalf("forgot last disk policy or enabled optional writes: %+v", p)
+	}
+	if _, err := r.prepareCache(t.Context(), nil, nil, 4); !errors.Is(err, ErrInsufficientCapacity) {
+		t.Fatalf("required write allowed below saved floor: %v", err)
+	}
+}
+
+func TestManagedCacheRefusesColdSwitchAndReturnsLease(t *testing.T) {
+	h, c, f, m := managedHarness(t, 1<<30)
+	c.policy.MinFreeBytes = 2 << 30
+	h.capacity.free = c.policy.MinFreeBytes + 50<<20
+	h.runtime.syncCache(t.Context())
+	f.bridge.control.startAfter = time.Time{}
+	m.Assets[0].Bytes = 226_085_798
+	m.Revision++
+	activateAssets(t, h, f, m)
+	a := m.Assets[0]
+	w := bridgeRequest(f.bridge, f.token, "POST", "/play", fmt.Sprintf(`{"id":%q,"sha256":%q}`, a.ID, a.SHA256), "")
+	if w.Code != 404 {
+		t.Fatalf("offered an uncacheable stream switch: %d", w.Code)
+	}
+	_ = f.prefetch(t.Context(), m)
+	if c.leases != 1 || c.releases != 1 || len(c.gets) != 0 {
+		t.Fatalf("failed admission: leases %d releases %d gets %v", c.leases, c.releases, c.gets)
+	}
+}
+
+func TestManagedCacheLeaseRefreshesPlaybackPins(t *testing.T) {
+	h, c, f, m := managedHarness(t, 4)
+	h.runtime.syncCache(t.Context())
+	f.bridge.control.startAfter = time.Time{}
+	if err := f.prefetch(t.Context(), m); err != nil {
+		t.Fatal(err)
+	}
+	prev := m.Assets[0]
+	prev.Priority = 1
+	next := testAsset(2, "next", 0)
+	c.artifacts[next.SHA256] = []byte("next")
+	m.Revision++
+	m.Assets = []appassets.Asset{next, prev}
+	activateAssets(t, h, f, m)
+	path := f.resolve(prev.ID, prev.SHA256)
+	var prefix string
+	c.onAcquire = func() {
+		prefix = bridgeRequest(f.bridge, f.token, "GET", path, "", "bytes=0-1").Body.String()
+	}
+	_ = f.prefetch(t.Context(), m)
+	suffix := bridgeRequest(f.bridge, f.token, "GET", path, "", "bytes=2-").Body.String()
+	if prefix+suffix != "abcd" || len(c.gets) != 1 {
+		t.Fatalf("evicted between decoder ranges: %q %q, gets %v", prefix, suffix, c.gets)
+	}
+}
+
+func TestManagedCacheAbandonsStalledOrDisplacedLease(t *testing.T) {
+	for _, reason := range []string{"timeout", "reorder"} {
+		t.Run(reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				h, c, f, m := managedHarness(t, 4)
+				h.runtime.syncCache(t.Context())
+				f.bridge.control.startAfter = time.Time{}
+				src := &heldSource{c.assetController, map[string]*io.PipeWriter{}}
+				f.source = src
+				defer f.stopFlights()
+				go f.prefetch(t.Context(), m)
+				synctest.Wait()
+				if reason == "reorder" {
+					prev := m.Assets[0]
+					prev.Priority = 1
+					m.Assets = []appassets.Asset{testAsset(2, "next", 0), prev}
+					m.Revision++
+					activateAssets(t, h, f, m)
+				} else {
+					time.Sleep(11 * time.Second)
+				}
+				synctest.Wait()
+				if c.leases != 1 || c.releases != 1 || len(f.flights) != 0 {
+					t.Fatalf("writer held slot: leases %d releases %d", c.leases, c.releases)
+				}
+			})
+		})
 	}
 }
 
@@ -284,6 +389,13 @@ func TestManagedCacheMidWritePressureStreamsFromNextByte(t *testing.T) {
 		synctest.Wait()
 		if !slices.Equal(c.gets, []string{"abcd", "cd"}) {
 			t.Fatalf("didn't resume stream: %v", c.gets)
+		}
+		h.capacity.free = 1 << 30
+		f.bridge.control.startAfter = time.Time{}
+		go f.prefetch(t.Context(), m)
+		synctest.Wait()
+		if c.leases != 0 || len(c.gets) != 2 {
+			t.Fatalf("raced the streaming fallback: %v", c.gets)
 		}
 		if _, err := src.pipes[a.SHA256].Write([]byte("cd")); err != nil {
 			t.Fatal(err)

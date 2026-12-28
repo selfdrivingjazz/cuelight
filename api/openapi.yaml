@@ -248,6 +248,8 @@ paths:
       tags: [player]
       operationId: acquirePlayerPrefetch
       security: [{nodeMTLS: []}]
+      parameters:
+        - {name: lease, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
       responses:
         "200":
           description: Permission to use a background download slot for 25 seconds. Does not authorize content.
@@ -258,6 +260,15 @@ paths:
                 required: [granted]
                 properties:
                   granted: {type: boolean}
+        default: {$ref: "#/components/responses/Problem"}
+    delete:
+      tags: [player]
+      operationId: releasePlayerPrefetch
+      security: [{nodeMTLS: []}]
+      parameters:
+        - {name: lease, in: query, required: true, schema: {type: string, minLength: 1, maxLength: 64}}
+      responses:
+        "204": {description: Background download slot released.}
         default: {$ref: "#/components/responses/Problem"}
   /player/app-assets:
     get:
@@ -3610,6 +3621,7 @@ components:
         files: {type: array, maxItems: 4096, items: {$ref: "#/components/schemas/CachedFile"}}
         truncated: {type: boolean}
         lastError: {type: string, maxLength: 256}
+        diskUnknown: {type: boolean, description: "Free space could not be measured; ignore freeBytes."}
     NodeCache:
       type: object
       required: [nodeId, policy, override, clearPending]

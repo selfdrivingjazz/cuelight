@@ -61,6 +61,10 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 			f.mu.Unlock()
 			return context.Canceled
 		}
+		if f.fallbacks[a.SHA256] != nil {
+			f.mu.Unlock()
+			continue
+		}
 		flight := f.flights[a.SHA256]
 		if flight == nil && m.V == 2 {
 			p := f.policy()
@@ -82,6 +86,10 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 					f.mu.Unlock()
 					return context.Canceled
 				}
+				if f.fallbacks[a.SHA256] != nil {
+					f.mu.Unlock()
+					continue
+				}
 				flight = f.flights[a.SHA256]
 			}
 		}
@@ -98,7 +106,7 @@ func (f *assetFeed) prefetch(ctx context.Context, m appassets.Manifest) error {
 		select {
 		case <-ctx.Done():
 			// A renewed signature replaces the queue, not the underlying
-			// flight. accept cancels only digests which lost authority.
+			// flight. accept cancels obsolete work on lineup changes.
 			return ctx.Err()
 		case <-flight.done:
 			if accessDenied(flight.err) || errors.Is(flight.err, context.Canceled) {
@@ -136,21 +144,18 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 		f.mu.Unlock()
 		return os.ErrNotExist
 	}
-	pins, priorities := f.pinsLocked(), f.priorities
-	if !managed && flight.urgent {
-		priorities = maps.Clone(priorities)
-		priorities[a.SHA256] = -1
-	}
 	f.mu.Unlock()
 	plan := localcas.CachePlan{
 		MaxBytes: p.MaxBytes, Required: a.Bytes, MinFreeBytes: p.MinFreeBytes, Managed: managed,
 		AvailableNow: func() (int64, error) { return f.capacity.AvailableBytes(ctx) },
-		PartialGrace: f.config.PartialGrace, Now: f.clock.Now(), Pinned: pins,
-		Prefetch: a.SHA256, PrefetchLimit: limit, Priorities: priorities,
+		PartialGrace: f.config.PartialGrace,
+		Prefetch:     a.SHA256, PrefetchLimit: limit,
 	}
 	// A denied lease should neither evict warm objects nor create and
 	// unlink an empty prefix at every poll.
 	if f.leases != nil {
+		plan.DiskHeadroom = localcas.WriteHeadroom
+		plan.Progress = func(n int64) { flight.hashProgress.Add(n) }
 		free, err := plan.AvailableNow()
 		if err != nil || free < 0 {
 			return localcas.ErrSpaceUnknown
@@ -172,7 +177,25 @@ func (f *assetFeed) download(ctx context.Context, flight *assetFlight) error {
 			<-done
 		}()
 	}
-	obj, err := f.cache.ResumePut(ctx, plan, flight.admitted, flight.fill)
+	// A lease can take seconds. Snapshot pins and admit while holding
+	// the same lock as the decoder's range-to-range playback pin.
+	f.mu.Lock()
+	if ctx.Err() != nil || f.paused || !f.allowedContentLocked(a) || !f.policy().Enabled ||
+		!f.retainLocked(a, limit) || managed && !flight.urgent && f.byDigest[a.SHA256].Streaming {
+		f.mu.Unlock()
+		return context.Canceled
+	}
+	plan.Now, plan.Pinned, plan.Priorities = f.clock.Now(), f.pinsLocked(), f.priorities
+	if !managed && flight.urgent {
+		plan.Priorities = maps.Clone(f.priorities)
+		plan.Priorities[a.SHA256] = -1
+	}
+	reservation, err := f.cache.Reserve(plan)
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	obj, err := reservation.Resume(ctx, flight.admitted, flight.fill)
 	if err != nil {
 		return err
 	}

@@ -19,6 +19,8 @@ type cacheController interface {
 }
 
 type clearJournal interface {
+	LastCacheLimits() (state.CacheLimits, error)
+	RecordCacheLimits(state.CacheLimits) error
 	LastCacheClear() (state.CacheClear, error)
 	RecordCacheClear(state.CacheClear) error
 }
@@ -27,6 +29,7 @@ type clearJournal interface {
 // app launch. Only the runtime goroutine applies policy and records clears.
 type cacheControl struct {
 	policy     atomic.Pointer[protocol.CachePolicy]
+	limits     atomic.Pointer[state.CacheLimits]
 	lastError  atomic.Pointer[string]
 	localLimit int64
 	startAfter time.Time
@@ -55,9 +58,10 @@ func (r *Reconciler) cachePolicy() protocol.CachePolicy {
 		return *p
 	}
 	if _, managed := r.deps.Controller.(cacheController); managed {
-		p := protocol.DefaultCachePolicy()
-		p.MaxBytes = min(p.MaxBytes, r.config.CacheMaxBytes)
-		return p
+		if last := r.assets.control.limits.Load(); last != nil {
+			return protocol.CachePolicy{MaxBytes: last.MaxBytes, MinFreeBytes: last.MinFreeBytes}
+		}
+		return protocol.CachePolicy{}
 	}
 	return protocol.CachePolicy{MaxBytes: r.config.CacheMaxBytes, Enabled: true}
 }
@@ -101,12 +105,13 @@ func (r *Reconciler) cacheReport(ctx context.Context, disk *localcas.Store) prot
 	stats, err := r.cacheInventory(ctx, disk, p, false)
 	c.record(err)
 	free, err := r.deps.Capacity.AvailableBytes(ctx)
-	if err != nil || free < 0 {
+	unknown := err != nil || free < 0
+	if unknown {
 		free = 0
 		c.record(localcas.ErrSpaceUnknown)
 	}
 	report := protocol.CacheReport{
-		UsedBytes: stats.Used, ReservedBytes: stats.Reserved, FreeBytes: free, BudgetBytes: budget,
+		UsedBytes: stats.Used, ReservedBytes: stats.Reserved, FreeBytes: free, DiskUnknown: unknown, BudgetBytes: budget,
 		BytesFetched: r.assets.fetched.Load(), BytesServed: r.assets.served.Load(),
 		ClearedID: c.cleared.ID, ReclaimedBytes: c.cleared.Reclaimed, ProtectedBytes: c.cleared.Protected,
 		Files: make([]protocol.CacheEntry, 0, min(protocol.MaxCacheEntries, len(stats.Files))),
@@ -146,6 +151,17 @@ func (r *Reconciler) syncCache(ctx context.Context) {
 			return
 		}
 		c.cleared = last
+		if c.limits.Load() == nil {
+			limits, err := journal.LastCacheLimits()
+			if err != nil {
+				c.record(err)
+			} else {
+				if c.localLimit > 0 {
+					limits.MaxBytes = min(limits.MaxBytes, c.localLimit)
+				}
+				c.limits.Store(&limits)
+			}
+		}
 	}
 	syncCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
@@ -155,6 +171,16 @@ func (r *Reconciler) syncCache(ctx context.Context) {
 	}
 	if c.localLimit > 0 {
 		p.MaxBytes = min(p.MaxBytes, c.localLimit)
+	}
+	if durable {
+		limits := state.CacheLimits{MaxBytes: p.MaxBytes, MinFreeBytes: p.MinFreeBytes}
+		if saved := c.limits.Load(); saved == nil || *saved != limits {
+			if err := journal.RecordCacheLimits(limits); err != nil {
+				c.record(err)
+			} else {
+				c.limits.Store(&limits)
+			}
+		}
 	}
 	purge := p.ClearID != "" && p.ClearID != c.cleared.ID
 	if !purge && old != nil && *old == p {

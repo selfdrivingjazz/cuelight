@@ -70,6 +70,7 @@ type assetFeed struct {
 	verified         map[string]os.FileInfo
 	grants           map[string]assetGrant
 	flights          map[string]*assetFlight
+	fallbacks        map[string]*assetFlight
 	wake             chan struct{}
 	refresh          chan struct{}
 }
@@ -172,7 +173,7 @@ func (f *assetFeed) accept(e *appassets.Envelope, server time.Time) bool {
 		}
 	}
 	for _, flight := range f.flights {
-		if !f.allowedContentLocked(flight.asset) || !flight.urgent && f.byDigest[flight.asset.SHA256].Streaming {
+		if !f.allowedContentLocked(flight.asset) || !flight.urgent && (f.byDigest[flight.asset.SHA256].Streaming || !f.retainLocked(flight.asset, f.policy().MaxBytes)) {
 			flight.cancel()
 		} else {
 			flight.renewLocked()

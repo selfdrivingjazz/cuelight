@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"io"
@@ -53,6 +54,9 @@ func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				f.refreshForPlay(r.Context())
 				path = f.grant(key.ID, key.SHA256, true)
 			}
+			if path != "" && !f.preparePlayback(r.Context(), path) {
+				path = ""
+			}
 		} else {
 			path = f.resolve(key.ID, key.SHA256)
 			if path == "" {
@@ -74,6 +78,43 @@ func (b *assetBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNotFound)
+}
+
+// The web app may replace a working stream as soon as /play succeeds.
+// Reserve the actual space before handing out a cold managed handle.
+func (f *assetFeed) preparePlayback(ctx context.Context, path string) bool {
+	f.mu.Lock()
+	g, ok := f.grants[path]
+	if !ok || !g.managed {
+		f.mu.Unlock()
+		return ok
+	}
+	if f.verified[g.asset.SHA256] != nil {
+		if _, release, hit := f.openLocked(g.asset); hit {
+			f.mu.Unlock()
+			// Cover the handoff to the first decoder request even if a
+			// second transport (audio or picture) starts at the same cut.
+			time.AfterFunc(5*time.Second, release)
+			return true
+		}
+	}
+	f.mu.Unlock()
+	reader := &progressiveReader{ctx: ctx}
+	if !reader.open(f, g.asset) {
+		reader.close()
+		return false
+	}
+	f.mu.Lock()
+	valid := f.allowedLocked(g.asset) && !reader.flight.streamOnly
+	f.mu.Unlock()
+	if !valid {
+		reader.close()
+		return false
+	}
+	// The first GET joins the same flight. Close our provisional reader
+	// even when the tab changed channel before it could use the URL.
+	time.AfterFunc(5*time.Second, reader.close)
+	return true
 }
 
 func (f *assetFeed) allowedLocked(asset appassets.Asset) bool {
@@ -118,7 +159,7 @@ func (f *assetFeed) grant(id, digest string, playback bool) string {
 		} else if f.current.Manifest.V == 2 && f.verified[digest] == nil && f.flights[digest] == nil {
 			// A handle replaces a playing stream at a wrap. Don't hand out
 			// a cold URL that we already know cannot be served. Admission
-			// rechecks current space, including reclaimable bytes, on GET.
+			// rechecks current space, including reclaimable bytes, before reply.
 			if !f.retainLocked(a, policy.MaxBytes) {
 				return ""
 			}

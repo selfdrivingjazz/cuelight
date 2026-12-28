@@ -215,6 +215,9 @@ func (s AppAssets) NominateAssets(ctx context.Context, backend, app []byte, inpu
 		}
 		if input.Managed {
 			m.V = 2
+		}
+		// Withdrawal must remain possible while saving is disabled.
+		if input.Managed && len(input.Assets) != 0 {
 			if ok, err := s.CacheAllowed(ctx, m.Node, 2*time.Minute); err != nil {
 				return err
 			} else if !ok {

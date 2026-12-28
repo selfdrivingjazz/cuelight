@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -35,6 +36,9 @@ type assetFlight struct {
 	due            time.Time
 	etag           string
 	resumeLease    chan struct{}
+	leaseID        string
+	heldLease      bool
+	hashProgress   atomic.Int64
 	authorized     bool
 }
 
@@ -74,6 +78,14 @@ func (f *assetFeed) startFlightLocked(a appassets.Asset, urgent bool) *assetFlig
 			f.bridge.control.record(err)
 		}
 		flight.err = err
+		// The writer can stop before the last decoder finishes streaming
+		// the suffix. Keep that transport out of the speculative queue.
+		if err != nil && flight.streamOnly && flight.etag != "" && flight.readers > 0 {
+			if f.fallbacks == nil {
+				f.fallbacks = make(map[string]*assetFlight)
+			}
+			f.fallbacks[a.SHA256] = flight
+		}
 		delete(f.flights, a.SHA256)
 		close(flight.done)
 		cancel()
@@ -107,6 +119,11 @@ func (f *assetFeed) joinPlayback(ctx context.Context, a appassets.Asset) *assetF
 		if f.paused || !f.allowedLocked(a) {
 			f.mu.Unlock()
 			return nil
+		}
+		if flight := f.fallbacks[a.SHA256]; flight != nil {
+			flight.readers++
+			f.mu.Unlock()
+			return flight
 		}
 		flight := f.flights[a.SHA256]
 		var wait chan struct{}
@@ -177,7 +194,7 @@ func (r *progressiveReader) open(f *assetFeed, a appassets.Asset) bool {
 	case <-r.flight.admitted:
 		return true
 	case <-r.flight.done:
-		return r.flight.err == nil
+		return r.flight.err == nil || r.flight.streamOnly && r.flight.etag != ""
 	case <-r.ctx.Done():
 		return false
 	}
@@ -198,6 +215,9 @@ func (r *progressiveReader) close() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	flight.readers--
+	if flight.readers == 0 && f.fallbacks[flight.asset.SHA256] == flight {
+		delete(f.fallbacks, flight.asset.SHA256)
+	}
 	if flight.readers == 0 && flight.ctx.Err() == nil && (r.ctx.Err() != nil || f.managed) {
 		// Chromium often aborts a response and immediately opens a new
 		// range for a seek. Keep the same upstream alive across that gap.
@@ -207,7 +227,7 @@ func (r *progressiveReader) close() {
 			if flight.readers != 0 || flight.ctx.Err() != nil {
 				return
 			}
-			if !f.managed || !f.allowedContentLocked(flight.asset) || f.byDigest[flight.asset.SHA256].Streaming {
+			if !f.managed || !f.allowedContentLocked(flight.asset) || f.byDigest[flight.asset.SHA256].Streaming || !f.retainLocked(flight.asset, f.policy().MaxBytes) {
 				flight.cancel()
 				return
 			}
